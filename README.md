@@ -1,10 +1,10 @@
-# Cockpit Plugins
+# Cockpit Media Manager
 
 Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-language operations and YouTube shortcuts in Cockpit.
 
-On an installation configured for managed releases, open **System → Plugins**, select **Check for updates**, then **Install update** next to Media Manager (this needs the [System plugin](https://github.com/rzv1dk/cockpit-system)). The same release updates Media Manager, the fallback Plugins page and its updater. **Other GitHub plugins** on that page saves repository URLs and checks their stable releases; the entries are stored in your browser and link to each publisher's installation instructions. Without System, the same page is available unlisted at `/cockpit-plugins`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
+On an installation configured for managed releases, open **System → Plugins**, select **Check for updates**, then **Install update** next to Media Manager. This needs the [System plugin](https://github.com/rzv1dk/cockpit-system), where plugin updates and other GitHub plugins are managed. Without System, an administrator can run `sudo cockpit-media-manager-update check` and `sudo cockpit-media-manager-update install VERSION`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
 
-The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload.
+The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive, so it is not an independent signature. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by an update.
 
 ## Pages
 
@@ -54,7 +54,7 @@ Folders must not overlap. A library or downloads folder that is missing or empty
 
 The earlier format (`mediaRoots` with one shared `folders` name for movies, TV shows and downloads) is still read and converted to the folders it used to imply: each root becomes a Movies and a TV Shows library and a downloads folder; its `working` and `_scripts` folders become excluded folders; and re-encoded copies and the Emby install folder stay where they were. Saving from Settings writes the new format. Without the file nothing is configured, so rename, replacement, torrent clean-up and deduplication refuse to act. If the file is invalid, media changes are switched off until valid settings are saved from Settings.
 
-The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working.
+The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working. `cockpit-plugins` no longer has a menu entry: it only points to System's Plugins page, and stays in each release because installed update helpers check for it.
 
 ## Tests
 
@@ -62,11 +62,11 @@ The tests in `tests/` run without touching real media, services or the network: 
 
 ## Build
 
-Run `sh package-release dist`. To publish from this repository, update `payload/VERSION` and push the matching `vX.Y.Z` git tag. The release workflow creates the archive and checksum and publishes them as stable release assets.
+Run `sh package-release dist`. To publish from this repository, update `payload/VERSION` and push the matching `vX.Y.Z` git tag. The release workflow runs the tests, creates the archive with a one-line `SHA256SUMS`, the standalone updater with its own checksum file, and publishes them as stable release assets.
 
 ## Managed installation layout
 
-Bootstrap with the standalone `cockpit-media-manager-update` release asset after verifying its checksum. Run it as an administrator with `install X.Y.Z` to download the current stable release. The payload is installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link `/usr/local/sbin/cockpit-media-manager-update` to the helper under `current` so it participates in future updates. Link the two Cockpit package names (`disk-usage` and `cockpit-plugins`) to their respective directories under `current`, and each top-level helper in `current/libexec` to its usual path under `/usr/local/libexec`. Preserve the old plugin and helper paths during migration so they can be restored.
+Bootstrap once with the standalone `cockpit-media-manager-update` release asset: download it with `cockpit-media-manager-update.sha256`, check it with `sha256sum -c cockpit-media-manager-update.sha256`, and install it at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755). Run it as an administrator with `install X.Y.Z` to download the current stable release. The payload is installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link the two Cockpit package names (`disk-usage` and `cockpit-plugins`) to their respective directories under `current`, and each top-level helper in `current/libexec` to its usual path under `/usr/local/libexec`. Preserve the old plugin and helper paths during migration so they can be restored.
 
 This archive is the release for an existing Media Manager installation. Its worker services, optional restricted qBittorrent SSH launcher, and host-specific connector configuration are provisioned separately. `qbittorrent-cockpit` reads the optional local Web UI URL from `/etc/cockpit-qbittorrent/local-web-url`.
 

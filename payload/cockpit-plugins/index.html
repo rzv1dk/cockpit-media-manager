@@ -8,36 +8,14 @@
   <link rel="stylesheet" href="../disk-usage/media-nav.css">
   <script defer src="../base1/cockpit.js"></script>
   <script defer src="../disk-usage/media-nav.js"></script>
-  <script defer src="updates.js"></script>
 </head>
 <body data-media-shell="standalone">
   <main>
-    <header><div><h1>Plugins</h1><p>Plugin releases from GitHub.</p></div></header>
-    <p class="mm-banner">Installed plugins and their updates are now on the <a id="system-plugins" href="/cockpit-system/plugins" target="_parent">Plugins page in System</a>. This page has no menu entry and remains for servers without the System plugin.</p>
+    <header><div><h1>Plugins</h1><p>Plugin updates are managed in System.</p></div></header>
     <section>
-      <h2>Media Manager</h2>
-      <p>This release also updates the Plugins page and its updater.</p>
-      <dl>
-        <dt>Running version</dt><dd id="installed">Loading…</dd>
-        <dt>Latest GitHub release</dt><dd id="latest">Not checked</dd>
-      </dl>
-      <div class="actions">
-        <button id="check" class="primary" type="button">Check for update</button>
-        <button id="install" type="button" disabled>Install update</button>
-      </div>
-      <p id="update-status" role="status"></p>
-      <p><a href="https://github.com/rzv1dk/cockpit-plugins/releases" target="_blank" rel="noopener noreferrer">Cockpit plugin releases on GitHub</a></p>
-    </section>
-    <section>
-      <h2>Other GitHub plugins</h2>
-      <form id="add-repository">
-        <label for="repository-url">GitHub repository URL</label>
-        <input id="repository-url" type="url" required placeholder="https://github.com/owner/repository">
-        <button type="submit">Add repository</button>
-      </form>
-      <p>Saved in this browser. Check for stable releases here, or open the repository's Releases page for installation instructions.</p>
-      <p id="repository-status" role="status"></p>
-      <ul id="repositories"></ul>
+      <h2>Moved to System</h2>
+      <p>Installed plugins, their updates and other GitHub plugins are on the <a href="/cockpit-system/plugins" target="_parent">Plugins page in System</a>.</p>
+      <p>Without the System plugin, an administrator can update Media Manager from a terminal with <code>sudo cockpit-media-manager-update check</code> and <code>sudo cockpit-media-manager-update install VERSION</code>.</p>
     </section>
   </main>
 </body>

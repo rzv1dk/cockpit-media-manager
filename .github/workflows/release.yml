@@ -1,4 +1,4 @@
-name: Cockpit Plugins release
+name: Media Manager release
 on:
   push:
     tags: ["v*.*.*"]
@@ -17,12 +17,13 @@ jobs:
           python3 tests/test_library_rules.py
           python3 tests/test_emby_import.py
           sh package-release dist
+          test "$(wc -l < dist/SHA256SUMS)" = 1  # installed v1.0.0 helpers accept exactly one line
           python3 - <<'PY'
           import runpy, tempfile
           from pathlib import Path
           updater = runpy.run_path("cockpit-media-manager-update")
           with tempfile.TemporaryDirectory() as root:
-              updater["extract"](Path("dist/cockpit-plugins.tar.gz").read_bytes(),
+              updater["extract"](Path("dist/cockpit-media-manager.tar.gz").read_bytes(),
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
       - name: Publish stable release
