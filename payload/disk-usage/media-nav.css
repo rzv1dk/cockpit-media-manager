@@ -369,7 +369,11 @@
 }
 .mm-tiles-sec:first-of-type { margin-top: 0; }
 .mm-connections { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 16px; }
-.mm-connections > section { margin-bottom: 12px; }
+.mm-connections > section { margin-bottom: 12px; display: flex; flex-direction: column; }
+/* The cards are the same height; the help text takes up any spare room, so the buttons and
+   results line up across cards whatever the help text's length. */
+.mm-connections > section > form { flex: 1; }
+.mm-connections .mm-stack > .help { flex: 1 0 auto; }
 .media-manager .mm-connections > section {
     min-width: 0; padding: 14px 16px; background: var(--storage-panel); border: 1px solid var(--storage-line);
     border-radius: 6px; box-shadow: var(--storage-shadow);

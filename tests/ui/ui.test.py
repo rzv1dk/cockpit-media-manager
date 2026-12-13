@@ -131,6 +131,15 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{url}/encode.html#/?folder={quote(arrival, safe="()!*'")}")
         page.wait_for_selector("#scan-note:not([hidden])", timeout=10000)
         assert page.input_value("#paths") == arrival
+        # Settings: the three connection cards line up, whatever their help text's length.
+        page.goto(f"{url}/settings.html")
+        page.wait_for_selector("#prowlarr-form button[data-action=test]", timeout=10000)
+        for width in (1280, 1700):
+            page.set_viewport_size({"width": width, "height": 900})
+            tops = page.locator(".mm-connections button[data-action=test]").evaluate_all(
+                "buttons => buttons.map(b => Math.round(b.getBoundingClientRect().top))")
+            assert len(tops) == 3 and len(set(tops)) == 1, f"Test buttons at {tops} for width {width}"
+        page.set_viewport_size({"width": 1280, "height": 900})
         page.goto(f"{url}/tree-size.html")
         page.wait_for_function("!document.querySelector('#ts-scan').disabled", timeout=10000)
         page.click("#ts-scan")
