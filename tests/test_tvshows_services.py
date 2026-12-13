@@ -36,12 +36,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+LIBRARIES = [
+    {"Name": "TV Shows", "CollectionType": "tvshows", "ItemId": "lib1", "Locations": ["/media/tv"],
+     "LibraryOptions": {"EnableRealtimeMonitor": True, "ImportMissingEpisodes": False, "PathInfos": [{"Path": "/media/tv"}]}},
+    {"Name": "Kids TV", "CollectionType": "tvshows", "ItemId": "lib2", "LibraryOptions": {"ImportMissingEpisodes": True}},
+    {"Name": "Movies", "CollectionType": "movies", "ItemId": "lib3", "LibraryOptions": {"ImportMissingEpisodes": False}}]
+
+
 class Emby(Handler):
+    def do_POST(self):
+        seen["emby"].append(("POST", self.path))
+        if self.headers.get("X-Emby-Token") != EMBY_KEY:
+            return self.reply(401)
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/emby/Library/VirtualFolders/LibraryOptions":
+            update = json.loads(body)
+            seen["emby"].append(("options", update))
+            for library in LIBRARIES:
+                if library["ItemId"] == update["Id"]:
+                    library["LibraryOptions"] = update["LibraryOptions"]
+            return self.reply(204)
+        if self.path == "/emby/Library/Refresh":
+            return self.reply(204)
+        self.reply(404)
+
     def do_GET(self):
         url = urlsplit(self.path)
         seen["emby"].append(url.path)
         if self.headers.get("X-Emby-Token") != EMBY_KEY:
             return self.reply(401)
+        if url.path == "/emby/Library/VirtualFolders":
+            return self.reply(200, json.dumps(LIBRARIES).encode())
         if url.path == "/emby/Items":
             assert parse_qs(url.query)["IncludeItemTypes"] == ["Series"]
             return self.reply(200, json.dumps({"Items": [{"Id": "abc123", "Name": "Severance", "ProductionYear": 2022}]}).encode())
@@ -155,6 +180,20 @@ with tempfile.TemporaryDirectory() as folder:
 
     result, _ = call({"action": "settings"})
     assert result["connections"] == {"emby": True, "prowlarr": True, "qbittorrent": True}, result
+    # Emby's TV libraries: turning on missing episodes changes only that option, then scans.
+    libraries, _ = call({"action": "emby-tv-libraries"})
+    assert libraries["libraries"] == [{"id": "lib1", "name": "TV Shows", "missing": False},
+                                      {"id": "lib2", "name": "Kids TV", "missing": True}], libraries
+    done, _ = call({"action": "emby-enable-missing", "id": "lib1"})
+    assert done["name"] == "TV Shows" and all(lib["missing"] for lib in done["libraries"])
+    sent = [entry[1] for entry in seen["emby"] if isinstance(entry, tuple) and entry[0] == "options"]
+    assert sent == [{"Id": "lib1", "LibraryOptions": {"EnableRealtimeMonitor": True, "ImportMissingEpisodes": True,
+                                                      "PathInfos": [{"Path": "/media/tv"}]}}], sent
+    assert ("POST", "/emby/Library/Refresh") in seen["emby"]
+    posts = sum(isinstance(e, tuple) and e[0] == "POST" for e in seen["emby"])
+    call({"action": "emby-enable-missing", "id": "lib2"})  # already on: only a scan
+    assert sum(isinstance(e, tuple) and e[0] == "POST" for e in seen["emby"]) == posts + 1
+    assert LIBRARIES[2]["LibraryOptions"]["ImportMissingEpisodes"] is False, "movie libraries are left alone"
     matches, _ = call({"action": "search-series", "query": "sever"})
     assert matches["matches"] == [{"id": "abc123", "name": "Severance", "year": 2022}]
     call({"action": "add-show", **matches["matches"][0], "qualities": ["1080", "720"]})

@@ -21,6 +21,13 @@
     </header>
     <div id="tv-banner" class="mm-banner warn" role="status"></div>
 
+    <section id="tv-emby" aria-labelledby="tv-emby-heading" hidden>
+      <h2 id="tv-emby-heading">Emby TV libraries</h2>
+      <p class="note">TV Shows can only see missing episodes in libraries where Emby fills in missing episode information. Turning it on changes only that option in Emby, then starts an Emby library scan.</p>
+      <table class="mm-grid tv-libraries"><tbody id="tv-libraries"></tbody></table>
+      <span id="tv-emby-status" class="mm-status" role="status"></span>
+    </section>
+
     <section aria-labelledby="tv-add-heading">
       <h2 id="tv-add-heading">Add a show</h2>
       <form id="tv-add" class="mm-form" autocomplete="off">
@@ -52,10 +59,16 @@
     <section id="tv-episodes" aria-labelledby="tv-episodes-heading" hidden>
       <h2 id="tv-episodes-heading">Episodes</h2>
       <div id="tv-episodes-summary" class="mm-tiles"></div>
-      <div id="tv-hint" class="mm-banner warn" hidden>Emby lists no missing episodes for this show. Emby only knows what's missing when missing episode information is turned on in the TV library's settings in Emby, and the show's metadata has been refreshed.</div>
+      <div id="tv-hint" class="mm-banner warn" hidden>Emby lists no missing episodes for this show. Check that missing episodes are shown for its library under Emby TV libraries at the top of this page, and that Emby's library scan has finished since.</div>
       <div class="actions">
         <button id="tv-show-fetch" type="button" class="primary">Get missing episodes</button>
         <button id="tv-show-refresh" type="button">Refresh</button>
+        <label class="tv-filter">Show
+          <select id="tv-filter">
+            <option value="missing">Missing episodes only</option>
+            <option value="all">All episodes</option>
+          </select>
+        </label>
         <span id="tv-episodes-status" class="mm-status" role="status"></span>
       </div>
       <div id="tv-seasons"></div>

@@ -9,8 +9,19 @@
 .tv-matches li { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 760px;
     padding: 6px 10px; border: 1px solid var(--storage-line); border-radius: 6px; }
 .tv-shows td.act button, .tv-season td.act button, .tv-season th.act button { margin-left: 6px; }
-.tv-season { margin-top: 14px; }
 .tv-outcomes { margin: 4px 0 0; padding-left: 18px; }
 .tv-outcomes li { margin: 2px 0; }
 #tv-episodes .mm-tiles { margin-bottom: 12px; }
-.tv-season thead th { background: var(--storage-subtle); }
+.tv-episodes-table { table-layout: fixed; }
+.tv-episodes-table col.col-code { width: 90px; }
+.tv-episodes-table col.col-aired { width: 110px; }
+.tv-episodes-table col.col-state { width: 140px; }
+.tv-episodes-table col.col-act { width: 120px; }
+.tv-episodes-table td.tv-title { overflow-wrap: anywhere; }
+.tv-episodes-table tr.tv-season-head th { background: var(--storage-subtle); padding-top: 10px; padding-bottom: 10px; }
+.tv-episodes-table tbody.tv-season + tbody.tv-season tr.tv-season-head th { border-top: 2px solid var(--storage-line); }
+.tv-filter { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--storage-muted); }
+.tv-filter select { width: auto; }
+.tv-libraries { max-width: 760px; }
+.tv-libraries td:first-child { width: 45%; }
+#tv-emby .mm-status { display: block; margin-top: 8px; }

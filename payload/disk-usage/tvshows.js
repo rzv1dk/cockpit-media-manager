@@ -7,7 +7,8 @@ const STATE_BADGES = {
     have: ["Have", "ok"], missing: ["Missing", "bad"], unaired: ["Not aired", ""],
     requested: ["Requested", "warn"], downloading: ["Downloading", "warn"], downloaded: ["Downloaded", "ok"],
 };
-let state = { shows: [], settings: null, connections: {}, open: null, status: null };
+let state = { shows: [], settings: null, connections: {}, open: null, status: null, filter: "missing" };
+try { if (localStorage.getItem("media-manager.tvshows.filter") === "all") state.filter = "all" } catch { /* storage unavailable */ }
 let busy = false;
 
 function el(tag, attrs = {}, ...children) {
@@ -143,29 +144,43 @@ function renderEpisodes() {
         ...[["have", "on disk"], ["missing", "missing"], ["wanted", "still to fetch"], ["unaired", "not aired yet"]]
             .map(([key, label]) => el("div", { class: "mm-tile" }, el("b", { text: String(c[key]) }), el("span", { text: label }))));
     $("tv-hint").hidden = !state.status.emptyHint;
+    const missingOnly = state.filter !== "all";
+    const shown = state.status.episodes.filter(e => !missingOnly || (!e.have && e.hasAired));
     const seasons = new Map();
     for (const e of state.status.episodes) {
-        if (!seasons.has(e.season)) seasons.set(e.season, []);
-        seasons.get(e.season).push(e);
+        if (!seasons.has(e.season)) seasons.set(e.season, { all: [], shown: [] });
+        seasons.get(e.season).all.push(e);
     }
+    for (const e of shown) seasons.get(e.season).shown.push(e);
     const container = $("tv-seasons");
     container.replaceChildren();
-    for (const [season, episodes] of seasons) {
-        const missing = episodes.filter(e => !e.have && e.hasAired).length;
-        const table = el("table", { class: "mm-grid tv-season" },
-            el("thead", {}, el("tr", {},
-                el("th", { colSpan: 4 }, el("b", { text: `Season ${season}` }),
-                    el("span", { class: "sub", text: ` · ${episodes.length} episodes · ${missing} missing` })),
-                el("th", { class: "act" }, missing ? el("button", {
-                    type: "button", text: "Get season", "data-fetch": "", onclick: () => fetchShow(show.id, season),
-                }) : null))));
-        const body = el("tbody");
-        for (const e of episodes) {
+    if (!shown.length) {
+        container.append(el("p", { class: "empty", text: missingOnly ? "No episodes are missing." : "Emby lists no episodes for this show." }));
+        controls();
+        return;
+    }
+    // One table for every season, so the columns line up all the way down.
+    const table = el("table", { class: "mm-grid tv-episodes-table" },
+        el("colgroup", {}, ...["code", "title", "aired", "state", "act"].map(name => el("col", { class: `col-${name}` }))),
+        el("thead", {}, el("tr", {},
+            el("th", { text: "Episode" }), el("th", { text: "Title" }), el("th", { text: "Aired" }),
+            el("th", { text: "Status" }), el("th", { class: "act" }))));
+    for (const [season, { all, shown: rows }] of seasons) {
+        if (!rows.length) continue;
+        const missing = all.filter(e => !e.have && e.hasAired).length;
+        const body = el("tbody", { class: "tv-season" });
+        body.append(el("tr", { class: "tv-season-head" },
+            el("th", { colSpan: 4, scope: "rowgroup" }, el("b", { text: `Season ${season}` }),
+                el("span", { class: "sub", text: ` · ${all.length} episodes · ${missing} missing` })),
+            el("th", { class: "act" }, missing ? el("button", {
+                type: "button", text: "Get season", "data-fetch": "", onclick: () => fetchShow(show.id, season),
+            }) : null)));
+        for (const e of rows) {
             const [label, kind] = STATE_BADGES[e.state] || [e.state, ""];
             const detail = e.state === "downloading" ? `${label} ${Math.floor(e.progress * 100)}%` : label;
             body.append(el("tr", {},
                 el("td", { class: "mono", text: `S${String(e.season).padStart(2, "0")}E${String(e.episode).padStart(2, "0")}` }),
-                el("td", {}, e.name || "", e.release ? el("div", { class: "sub mono", text: e.release }) : null),
+                el("td", { class: "tv-title" }, e.name || "", e.release ? el("div", { class: "sub mono", text: e.release }) : null),
                 el("td", { class: "sub", text: e.aired || "" }),
                 el("td", {}, el("span", { class: `mm-badge ${kind}`.trim(), text: detail })),
                 el("td", { class: "act" }, !e.have && e.hasAired ? el("button", {
@@ -174,8 +189,8 @@ function renderEpisodes() {
                 }) : null)));
         }
         table.append(body);
-        container.append(table);
     }
+    container.append(table);
     controls();
 }
 
@@ -216,6 +231,44 @@ async function load() {
     $("tv-category").value = state.settings.category;
     renderShows();
     renderLast(result.lastRun);
+    void loadLibraries();
+}
+
+function renderLibraries(libraries) {
+    $("tv-emby").hidden = !libraries;
+    if (!libraries) return;
+    const body = $("tv-libraries");
+    body.replaceChildren();
+    if (!libraries.length) {
+        body.append(el("tr", {}, el("td", { class: "sub", text: "Emby has no TV libraries." })));
+        return;
+    }
+    for (const library of libraries) {
+        body.append(el("tr", {},
+            el("td", {}, el("b", { text: library.name })),
+            el("td", {}, el("span", { class: `mm-badge ${library.missing ? "ok" : "bad"}`,
+                text: library.missing ? "Missing episodes shown" : "Missing episodes not shown" })),
+            el("td", { class: "act" }, library.missing ? null : el("button", {
+                type: "button", class: "primary", text: "Turn on in Emby",
+                onclick: () => work("tv-emby-status", async () => {
+                    setStatus("tv-emby-status", `Turning it on for ${library.name}…`);
+                    const result = await call("emby-enable-missing", { id: library.id });
+                    renderLibraries(result.libraries);
+                    setStatus("tv-emby-status", `Turned on for ${result.name}. Emby is scanning its libraries; missing episodes appear when the scan finishes.`);
+                }),
+            }))));
+    }
+    controls();
+}
+
+async function loadLibraries() {
+    if (!state.connections.emby) return renderLibraries(null);
+    try {
+        renderLibraries((await call("emby-tv-libraries")).libraries);
+    } catch (error) {
+        renderLibraries([]);
+        setStatus("tv-emby-status", error.message || String(error), true);
+    }
 }
 
 async function openShow(id, quiet = false) {
@@ -307,6 +360,12 @@ $("tv-fetch-all").addEventListener("click", () => work("tv-list-status", async (
 
 $("tv-show-fetch").addEventListener("click", () => state.open && fetchShow(state.open));
 $("tv-show-refresh").addEventListener("click", () => state.open && openShow(state.open));
+$("tv-filter").value = state.filter;
+$("tv-filter").addEventListener("change", () => {
+    state.filter = $("tv-filter").value;
+    try { localStorage.setItem("media-manager.tvshows.filter", state.filter) } catch { /* storage unavailable */ }
+    renderEpisodes();
+});
 
 $("tv-auto").addEventListener("submit", event => {
     event.preventDefault();

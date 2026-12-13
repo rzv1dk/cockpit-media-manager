@@ -140,6 +140,59 @@ class Services:
         return self.rf.emby_get(*self.emby, f"{endpoint}?{urlencode(params)}", 16 * 1024 * 1024,
                                 "Emby did not answer. Check the Emby connection in Settings.")
 
+    def emby_post(self, endpoint, payload=None):
+        """POST to Emby with the API key (no redirects or proxies). Returns nothing."""
+        self.need("emby")
+        from urllib.request import ProxyHandler, build_opener
+        server, key = self.emby
+        base = server.rstrip("/")
+        if not base.endswith("/emby"):
+            base += "/emby"
+        body = json.dumps(payload).encode() if payload is not None else b""
+        request = Request(f"{base}/{endpoint}", data=body, method="POST",
+                          headers={"X-Emby-Token": key, "Content-Type": "application/json"})
+        try:
+            with build_opener(ProxyHandler({}), self.rf._NoRedirect()).open(request, timeout=30) as response:
+                response.read(64 * 1024)
+        except HTTPError as error:
+            if error.code in (401, 403):
+                raise ValueError("Emby refused the change: the API key needs administrator rights.") from None
+            raise ValueError(f"Emby didn't accept the change (HTTP {error.code}). Turn the missing episodes "
+                             "option on in Emby's settings for the TV library instead.") from None
+        except OSError:
+            raise ValueError("Emby did not answer. Check the Emby connection in Settings.") from None
+
+    def tv_libraries(self):
+        """Emby's TV libraries and whether each fills in missing episodes."""
+        data = self.emby_get("Library/VirtualFolders", {})
+        if not isinstance(data, list):
+            raise ValueError("Emby returned an unexpected library list.")
+        libraries = []
+        for item in data[:200]:
+            if not isinstance(item, dict) or item.get("CollectionType") != "tvshows":
+                continue
+            library_id = item.get("ItemId") or item.get("Id")
+            options = item.get("LibraryOptions")
+            if not isinstance(library_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", library_id) or not isinstance(options, dict):
+                continue
+            libraries.append({"id": library_id, "name": str(item.get("Name") or "TV library")[:80],
+                              "missing": options.get("ImportMissingEpisodes") is True, "options": options})
+        return libraries
+
+    def enable_missing(self, library_id):
+        """Turn on ImportMissingEpisodes for one TV library, keeping all its other options,
+        then start a library scan so Emby adds the missing episodes."""
+        library = next((lib for lib in self.tv_libraries() if lib["id"] == library_id), None)
+        if not library:
+            raise ValueError("That TV library is no longer in Emby.")
+        if not library["missing"]:
+            self.emby_post("Library/VirtualFolders/LibraryOptions",
+                           {"Id": library_id, "LibraryOptions": {**library["options"], "ImportMissingEpisodes": True}})
+            if not next(lib for lib in self.tv_libraries() if lib["id"] == library_id)["missing"]:
+                raise ValueError("Emby kept the option off. Turn it on in Emby's settings for the TV library instead.")
+        self.emby_post("Library/Refresh")
+        return library["name"]
+
     def find_series(self, query):
         data = self.emby_get("Items", {"IncludeItemTypes": "Series", "Recursive": "true", "SearchTerm": query,
                                        "Fields": "ProductionYear", "Limit": 20})
@@ -531,6 +584,13 @@ def handle(request):
                        qualities=valid_qualities(request.get("qualities", current["qualities"])))
         write("settings", current)
         return {"settings": current}
+    if action == "emby-tv-libraries":
+        return {"libraries": [{k: lib[k] for k in ("id", "name", "missing")} for lib in Services().tv_libraries()]}
+    if action == "emby-enable-missing":
+        library_id = valid_id(request.get("id"))
+        services = Services()
+        name = services.enable_missing(library_id)
+        return {"name": name, "libraries": [{k: lib[k] for k in ("id", "name", "missing")} for lib in services.tv_libraries()]}
     if action == "search-series":
         query = request.get("query")
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:

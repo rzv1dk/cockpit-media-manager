@@ -154,7 +154,73 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.locator("#tv-fetch-all").is_disabled(), "nothing can be fetched without the connections"
         page.locator("#tv-shows button", has_text="Episodes").click()
         page.wait_for_selector("#tv-episodes-status:has-text('Save the Emby connection')", timeout=10000)
-        page.screenshot(path="/tmp/tvshows.png", full_page=True)
+        # With an Emby connection (a stand-in): every season in one table whose columns line up,
+        # showing only the missing episodes until All episodes is chosen.
+        class FakeEmby(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            libraries = [{"Name": "TV Shows", "CollectionType": "tvshows", "ItemId": "lib1",
+                          "LibraryOptions": {"ImportMissingEpisodes": False, "EnableRealtimeMonitor": True}}]
+
+            def reply(self, body, status=200):
+                self.send_response(status if self.headers.get("X-Emby-Token") == "k" * 32 else 401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path.endswith("/LibraryOptions"):
+                    self.libraries[0]["LibraryOptions"] = json.loads(body)["LibraryOptions"]
+                self.reply(b"", 204)
+
+            def do_GET(self):
+                if self.path.startswith("/emby/Library/VirtualFolders"):
+                    return self.reply(json.dumps(self.libraries).encode())
+                items = [{"ParentIndexNumber": season, "IndexNumber": n, "Name": f"Episode {n} of season {season}" * (2 if n == 2 else 1),
+                          "PremiereDate": "2022-02-18T00:00:00Z", "LocationType": "Virtual" if (season, n) in {(1, 2), (2, 1), (2, 3)} else "FileSystem"}
+                         for season, count in ((1, 4), (2, 3), (3, 2)) for n in range(1, count + 1)]
+                self.reply(json.dumps({"Items": items}).encode())
+        emby = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeEmby)
+        threading.Thread(target=emby.serve_forever, daemon=True).start()
+        rename_state = home / ".local/state/cockpit-media-rename"
+        rename_state.mkdir(parents=True, exist_ok=True)
+        (rename_state / "formats.json").write_text(json.dumps({"embyUrl": f"http://127.0.0.1:{emby.server_port}", "embyKey": "k" * 32}))
+        page.evaluate("localStorage.removeItem('media-manager.tvshows.filter')")
+        page.goto(f"{url}/tvshows.html")
+        page.wait_for_selector("#tv-shows tr:has-text('Severance')", timeout=10000)
+        # Emby's TV library doesn't show missing episodes yet: one click turns it on.
+        page.wait_for_selector("#tv-libraries tr:has-text('Missing episodes not shown')", timeout=10000)
+        page.locator("#tv-libraries button", has_text="Turn on in Emby").click()
+        page.wait_for_selector("#tv-libraries tr:has-text('Missing episodes shown')", timeout=10000)
+        assert "Turned on for TV Shows" in page.text_content("#tv-emby-status")
+        assert FakeEmby.libraries[0]["LibraryOptions"] == {"ImportMissingEpisodes": True, "EnableRealtimeMonitor": True}
+        page.locator("#tv-shows button", has_text="Episodes").click()
+        page.wait_for_selector(".tv-episodes-table", timeout=10000)
+        assert page.locator(".tv-episodes-table").count() == 1, "one table for every season"
+        codes = page.locator(".tv-episodes-table tbody tr:not(.tv-season-head) td:first-child").all_inner_texts()
+        assert codes == ["S01E02", "S02E01", "S02E03"], codes
+        assert page.locator(".tv-season-head").count() == 2, "a season with nothing missing is left out"
+        status_x = {round(box["x"]) for box in page.locator(".tv-episodes-table tbody tr:not(.tv-season-head) td:nth-child(4)").evaluate_all(
+            "cells => cells.map(c => c.getBoundingClientRect().toJSON())")}
+        assert len(status_x) == 1, f"the status column lines up across seasons: {status_x}"
+        page.select_option("#tv-filter", "all")
+        rows = page.locator(".tv-episodes-table tbody tr:not(.tv-season-head)")
+        assert rows.count() == 9 and page.locator(".tv-season-head").count() == 3
+        assert page.locator(".tv-episodes-table .mm-badge:has-text('Have')").count() == 6
+        page.screenshot(path="/tmp/tvshows-all.png", full_page=True)
+        page.select_option("#tv-filter", "missing")
+        assert rows.count() == 3
+        page.reload()
+        page.wait_for_selector("#tv-shows tr:has-text('Severance')", timeout=10000)
+        assert page.input_value("#tv-filter") == "missing", "the choice is remembered"
+        page.locator("#tv-shows button", has_text="Episodes").click()
+        page.wait_for_selector(".tv-episodes-table", timeout=10000)
+        page.locator("#tv-episodes").screenshot(path="/tmp/tvshows.png")
+        emby.shutdown()
+        (rename_state / "formats.json").unlink()
         page.goto(f"{url}/deduplication.html")
         page.wait_for_load_state("networkidle")
         page.select_option("#min-size", "1")  # the sample files are tiny
