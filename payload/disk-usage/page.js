@@ -33,6 +33,7 @@ const videoTypes = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mpg|mpeg|wmv|flv|vob|ogv
 const mib = 1024 * 1024;
 const renamePage = document.body.dataset.libraryView === "rename";
 let mediaRoots = [];
+let downloadsFolder = "downloads";
 let running = null;
 let settingsFile;
 let pendingAction = null;
@@ -128,7 +129,8 @@ function fileActions(controls, file, row) {
     if (!videoTypes.test(file.path)) return;
     if (renamePage) {
         if (mediaRoots.some(root => file.path.startsWith(`${root.replace(/\/+$/, "")}/`)) &&
-            !/\/(?:downloads|_scripts|\.cockpit-originals|\.cockpit-encoded)\//i.test(file.path)) {
+            !file.path.split("/").some(part => [downloadsFolder, "_scripts", ".cockpit-originals", ".cockpit-encoded"]
+                .some(name => name.toLowerCase() === part.toLowerCase()))) {
             const rename = text("button", "Rename…");
             rename.type = "button";
             rename.addEventListener("click", () => openRename(file, row));
@@ -464,6 +466,8 @@ async function loadMediaRoots() {
         mediaRoots = Array.isArray(config?.mediaRoots)
             ? config.mediaRoots.filter(root => typeof root === "string" && root.startsWith("/"))
             : [];
+        const name = config?.folders?.downloads;
+        downloadsFolder = typeof name === "string" && name && !name.includes("/") ? name : "downloads";
     } catch (error) {
         mediaRoots = [];
         console.warn("Media Manager configuration unavailable", error);

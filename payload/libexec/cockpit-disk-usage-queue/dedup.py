@@ -1,0 +1,246 @@
+"""Find duplicate media for the Cockpit Dedup page. Reads only; never changes files.
+
+Reads one JSON request from standard input and writes JSON lines: progress updates
+as {"progress": ...} and a final {"result": ...} or {"error": ...}.
+
+Request: {"mode": "exact" | "title", "roots": [absolute paths] (optional, defaults
+to the configured media roots), "includeDownloads": bool, "minSize": bytes}
+
+exact: files with identical contents (same size, then SHA-256). Hard links to the
+same file are reported once, because deleting one frees no space.
+title: video files that look like the same movie (Title (Year)) or the same TV
+episode (Show SxxEyy) in different files, for example two qualities.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+
+import site_config
+
+VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg", ".ts", ".m2ts", ".webm", ".wmv", ".flv"}
+SKIP_DIRS = {".cockpit-originals", "_scripts"}
+TITLE_YEAR = re.compile(r"^(.+?)[ ._]*[(\[]?((?:19|20)\d{2})[)\]]?(?:\W|$)")
+EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})(?!\d)")
+CHUNK = 1024 * 1024
+MAX_GROUPS = 2000
+
+
+def emit(data):
+    print(json.dumps(data), flush=True)
+
+
+def fingerprint(info):
+    return ":".join(str(v) for v in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+
+def normal(text):
+    text = re.sub(r"[._]+", " ", text)
+    text = re.sub(r"[^\w ]+", " ", text.casefold())
+    return " ".join(text.split())
+
+
+def scan_roots(request):
+    configured = [str(p) for p in site_config.MEDIA_ROOTS]
+    roots = request.get("roots") or configured
+    if not isinstance(roots, list) or any(not isinstance(r, str) for r in roots):
+        raise ValueError("Choose one or more folders to scan.")
+    checked = []
+    for value in roots:
+        root = Path(value)
+        if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
+            raise ValueError(f"Not a folder without symbolic links: {value}")
+        if not any(root == c or root.is_relative_to(c) for c in map(Path, configured)):
+            raise ValueError(f"{value} is not inside a configured media root. Add the root in Settings.")
+        checked.append(root)
+    if not checked:
+        raise ValueError("No media roots are configured. Add them in Settings.")
+    return checked
+
+
+def walk(roots, include_downloads, min_size, videos_only):
+    downloads = site_config.FOLDERS["downloads"].casefold()
+    seen_inodes = set()
+    count, last = 0, time.monotonic()
+    for root in roots:
+        device = root.stat().st_dev
+        for directory, folders, files in os.walk(root, onerror=None):
+            folders[:] = sorted(f for f in folders
+                                if not f.startswith(".") and f not in SKIP_DIRS
+                                and (include_downloads or f.casefold() != downloads))
+            if Path(directory).name == "working" and Path(directory).parent.name.casefold() == downloads:
+                folders[:] = []
+                continue
+            for name in files:
+                if name.startswith("."):
+                    continue
+                path = Path(directory, name)
+                if videos_only and path.suffix.casefold() not in VIDEO:
+                    continue
+                try:
+                    info = path.lstat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_size < min_size:
+                    continue
+                if (info.st_dev, info.st_ino) in seen_inodes:
+                    continue
+                seen_inodes.add((info.st_dev, info.st_ino))
+                count += 1
+                if time.monotonic() - last > 0.5:
+                    emit({"progress": f"Listed {count:,} files…"})
+                    last = time.monotonic()
+                yield path, info
+
+
+def entry(path, info, root_of):
+    return {"path": str(path), "size": info.st_size, "mtime": info.st_mtime_ns // 1_000_000_000,
+            "fingerprint": fingerprint(info), "root": str(root_of(path)),
+            "inDownloads": site_config.FOLDERS["downloads"].casefold() in (p.casefold() for p in path.parts)}
+
+
+def digest(path, limit=None):
+    h = hashlib.sha256()
+    with open(path, "rb", buffering=0) as stream:
+        remaining = limit
+        while True:
+            block = stream.read(CHUNK if remaining is None else min(CHUNK, remaining))
+            if not block:
+                break
+            h.update(block)
+            if remaining is not None:
+                remaining -= len(block)
+                if remaining <= 0:
+                    break
+    return h.hexdigest()
+
+
+def edge_digest(path, size):
+    """Hash the first and last megabyte: a cheap filter before the full hash."""
+    h = hashlib.sha256()
+    with open(path, "rb", buffering=0) as stream:
+        h.update(stream.read(CHUNK))
+        if size > 2 * CHUNK:
+            stream.seek(size - CHUNK)
+            h.update(stream.read(CHUNK))
+    return h.hexdigest()
+
+
+def exact(files, root_of):
+    by_size = {}
+    for path, info in files:
+        by_size.setdefault(info.st_size, []).append((path, info))
+    candidates = [group for group in by_size.values() if len(group) > 1]
+    total = sum(len(g) for g in candidates)
+    done, last, groups = 0, time.monotonic(), []
+    for group in candidates:
+        by_edge = {}
+        for path, info in group:
+            try:
+                by_edge.setdefault(edge_digest(path, info.st_size), []).append((path, info))
+            except OSError:
+                pass
+        for subgroup in (g for g in by_edge.values() if len(g) > 1):
+            by_hash = {}
+            for path, info in subgroup:
+                try:
+                    by_hash.setdefault(digest(path), []).append((path, info))
+                except OSError:
+                    pass
+                done += 1
+                if time.monotonic() - last > 0.5:
+                    emit({"progress": f"Comparing contents: {done:,} of {total:,} candidate files…"})
+                    last = time.monotonic()
+            for key, same in by_hash.items():
+                if len(same) > 1:
+                    groups.append({"key": key[:16], "label": same[0][0].name,
+                                   "files": [entry(p, i, root_of) for p, i in same]})
+    return groups
+
+
+def identity(path):
+    """Return a movie or episode identity for a video path, or None."""
+    parts = path.parts
+    folders = site_config.FOLDERS
+    episode = EPISODE.search(path.stem)
+    lowered = [p.casefold() for p in parts]
+    if episode:
+        show = None
+        if folders["tvshows"].casefold() in lowered:
+            index = len(lowered) - 1 - lowered[::-1].index(folders["tvshows"].casefold())
+            if index + 1 < len(parts) - 1:
+                show = parts[index + 1]
+        show = show or path.stem[:episode.start()]
+        match = TITLE_YEAR.match(show)
+        name = normal(match[1] if match else show)
+        if name:
+            season, number = int(episode[1]), int(episode[2])
+            return f"tv:{name}:{season}:{number}", f"{show.strip(' ._-')} S{season:02d}E{number:02d}"
+        return None
+    for candidate in (path.parent.name, path.stem):
+        match = TITLE_YEAR.match(candidate)
+        if match and normal(match[1]):
+            return f"movie:{normal(match[1])}:{match[2]}", f"{match[1].strip(' ._-').replace('.', ' ')} ({match[2]})"
+    return None
+
+
+def titles(files, root_of):
+    groups = {}
+    for path, info in files:
+        found = identity(path)
+        if found:
+            key, label = found
+            group = groups.setdefault(key, {"key": key, "label": label, "files": []})
+            group["files"].append(entry(path, info, root_of))
+    return [g for g in groups.values() if len(g["files"]) > 1]
+
+
+def suggest(group, mode):
+    """Mark one file to keep: largest for titles; outside downloads, then oldest, for exact copies."""
+    files = group["files"]
+    if mode == "title":
+        keep = max(files, key=lambda f: (not f["inDownloads"], f["size"], -f["mtime"]))
+    else:
+        keep = min(files, key=lambda f: (f["inDownloads"], f["mtime"], len(f["path"])))
+    for f in files:
+        f["keep"] = f is keep
+    group["reclaimable"] = sum(f["size"] for f in files if not f["keep"])
+    files.sort(key=lambda f: (not f["keep"], f["path"]))
+    return group
+
+
+def main(request):
+    mode = request.get("mode")
+    if mode not in ("exact", "title"):
+        raise ValueError("Choose identical files or same title.")
+    roots = scan_roots(request)
+    min_size = request.get("minSize", 1024 * 1024)
+    if not isinstance(min_size, int) or min_size < 1:
+        raise ValueError("Minimum size must be a positive number of bytes.")
+    def root_of(path):
+        return max((r for r in roots if path.is_relative_to(r)), key=lambda r: len(r.parts))
+    files = list(walk(roots, bool(request.get("includeDownloads")), min_size, mode == "title"))
+    emit({"progress": f"Listed {len(files):,} files. Looking for duplicates…"})
+    groups = exact(files, root_of) if mode == "exact" else titles(files, root_of)
+    groups = sorted((suggest(g, mode) for g in groups), key=lambda g: -g["reclaimable"])
+    return {"mode": mode, "scanned": len(files), "roots": [str(r) for r in roots],
+            "groups": groups[:MAX_GROUPS], "truncated": len(groups) > MAX_GROUPS,
+            "reclaimable": sum(g["reclaimable"] for g in groups)}
+
+
+if __name__ == "__main__":
+    try:
+        line = sys.stdin.buffer.readline(65537)
+        if len(line) > 65536:
+            raise ValueError("Request too large.")
+        request = json.loads(line)
+        if not isinstance(request, dict):
+            raise ValueError("Invalid request.")
+        emit({"result": main(request)})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        emit({"error": str(error)})

@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import media
+import site_config
 
 
 def mount_points():
@@ -104,7 +105,7 @@ def scan(paths, limit, ranking, filters, progress=None):
                 if info.st_dev != device or not stat.S_ISREG(info.st_mode):
                     continue
                 scanned += 1
-                if view == "downloads" and ("downloads" not in Path(path).parts or "working" in Path(path).parts):
+                if view == "downloads" and (site_config.FOLDERS["downloads"] not in Path(path).parts or "working" in Path(path).parts):
                     continue
                 if contains and contains not in path.casefold():
                     continue

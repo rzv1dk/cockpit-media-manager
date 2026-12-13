@@ -1,10 +1,21 @@
 import argparse
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import sqlite3
 import stat
 import sys
+
+
+def downloads_folder():
+    """The downloads folder name from /etc/cockpit-media-manager/config.json (see site_config.py)."""
+    try:
+        raw = json.loads(Path("/etc/cockpit-media-manager/config.json").read_text(encoding="utf-8"))
+        name = raw.get("folders", {}).get("downloads", "downloads")
+    except (OSError, ValueError, AttributeError):
+        name = "downloads"
+    return name if isinstance(name, str) and name and "/" not in name else "downloads"
 
 
 def checked_file(source, parent_fd, expected):
@@ -27,16 +38,24 @@ def main():
         source = args.path
         if not source.is_absolute() or source.parent.resolve(strict=True) != source.parent:
             raise ValueError("The selected path changed or contains a symbolic link.")
-        if any(parent.name == "working" and parent.parent.name == "downloads"
+        downloads = downloads_folder()
+        if any(parent.name == "working" and parent.parent.name == downloads
                for parent in source.parents):
-            raise ValueError("Files in downloads/working cannot be changed here.")
+            raise ValueError(f"Files in {downloads}/working cannot be changed here.")
         parent_fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"
+            if not queue.exists():
+                # No encode queue has been created, so no encode can be using the file.
+                checked_file(source, parent_fd, args.fingerprint)
+                os.unlink(source.name, dir_fd=parent_fd)
+                print(f"Deleted {source}.")
+                return 0
             with closing(sqlite3.connect(f"{queue.as_uri()}?mode=rw", uri=True)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN ('queued', 'running', 'cancelling')",
-                              (str(source),)).fetchone():
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").fetchone() and \
+                        db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN ('queued', 'running', 'cancelling')",
+                                   (str(source),)).fetchone():
                     raise ValueError("Cancel this file's queued or running encode before deleting it.")
                 checked_file(source, parent_fd, args.fingerprint)
                 os.unlink(source.name, dir_fd=parent_fd)

@@ -442,8 +442,8 @@ function showConnection(settings) {
     get("api-key").value = "";
     get("api-key").placeholder = settings.custom ? "Saved key · enter a replacement" : "";
     get("connection-mode").textContent = settings.custom
-        ? `Using the saved ${new URL(settings.server).protocol === "https:" ? "HTTPS" : "HTTP"} Web API connection. The API key is stored on Emby.`
-        : "Using LXC 107 over restricted SSH. Its API key stays on LXC 107.";
+        ? `Using the saved ${new URL(settings.server).protocol === "https:" ? "HTTPS" : "HTTP"} Web API connection. The API key is stored on this server.`
+        : "Using the built-in connection over restricted SSH. Its API key stays on the qBittorrent host.";
     get("restore-connection").hidden = !settings.custom;
     get("preview").hidden = settings.custom;
     get("cleanup-unavailable").hidden = !settings.custom;

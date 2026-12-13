@@ -1,0 +1,225 @@
+"use strict";
+
+const DEDUP = "/usr/local/libexec/cockpit-disk-usage-queue/dedup.py";
+const SITE_CONFIG = "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py";
+const ACTIONS = "/usr/local/libexec/cockpit-disk-usage-actions";
+const $ = id => document.getElementById(id);
+let scanProcess = null;
+let groups = [];
+let busy = false;
+let scanned = 0;
+const selected = new Set();
+
+function size(bytes) {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let value = bytes, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
+    return `${value.toFixed(unit && value < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
+function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+        if (key === "class") node.className = value;
+        else if (key === "text") node.textContent = value;
+        else if (key in node) node[key] = value;
+        else node.setAttribute(key, value);
+    }
+    node.append(...children.filter(child => child !== null && child !== undefined));
+    return node;
+}
+
+function setStatus(id, text, error = false) {
+    $(id).textContent = text || "";
+    $(id).classList.toggle("error", Boolean(error));
+}
+
+function controls() {
+    $("start").disabled = busy;
+    $("cancel").disabled = !scanProcess;
+    for (const input of $("dedup-form").querySelectorAll("input, select")) input.disabled = busy;
+    $("delete").disabled = busy || selected.size === 0;
+    $("select-suggested").disabled = busy || groups.length === 0;
+    $("clear-selection").disabled = busy || selected.size === 0;
+    $("delete").textContent = selected.size ? `Delete ${selected.size} selected…` : "Delete selected…";
+}
+
+async function loadRoots() {
+    const box = $("roots");
+    try {
+        const process = cockpit.spawn(["/usr/bin/python3", "-I", SITE_CONFIG, "--show"], { err: "message" });
+        const reply = JSON.parse((await process).trim().split("\n").at(-1));
+        if (reply.error) throw new Error(reply.error);
+        const roots = reply.result.config.mediaRoots;
+        box.replaceChildren();
+        if (!roots.length) {
+            box.append(el("span", { class: "help", text: "No media roots are configured. Add them under Settings, Library folders." }));
+            $("start").disabled = true;
+            return;
+        }
+        for (const root of roots) {
+            box.append(el("label", { class: "check" },
+                el("input", { type: "checkbox", name: "root", value: root, checked: true }),
+                el("span", { class: "mono", text: root })));
+        }
+    } catch (error) {
+        box.replaceChildren(el("span", { class: "help", text: `Could not read media roots: ${error.message}` }));
+    }
+}
+
+function render(result) {
+    $("summary").hidden = false;
+    $("sum-groups").textContent = result.groups.length.toLocaleString();
+    $("sum-files").textContent = result.scanned.toLocaleString();
+    $("sum-space").textContent = size(result.reclaimable);
+    $("results-panel").hidden = false;
+    const container = $("groups");
+    container.replaceChildren();
+    if (!groups.length) {
+        container.append(el("p", { class: "empty", text: "No duplicates found in the selected folders." }));
+        controls();
+        return;
+    }
+    if (result.truncated) container.append(el("p", { class: "mm-banner warn", text: "Only the 2,000 groups that free the most space are shown. Delete some, then scan again." }));
+    const table = el("table", { class: "mm-grid" });
+    table.append(el("thead", {}, el("tr", {},
+        el("th", { class: "chk" }), el("th", { text: "File" }), el("th", { text: "Size" }), el("th", { text: "Modified" }), el("th", { text: "" }))));
+    for (const [index, group] of groups.entries()) {
+        const body = el("tbody", { class: "dedup-group" });
+        body.append(el("tr", { class: "group-head" }, el("td", { colSpan: 5 },
+            el("b", { text: group.label }),
+            el("span", { class: "sub", text: ` · ${group.files.length} files · ${size(group.reclaimable)} reclaimable` }))));
+        for (const file of group.files) {
+            const box = el("input", { type: "checkbox", checked: selected.has(file.path) });
+            box.setAttribute("aria-label", `Select ${file.path} for deletion`);
+            box.addEventListener("change", () => {
+                if (box.checked) selected.add(file.path); else selected.delete(file.path);
+                const remaining = group.files.filter(f => !selected.has(f.path) && !f.deleted).length;
+                if (box.checked && remaining === 0) {
+                    selected.delete(file.path);
+                    box.checked = false;
+                    setStatus("action-status", "Keep at least one file in each group.", true);
+                }
+                controls();
+            });
+            const row = el("tr", { class: file.keep ? "keep" : "" },
+                el("td", { class: "chk" }, file.deleted ? null : box),
+                el("td", {}, el("div", { class: "mono", text: file.path }),
+                    file.inDownloads ? el("div", { class: "sub", text: "In the downloads folder" }) : null),
+                el("td", { text: size(file.size) }),
+                el("td", { text: new Date(file.mtime * 1000).toLocaleDateString() }),
+                el("td", { class: "act" }, file.deleted ? el("span", { class: "mm-badge", text: "Deleted" })
+                    : file.keep ? el("span", { class: "mm-badge ok", text: "Keep" }) : null));
+            body.append(row);
+        }
+        body.dataset.index = index;
+        table.append(body);
+    }
+    container.append(table);
+    controls();
+}
+
+$("dedup-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    const roots = [...document.querySelectorAll("input[name=root]:checked")].map(input => input.value);
+    if (!roots.length) { setStatus("scan-status", "Select at least one folder.", true); return }
+    const request = {
+        mode: document.querySelector("input[name=mode]:checked").value,
+        roots,
+        includeDownloads: $("include-downloads").checked,
+        minSize: Number($("min-size").value),
+    };
+    busy = true;
+    groups = [];
+    selected.clear();
+    setStatus("action-status", "");
+    setStatus("scan-status", "Starting scan…");
+    scanProcess = cockpit.spawn(["/usr/bin/python3", DEDUP], { err: "message" });
+    controls();
+    let pending = "", reply = null;
+    scanProcess.stream(chunk => {
+        pending += chunk;
+        const parts = pending.split("\n");
+        pending = parts.pop();
+        for (const line of parts) {
+            try {
+                const data = JSON.parse(line);
+                if (data.progress) setStatus("scan-status", data.progress);
+                else reply = data;
+            } catch {
+                reply = { error: "The dedup helper returned an invalid response." };
+            }
+        }
+    });
+    scanProcess.input(`${JSON.stringify(request)}\n`);
+    try {
+        await scanProcess;
+        if (!reply || reply.error) throw new Error(reply?.error || "No response from the dedup helper.");
+        groups = reply.result.groups;
+        scanned = reply.result.scanned;
+        setStatus("scan-status", `Scan finished: ${groups.length.toLocaleString()} duplicate groups.`);
+        render(reply.result);
+    } catch (error) {
+        setStatus("scan-status", error.problem === "cancelled" ? "Scan cancelled." : error.message, error.problem !== "cancelled");
+    } finally {
+        scanProcess = null;
+        busy = false;
+        controls();
+    }
+});
+
+$("cancel").addEventListener("click", () => scanProcess?.close("cancelled"));
+
+$("select-suggested").addEventListener("click", () => {
+    for (const group of groups)
+        for (const file of group.files) if (!file.keep && !file.deleted) selected.add(file.path);
+    render({ groups, scanned,
+        reclaimable: groups.reduce((sum, g) => sum + g.reclaimable, 0) });
+});
+
+$("clear-selection").addEventListener("click", () => {
+    selected.clear();
+    for (const box of $("groups").querySelectorAll("input[type=checkbox]")) box.checked = false;
+    controls();
+});
+
+$("delete").addEventListener("click", () => {
+    const files = groups.flatMap(group => group.files).filter(file => selected.has(file.path) && !file.deleted);
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    $("confirm-text").textContent = `Delete ${files.length} ${files.length === 1 ? "file" : "files"} (${size(total)})?`;
+    $("confirm-list").replaceChildren(...files.slice(0, 20).map(file => el("li", { text: file.path })),
+        ...(files.length > 20 ? [el("li", { text: `…and ${files.length - 20} more` })] : []));
+    $("confirm").showModal();
+});
+
+$("confirm").addEventListener("close", async () => {
+    if ($("confirm").returnValue !== "delete") return;
+    const files = groups.flatMap(group => group.files).filter(file => selected.has(file.path) && !file.deleted);
+    busy = true;
+    controls();
+    let deleted = 0;
+    const failures = [];
+    for (const file of files) {
+        setStatus("action-status", `Deleting ${deleted + failures.length + 1} of ${files.length}…`);
+        try {
+            await cockpit.spawn(["/usr/bin/python3", ACTIONS, "delete", file.path, file.fingerprint], { err: "message" });
+            file.deleted = true;
+            deleted += 1;
+        } catch (error) {
+            failures.push(`${file.path}: ${(error.message || "").replace(/^Error:\s*/, "")}`);
+        }
+        selected.delete(file.path);
+    }
+    for (const group of groups)
+        group.reclaimable = group.files.filter(f => !f.keep && !f.deleted).reduce((sum, f) => sum + f.size, 0);
+    busy = false;
+    render({ groups, scanned,
+        reclaimable: groups.reduce((sum, g) => sum + g.reclaimable, 0) });
+    setStatus("action-status", failures.length
+        ? `Deleted ${deleted}. ${failures.length} not deleted: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "; …" : ""}`
+        : `Deleted ${deleted} ${deleted === 1 ? "file" : "files"}.`, failures.length > 0);
+});
+
+controls();
+void loadRoots();

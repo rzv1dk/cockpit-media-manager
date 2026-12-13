@@ -12,9 +12,11 @@ from string import Formatter
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 import library_naming as naming
 import queue
+import site_config
 
 
 STATE = Path.home() / ".local/state/cockpit-media-rename"
@@ -29,7 +31,8 @@ FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
 }
-EXCLUDED = {"downloads", "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+EXCLUDED = {site_config.FOLDERS["downloads"], "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+EMBY_URL = "http://127.0.0.1:8096"
 TITLE_YEAR = re.compile(r"(.+) \((\d{4})\)")
 EPISODE = re.compile(r"(.+) \((\d{4})\) - (S(\d+)E(\d+)(?:-E\d+)?) - (.+)", re.I)
 
@@ -180,7 +183,8 @@ def records(moves):
 def scan(request):
     templates = formats(request)
     selection = request.get("libraries")
-    roots = {str(mount / kind): (mount / kind, kind) for mount in queue.MEDIA for kind in DEFAULTS}
+    roots = {str(mount / site_config.FOLDERS[kind]): (mount / site_config.FOLDERS[kind], kind)
+             for mount in queue.MEDIA for kind in DEFAULTS}
     if (not isinstance(selection, list) or not selection
             or any(not isinstance(item, str) or item not in roots for item in selection)):
         raise ValueError("Select at least one movie or TV library.")
@@ -216,9 +220,9 @@ def scan(request):
         emit({"progress": "Loading matching titles and episode details from Emby…"})
         mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
         try:
-            names = naming.emby_names(naming.emby_items("http://127.0.0.1:8096", token), wanted, mappings)
+            names = naming.emby_names(naming.emby_items(config.get("embyUrl") or EMBY_URL, token), wanted, mappings)
         except (OSError, RuntimeError, ValueError):
-            raise ValueError("Could not read Emby metadata. Check the saved Emby API key.") from None
+            raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
     candidates = []
     checked = 0
     for root, kind, videos, sidecars in inventories:
@@ -265,7 +269,7 @@ def apply(request):
         item = preview["entries"][identity]
         try:
             source, root, kind = Path(item["source"]), Path(item["root"]), item["kind"]
-            if root not in {mount / kind for mount in queue.MEDIA} or kind not in DEFAULTS:
+            if kind not in DEFAULTS or root not in {mount / site_config.FOLDERS[kind] for mount in queue.MEDIA}:
                 raise ValueError("Invalid library scope.")
             with closing(queue.connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
@@ -284,25 +288,50 @@ def apply(request):
     return {"outcomes": outcomes}
 
 
+def emby_url(value):
+    error = "Enter an HTTP or HTTPS Emby URL without credentials, a query or a fragment."
+    if not isinstance(value, str) or len(value) > 1000 or re.search(r"[^\x21-\x7e]|[\\?#@]", value):
+        raise ValueError(error)
+    parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError(error) from None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or port == 0:
+        raise ValueError(error)
+    return value.rstrip("/")
+
+
+def emby_connection(action, request):
+    saved = read(SETTINGS, {})
+    if action == "emby-settings":
+        return {"server": saved.get("embyUrl") or EMBY_URL, "key": bool(saved.get("embyKey"))}
+    server = emby_url(request.get("server"))
+    key = request.get("key") or (saved.get("embyKey") if server == (saved.get("embyUrl") or EMBY_URL) else None)
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", key):
+        raise ValueError("Enter the Emby API key (Emby Dashboard, Advanced, API Keys).")
+    try:
+        next(iter(naming.emby_items(server, key)), None)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("Emby did not answer at this URL with this API key.") from None
+    if action == "emby-save":
+        saved.update(embyUrl=server, embyKey=key)
+        write(SETTINGS, saved)
+    return {"server": server, "key": True}
+
+
 def main(request):
     action = request.get("action")
     if action == "settings":
         saved = read(SETTINGS, {})
         return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey")),
-                "libraries": [{"path": str(mount / kind), "kind": kind, "root": str(mount)}
+                "libraries": [{"path": str(mount / site_config.FOLDERS[kind]), "kind": kind, "root": str(mount)}
                               for mount in queue.MEDIA for kind in DEFAULTS]}
+    if action in {"emby-settings", "emby-test", "emby-save"}:
+        return emby_connection(action, request)
     if action == "save":
         saved = read(SETTINGS, {})
         saved["formats"] = formats(request)
-        key = request.get("embyKey")
-        if key:
-            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", key):
-                raise ValueError("Enter a valid Emby API key.")
-            try:
-                next(iter(naming.emby_items("http://127.0.0.1:8096", key)), None)
-            except (OSError, RuntimeError, ValueError):
-                raise ValueError("Emby did not accept the API key.") from None
-            saved["embyKey"] = key
         write(SETTINGS, saved)
         return {"emby": bool(saved.get("embyKey"))}
     if action in {"scan", "apply"}:

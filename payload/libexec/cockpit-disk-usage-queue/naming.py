@@ -11,6 +11,7 @@ import sys
 import library_naming as naming
 import media
 import queue
+import site_config
 
 
 def plan(source, title):
@@ -18,7 +19,7 @@ def plan(source, title):
         any(root.is_mount() and source.is_relative_to(root) for root in queue.MEDIA)
         and source.suffix.lower() in naming.VIDEO_EXTENSIONS
         and os.access(source.parent, os.W_OK | os.X_OK)
-        and not {"downloads", "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+        and not {site_config.FOLDERS["downloads"].casefold(), "_scripts", ".cockpit-encoded", ".cockpit-originals"}
         .intersection(part.casefold() for part in source.parts)
     ):
         raise ValueError("Rename is available for writable library videos outside Downloads.")

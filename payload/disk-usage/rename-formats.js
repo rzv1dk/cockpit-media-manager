@@ -108,10 +108,7 @@ field("format-settings").addEventListener("submit", async event => {
     busy = true;
     controls();
     try {
-        const key = field("rename-emby");
-        const saved = await call({ action: "save", formats: draft(), embyKey: key.value.trim() });
-        key.value = "";
-        key.placeholder = saved.emby ? "Saved key" : "";
+        await call({ action: "save", formats: draft() });
         field("format-status").textContent = "Movie and TV filename formats saved.";
     } catch (error) {
         field("format-status").textContent = error.message;
@@ -186,12 +183,18 @@ field("format-apply").addEventListener("click", async () => {
     }
 });
 
+field("rename-settings").addEventListener("click", event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    cockpit.jump("/disk-usage/settings");
+});
+
 function renderLibraries(libraries) {
     const box = field("rename-libraries");
     box.replaceChildren();
     if (!libraries.length) {
         const note = document.createElement("p");
-        note.textContent = "No media roots are configured. Add mediaRoots to /etc/cockpit-media-manager/config.json.";
+        note.textContent = "No media roots are configured. Add them under Settings, Library folders.";
         box.append(note);
         return;
     }
@@ -217,7 +220,9 @@ function renderLibraries(libraries) {
         const saved = await call({ action: "settings" });
         movieFormat.value = saved.formats.movies;
         tvFormat.value = saved.formats.tvshows;
-        field("rename-emby").placeholder = saved.emby ? "Saved key" : "";
+        field("rename-emby").textContent = saved.emby
+            ? "Emby titles and episodes are matched using the connection saved in Settings."
+            : "No Emby connection is saved, so names come from folders and filenames only. Add one in Settings.";
         renderLibraries(saved.libraries || []);
     } catch (error) {
         field("format-status").textContent = error.message;

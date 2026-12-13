@@ -56,7 +56,7 @@ def replacement_allowed(source):
     return (source.suffix.lower() == ".mkv"
             and any(root.is_mount() and source.is_relative_to(root) and
                     source.relative_to(root).parts[0] not in {
-                        "downloads", ".cockpit-encoded", "_scripts",
+                        site_config.FOLDERS["downloads"], ".cockpit-encoded", "_scripts",
                     } for root in MEDIA)
             and ".cockpit-originals" not in source.parts
             and os.access(source.parent, os.W_OK | os.X_OK))

@@ -60,53 +60,87 @@
     --error: var(--storage-danger);
     --warning: var(--storage-warning);
 }
+.media-manager, .media-manager body { height: 100%; margin: 0; }
+.media-manager body { background: var(--storage-bg); color: var(--storage-text); }
 .media-manager main {
     box-sizing: border-box;
     width: 100%;
     max-width: 1600px;
-    min-height: 100vh;
-    margin: 0 auto;
-    padding: 0 var(--media-gutter) 24px;
+    margin: 0;
+    padding: 0;
 }
 .media-manager body {
     font: inherit;
 }
-.media-manager main > header {
+
+/* ---------- shell (matches Storage Console) ---------- */
+.mm-shell { display: flex; flex-direction: column; height: 100vh; }
+.mm-topbar {
+    display: flex; align-items: center; gap: 12px;
+    height: 48px; padding: 0 16px; flex: none;
+    background: var(--storage-top); color: #fff;
+}
+.mm-brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+.mm-logo { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; background: #ffffff24; }
+.mm-logo svg.ic { width: 18px; height: 18px; }
+.mm-spacer { flex: 1; }
+.media-manager svg.ic {
+    width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.mm-main { flex: 1; display: flex; min-height: 0; }
+.mm-sidebar {
+    width: 228px; flex: none; overflow-y: auto; padding: 10px 0 20px;
+    background: var(--storage-panel); border-right: 1px solid var(--storage-line);
+}
+.mm-sec {
+    padding: 14px 18px 6px; font-size: 11px; font-weight: 700;
+    color: var(--storage-muted); text-transform: uppercase; letter-spacing: .6px;
+}
+.mm-sidebar a {
+    display: flex; align-items: center; gap: 10px; padding: 8px 18px;
+    color: var(--storage-text); text-decoration: none; border-left: 3px solid transparent;
+}
+.mm-sidebar a:hover { background: var(--storage-subtle); }
+.mm-sidebar a.active {
+    background: var(--storage-selected); border-left-color: var(--storage-accent);
+    color: var(--storage-link); font-weight: 600;
+}
+.mm-sidebar a:focus-visible { outline: 2px solid var(--storage-link); outline-offset: -2px; }
+.mm-content { flex: 1; overflow: auto; padding: 20px 24px 40px; min-width: 0; }
+
+/* The page's own header becomes the Storage Console page heading. */
+.media-manager main > header.mm-page-head {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     flex-wrap: wrap;
     gap: 8px 12px;
-    min-height: 58px;
-    margin: 0 calc(-1 * var(--media-gutter));
-    padding: 7px var(--media-gutter);
+    min-height: 0;
+    margin: 0 0 14px;
+    padding: 0;
     border: 0;
     border-radius: 0;
-    background: var(--storage-top);
+    background: none;
     box-shadow: none;
-    color: #fff;
+    color: var(--storage-text);
 }
-.media-library main > header svg { display: none; }
-.media-manager main > header h1 { margin: 0; font-size: 15px; line-height: 1.3; font-weight: 600; letter-spacing: .2px; }
-.media-manager main > header p { margin: 2px 0 0; color: #e0edfb; font-size: 12px; }
+.media-manager main > header.mm-page-head > svg { display: none; }
+.media-manager main > header h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; }
+.media-manager main > header p { margin: 2px 0 0; color: var(--storage-muted); font-size: 13px; }
 .media-manager main > header > :first-child { min-width: 0; }
 .media-manager main > header > .actions { margin-inline-start: auto; }
-.media-service main > header button, .media-service main > header .button {
-    background: #ffffff1a;
-    border-color: transparent;
-    color: #fff;
-    padding: 5px 10px;
-    border-radius: 4px;
-}
-.media-service main > header button:hover, .media-service main > header .button:hover { background: #fff3; }
 .media-connection-status {
-    background: #ffffff1a;
-    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    background: var(--storage-selected);
+    color: var(--storage-link);
     border-radius: 999px;
     font-size: 12px;
     padding: 3px 10px;
     white-space: nowrap;
 }
-.media-connection-status.error { color: #ffd1d1; }
+.media-connection-status.error { background: #fde8e8; color: var(--storage-danger); }
+.media-dark .media-connection-status.error { background: #3c1d1f; }
 .media-service main > #status:empty { display: none; }
 .media-manager main h2 { font-size: 15px; font-weight: 600; line-height: 1.3; }
 .media-manager main > section, .media-manager .overview-grid > section,
@@ -119,8 +153,16 @@
     border-radius: 6px;
     box-shadow: var(--storage-shadow);
 }
-.media-manager main > section > h2,
-.media-manager #queue-panel > .section-heading { margin: 0 0 12px; }
+.media-manager main > section > h2:first-child,
+.media-manager main > section > header:first-child:not(.mm-page-head),
+.media-manager #queue-panel > .section-heading {
+    margin: -14px -16px 14px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--storage-line-subtle);
+    font-size: 13px;
+}
+.media-manager main > section > header:first-child:not(.mm-page-head) h2 { margin: 0; font-size: 13px; }
+.media-manager main > section > header:first-child:not(.mm-page-head) p { margin: 2px 0 0; color: var(--storage-muted); }
 .media-manager main .actions { gap: 8px 12px; align-items: center; }
 .media-manager main > section > details > summary {
     cursor: pointer;
@@ -175,7 +217,6 @@
     outline: 2px solid var(--storage-link);
     outline-offset: 2px;
 }
-.media-manager main > header :is(button, a, summary):focus-visible { outline-color: #c3dfff; }
 .media-service .media-connection summary {
     cursor: pointer;
     font: inherit;
@@ -208,40 +249,90 @@
 .proposed-filename { color: var(--storage-link); font-weight: 600; }
 #rename-scope { width: min(100%, 45rem); }
 #format-skips { margin-bottom: 12px; }
-.media-manager-nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px;
-    padding: 0 var(--media-gutter);
-    margin: 0 calc(-1 * var(--media-gutter)) var(--media-panel-gap);
-    border-bottom: 1px solid var(--storage-line);
-    background: var(--storage-panel);
+/* Shared panel pieces for Settings and Dedup, in Storage Console style. */
+.mm-form { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px 16px; align-items: start; }
+.mm-form > label { color: var(--storage-muted); text-align: right; padding-top: 6px; }
+.mm-form .ctl { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.mm-form .ctl :is(input:not([type=checkbox], [type=radio]), textarea, select) { width: 100%; max-width: 560px; box-sizing: border-box; }
+.mm-form .check {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 4px 0;
+    font-weight: 400; color: var(--storage-text); cursor: pointer;
 }
-
-.media-manager-nav a {
-    padding: 8px 14px;
-    color: var(--storage-text);
-    font-weight: 600;
-    text-decoration: none;
+.media-manager main .mm-form .check input { width: auto; min-height: 0; margin: 0; flex: none; }
+.mm-form .check .help { font-weight: 400; }
+.mm-form .help { color: var(--storage-muted); font-size: 12px; }
+.mm-form > .full { grid-column: 1 / -1; }
+.mm-badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px;
+    font-size: 12px; background: var(--storage-subtle); color: var(--storage-muted);
 }
-
-.media-manager-nav a[aria-current="page"] {
-    background: var(--storage-selected);
-    color: var(--storage-link);
-    box-shadow: inset 0 -2px var(--storage-accent);
+.mm-badge.ok { background: #e3f5ea; color: #1f7a45; }
+.mm-badge.warn { background: #fff3dc; color: var(--storage-warning); }
+.mm-badge.bad { background: #fde8e8; color: var(--storage-danger); }
+.media-dark .mm-badge.ok { background: #173826; color: #7fd8a2; }
+.media-dark .mm-badge.warn { background: #3a2c10; }
+.media-dark .mm-badge.bad { background: #3c1d1f; }
+.mm-banner { padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; background: var(--storage-selected); color: var(--storage-link); }
+.mm-banner.warn { background: #fff3dc; color: var(--storage-warning); }
+.mm-banner.bad { background: #fde8e8; color: var(--storage-danger); }
+.media-dark .mm-banner.warn { background: #3a2c10; }
+.media-dark .mm-banner.bad { background: #3c1d1f; }
+.mm-banner:empty { display: none; }
+.mm-status:empty { display: none; }
+.mm-status.error { color: var(--storage-danger); }
+.mm-grid { width: 100%; border-collapse: collapse; }
+.mm-grid :is(th, td) { text-align: left; vertical-align: top; }
+.mm-grid td.act { white-space: nowrap; text-align: right; width: 1%; }
+.mm-grid .sub { color: var(--storage-muted); font-size: 12px; }
+.mm-grid .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.mm-grid tr.keep td { background: var(--storage-selected); }
+.mm-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; margin-bottom: 16px; }
+.mm-tile {
+    padding: 12px 14px; background: var(--storage-panel); border: 1px solid var(--storage-line);
+    border-radius: 6px; box-shadow: var(--storage-shadow);
 }
+.mm-tile b { display: block; font-size: 20px; font-weight: 600; }
+.mm-tile span { color: var(--storage-muted); font-size: 12px; }
 
-.media-manager-nav a:not([aria-current]):hover {
-    background: var(--storage-subtle);
-}
-
-.media-manager-nav a:focus-visible {
-    outline: 2px solid var(--storage-link);
-    outline-offset: 2px;
-}
-
-@media (max-width: 560px) {
+@media (max-width: 760px) {
+    .mm-main { flex-direction: column; }
+    .mm-sidebar {
+        width: auto; display: flex; flex-wrap: wrap; padding: 4px 8px;
+        border-right: 0; border-bottom: 1px solid var(--storage-line);
+    }
+    .mm-sec { display: none; }
+    .mm-sidebar a { padding: 8px 10px; border-left: 0; border-bottom: 2px solid transparent; }
+    .mm-sidebar a.active { border-bottom-color: var(--storage-accent); }
+    .mm-content { padding: 14px 12px 32px; }
+    .mm-form { grid-template-columns: 1fr; }
+    .mm-form > label { text-align: left; padding-top: 0; }
     .media-manager main > header > .actions { margin-inline-start: 0; }
     .media-manager main > section, .media-manager main > #scan-form { padding: 12px; }
-    .media-manager-nav a { padding-inline: 10px; }
+    .media-manager main > section > h2:first-child,
+    .media-manager main > section > header:first-child:not(.mm-page-head) { margin: -12px -12px 12px; padding: 10px 12px; }
+}
+
+/* Header pieces that were styled for the old dark header bar. */
+.media-manager main > header .header-health > summary {
+    background: var(--storage-subtle);
+    border: 1px solid var(--storage-line);
+    color: var(--storage-text);
+}
+.media-manager main > header .header-health > summary.error { background: #fde8e8; border-color: transparent; color: var(--storage-danger); }
+.media-manager main > header .header-health > summary.warning { background: #fff3dc; border-color: transparent; color: var(--storage-warning); }
+.media-dark main > header .header-health > summary.error { background: #3c1d1f; }
+.media-dark main > header .header-health > summary.warning { background: #3a2c10; }
+
+/* Definition lists, as on the Cockpit Plugins page. */
+.media-manager main > section > dl {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0 0 14px;
+}
+.media-manager main > section > dl dt { color: var(--storage-muted); }
+.media-manager main > section > dl dd { margin: 0; overflow-wrap: anywhere; }
+.media-manager main a:not(.button) { color: var(--storage-link); }
+
+.mm-form > .full { min-width: 0; overflow-x: auto; }
+@media (max-width: 760px) {
+    .mm-form { grid-template-columns: minmax(0, 1fr); }
+    .mm-form .ctl :is(input:not([type=checkbox], [type=radio]), textarea, select) { max-width: none; }
 }

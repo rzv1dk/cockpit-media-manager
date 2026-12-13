@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dedup · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="dedup.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Dedup</h1>
+        <p>Find duplicate media in your libraries. Review each group, then delete the copies you don't need.</p>
+      </div>
+    </header>
+
+    <section id="dedup-scan" aria-labelledby="dedup-scan-heading">
+      <h2 id="dedup-scan-heading">Scan</h2>
+      <form id="dedup-form" class="mm-form" autocomplete="off">
+        <label>Find</label>
+        <div class="ctl">
+          <label class="check"><input type="radio" name="mode" value="exact" checked> Identical files <span class="help">same contents, byte for byte</span></label>
+          <label class="check"><input type="radio" name="mode" value="title"> Same title <span class="help">the same movie or episode in more than one file, for example two qualities</span></label>
+        </div>
+        <label>Folders</label>
+        <div class="ctl" id="roots"><span class="help">Loading media roots…</span></div>
+        <label for="min-size">Ignore files under</label>
+        <div class="ctl">
+          <select id="min-size">
+            <option value="1048576">1 MiB</option>
+            <option value="52428800" selected>50 MiB</option>
+            <option value="524288000">500 MiB</option>
+            <option value="1">Include all files</option>
+          </select>
+        </div>
+        <label>Options</label>
+        <div class="ctl">
+          <label class="check"><input type="checkbox" id="include-downloads"> Include the downloads folder</label>
+          <span class="help">Identical files are checked by size first, then by hashing their contents, which reads every candidate file in full.</span>
+        </div>
+        <div class="full actions">
+          <button id="start" class="primary" type="submit">Scan for duplicates</button>
+          <button id="cancel" type="button" disabled>Cancel scan</button>
+          <span id="scan-status" class="mm-status" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <div id="summary" class="mm-tiles" hidden>
+      <div class="mm-tile"><b id="sum-groups">0</b><span>duplicate groups</span></div>
+      <div class="mm-tile"><b id="sum-files">0</b><span>files scanned</span></div>
+      <div class="mm-tile"><b id="sum-space">0 B</b><span>reclaimable if the suggested copies are deleted</span></div>
+    </div>
+
+    <section id="results-panel" aria-labelledby="results-heading" hidden>
+      <h2 id="results-heading">Duplicates</h2>
+      <p class="note">One file in each group is marked <span class="mm-badge ok">Keep</span>: the oldest copy outside downloads for identical files, or the largest file for the same title. Select the copies to delete. A file that changed since the scan, or has a queued encode, is not deleted.</p>
+      <div class="actions">
+        <button id="select-suggested" type="button">Select suggested copies</button>
+        <button id="clear-selection" type="button">Clear selection</button>
+        <button id="delete" class="danger" type="button" disabled>Delete selected…</button>
+        <span id="action-status" class="mm-status" role="status"></span>
+      </div>
+      <div id="groups"></div>
+    </section>
+
+    <dialog id="confirm">
+      <form method="dialog">
+        <h2>Delete files</h2>
+        <p id="confirm-text"></p>
+        <ul id="confirm-list" class="mono"></ul>
+        <p>Deleted files cannot be recovered from here.</p>
+        <div class="actions">
+          <button value="cancel" type="submit">Cancel</button>
+          <button value="delete" class="danger" type="submit" id="confirm-delete">Delete</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

@@ -432,7 +432,7 @@ def cockpit_request(request, path):
         raise UserError("The qBittorrent connection changed. Reload the page before continuing.")
     if settings["custom"]:
         if action in ("cleanup-preview", "cleanup"):
-            raise UserError("Verified cleanup is available only with the built-in LXC 107 connection.")
+            raise UserError("Verified cleanup is available only with the built-in connection.")
         URL = settings["server"]
         response = dispatch(saved["key"], request)
         return json.loads(json.dumps(response).replace(saved["key"], "[redacted]"))
@@ -442,7 +442,7 @@ def cockpit_request(request, path):
                                 check=True, timeout=76)
         return json.loads(result.stdout)
     except (subprocess.SubprocessError, ValueError):
-        raise UserError("The LXC 107 request did not complete. Refresh the queue before retrying a change.") from None
+        raise UserError("The built-in qBittorrent connection did not complete the request. Refresh the queue before retrying a change.") from None
 
 
 def main():

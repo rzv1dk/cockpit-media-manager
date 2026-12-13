@@ -6,13 +6,31 @@ On an installation configured for managed releases, open **Cockpit Plugins → M
 
 The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by the update button.
 
-## Site configuration
+## Pages
 
-Media locations are read from `/etc/cockpit-media-manager/config.json`, which is kept outside the release payload. Create it as root with mode `0644` so the Cockpit pages and helpers can read it:
+Media Manager uses the same layout as Storage Console: a sidebar grouped into **Library** (Encode, Rename, Audio Languages, Dedup), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
+
+- **Dedup** finds duplicate media in the configured media roots. *Identical files* compares sizes and then SHA-256 hashes, reporting hard links to the same file only once. *Same title* groups video files that look like the same movie (`Title (Year)`) or TV episode (`Show SxxEyy`), for example two qualities. One file per group is suggested to keep: the oldest copy outside downloads for identical files, or the largest file for the same title. You select the copies to delete and confirm. Each group always keeps at least one file, and a file that changed since the scan or has a queued encode is not deleted. Scans only read files.
+- **Settings** holds the library folders and the Emby, qBittorrent and Prowlarr connections in one place (see below).
+
+## Settings
+
+**Library folders** are saved to `/etc/cockpit-media-manager/config.json` and need Cockpit administrative access. Connections need no administrative access and are saved for the signed-in Cockpit user:
+
+| Connection | Saved in | Used by |
+|---|---|---|
+| Emby (URL and API key) | `~/.local/state/cockpit-media-rename/formats.json` | Rename, to match titles and episodes |
+| qBittorrent (URL and API key, or the built-in connection) | `~/.config/cockpit-qbittorrent/connection.json` | qBittorrent page |
+| Prowlarr (URL and API key) | `~/.config/cockpit-prowlarr/connection.json` | Prowlarr page |
+
+Each connection can be tested before it is saved, and saved keys are never shown again. Use HTTPS where possible; HTTP sends API keys unencrypted, and the page asks before using it.
+
+The library settings file looks like this:
 
 ```json
 {
   "mediaRoots": ["/srv/media"],
+  "folders": {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads"},
   "pathMap": [{"local": "/srv/media", "library": "/media"}],
   "embyInstallDirs": ["/opt/emby-server"]
 }
@@ -20,13 +38,18 @@ Media locations are read from `/etc/cockpit-media-manager/config.json`, which is
 
 | Key | Meaning |
 |---|---|
-| `mediaRoots` | Mounted media filesystems that Media Manager may change. Each must be a mount point. Movie and TV libraries are expected in `movies` and `tvshows` beneath each root. The first root also holds separate re-encoded outputs in `.cockpit-encoded`. |
+| `mediaRoots` | Mounted media filesystems that Media Manager may change. Each must be a mount point. The first root also holds separate re-encoded outputs in `.cockpit-encoded`. |
+| `folders` | Optional. Names of the movie, TV and download folders inside each root. Defaults to `movies`, `tvshows` and `downloads`. Files in the downloads folder are not renamed or replaced, and its `working` subfolder is never changed. |
 | `pathMap` | Optional. Pairs a local path with the path Emby (or another host) reports for the same files, so Emby titles can be matched to local files. |
 | `embyInstallDirs` | Optional. Emby Server install directories whose bundled `ffmpeg` and `ffprobe` may be used. Defaults to `/opt/emby-server`. |
 
-Without this file, no media roots are configured: rename, replacement and torrent clean-up actions refuse to change files, and the scan defaults to `/`.
+Without this file, no media roots are configured: rename, replacement, torrent clean-up and Dedup refuse to act, and the Encode scan defaults to `/`. If the file is invalid, media changes are switched off until valid settings are saved from the Settings page.
 
 The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working.
+
+## Tests
+
+`python3 tests/test_site_config.py` and `python3 tests/test_dedup.py` run without touching real media. The release workflow runs both.
 
 ## Build
 

@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+"""Simulated Dedup tests on temporary files: nothing outside a temporary folder is read or changed."""
+import io
+import json
+import os
+import sys
+import tempfile
+from contextlib import redirect_stdout
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
+import site_config  # noqa: E402
+import dedup  # noqa: E402
+
+with tempfile.TemporaryDirectory() as folder:
+    media = Path(folder).resolve() / "media"
+    for sub in ("movies/Arrival (2016)", "movies/Arrival.2016.2160p", "tvshows/Severance/Season 1",
+                "downloads/working", "downloads/tvshows", ".cockpit-originals"):
+        (media / sub).mkdir(parents=True)
+    big = os.urandom(3 * 1024 * 1024)
+    (media / "movies/Arrival (2016)/Arrival (2016) - 1080p.mkv").write_bytes(big)
+    (media / "movies/Arrival.2016.2160p/Arrival.2016.2160p.mkv").write_bytes(big + b"x")
+    (media / "movies/copy.mkv").write_bytes(big)
+    os.link(media / "movies/copy.mkv", media / "movies/hardlink.mkv")
+    (media / "downloads/Arrival (2016).mkv").write_bytes(big)
+    (media / "downloads/working/partial.mkv").write_bytes(big)
+    (media / ".cockpit-originals/old.mkv").write_bytes(big)
+    edge = bytearray(big); edge[len(edge) // 2] ^= 1
+    (media / "movies/same-edges.mkv").write_bytes(bytes(edge))
+    (media / "tvshows/Severance/Season 1/Severance - S01E01 - Good News.mkv").write_bytes(b"a" * 2048)
+    (media / "tvshows/Severance/Season 1/severance.s01e01.720p.mkv").write_bytes(b"b" * 4096)
+    (media / "tvshows/Severance/Season 1/Severance - S01E02.mkv").write_bytes(b"c" * 2048)
+
+    site_config.MEDIA_ROOTS = (media,)
+    def run(request):
+        with redirect_stdout(io.StringIO()):
+            return dedup.main(request)
+
+    result = run({"mode": "exact", "minSize": 1})
+    paths = [{Path(f["path"]).relative_to(media).as_posix() for f in g["files"]} for g in result["groups"]]
+    assert paths == [{"movies/Arrival (2016)/Arrival (2016) - 1080p.mkv", "movies/copy.mkv"}] or \
+        paths == [{"movies/Arrival (2016)/Arrival (2016) - 1080p.mkv", "movies/hardlink.mkv"}], paths
+    assert result["reclaimable"] == len(big)
+    assert sum(f["keep"] for f in result["groups"][0]["files"]) == 1
+
+    result = run({"mode": "exact", "minSize": 1, "includeDownloads": True})
+    files = {Path(f["path"]).relative_to(media).as_posix(): f for f in result["groups"][0]["files"]}
+    assert "downloads/Arrival (2016).mkv" in files and "downloads/working/partial.mkv" not in files
+    assert not files["downloads/Arrival (2016).mkv"]["keep"], "a library copy should be kept over a download"
+
+    result = run({"mode": "title", "minSize": 1})
+    labels = sorted(g["label"] for g in result["groups"])
+    assert labels == ["Arrival (2016)", "Severance S01E01"], labels
+    tv = next(g for g in result["groups"] if g["label"].startswith("Severance"))
+    assert next(f for f in tv["files"] if f["keep"])["size"] == 4096, "the largest copy should be kept"
+
+    result = run({"mode": "exact", "minSize": 10 * 1024 * 1024})
+    assert result["groups"] == []
+
+    for bad in ({"mode": "nope"}, {"mode": "exact", "roots": ["/etc"]}, {"mode": "exact", "roots": ["relative"]},
+                {"mode": "exact", "minSize": 0}):
+        try:
+            run(bad)
+            raise AssertionError(f"accepted {bad}")
+        except (ValueError, OSError):
+            pass
+    site_config.MEDIA_ROOTS = ()
+    try:
+        run({"mode": "exact"})
+        raise AssertionError("scanned with no roots")
+    except ValueError:
+        pass
+print("Dedup identical-file, hard link, downloads, same-title, size and folder validation tests passed.")

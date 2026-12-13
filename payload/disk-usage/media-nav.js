@@ -1,24 +1,61 @@
 "use strict";
 
-const mediaPages = [
-    { route: "/disk-usage/prowlarr", file: "prowlarr.html", label: "Prowlarr" },
-    { route: "/disk-usage/qbittorrent", file: "qbittorrent.html", label: "qBittorrent" },
-    { route: "/disk-usage", file: "index.html", label: "Encode" },
-    { route: "/disk-usage/rename", file: "rename.html", label: "Rename" },
-    { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages" },
-    { route: "/disk-usage/youtube", file: "youtube.html", label: "YouTube" },
+/* Builds the shared Media Manager shell, laid out like Storage Console: a top bar,
+   a sectioned sidebar and a content area holding the page heading and panels. */
+
+const mediaSections = [
+    ["Library", [
+        { route: "/disk-usage", file: "index.html", label: "Encode", icon: "film" },
+        { route: "/disk-usage/rename", file: "rename.html", label: "Rename", icon: "edit" },
+        { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
+        { route: "/disk-usage/dedup", file: "dedup.html", label: "Dedup", icon: "copy" },
+    ]],
+    ["Downloads", [
+        { route: "/disk-usage/prowlarr", file: "prowlarr.html", label: "Prowlarr", icon: "search" },
+        { route: "/disk-usage/qbittorrent", file: "qbittorrent.html", label: "qBittorrent", icon: "download" },
+        { route: "/disk-usage/youtube", file: "youtube.html", label: "YouTube", icon: "play" },
+    ]],
+    ["System", [
+        { route: "/disk-usage/settings", file: "settings.html", label: "Settings", icon: "gear" },
+    ]],
 ];
 
-const mediaNav = document.createElement("nav");
-mediaNav.className = "media-manager-nav";
-mediaNav.setAttribute("aria-label", "Media Manager");
-const currentMediaPage = window.location.pathname.split("/").pop();
+const mediaIcons = {
+    logo: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/>',
+    film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
+    audio: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+};
+
+function mediaIcon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "ic");
+    svg.setAttribute("aria-hidden", "true");
+    svg.innerHTML = mediaIcons[name]; // constant strings only
+    return svg;
+}
+
 const mediaRoot = document.documentElement;
+const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
+const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "rename.html", "audio-languages.html", "youtube.html"].includes(currentMediaPage) ? "media-library" : "media-service");
+    ["index.html", "rename.html", "audio-languages.html", "youtube.html", "dedup.html", "settings.html"]
+        .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
+
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");
-function updateMediaTheme(style = localStorage.getItem("shell:style") || "auto") {
-    mediaRoot.classList.toggle("media-dark", style === "dark" || (style === "auto" && mediaSystemTheme.matches));
+function updateMediaTheme(style) {
+    let chosen = style;
+    if (!chosen) {
+        try { chosen = localStorage.getItem("shell:style") } catch { chosen = null }
+    }
+    chosen = chosen || "auto";
+    mediaRoot.classList.toggle("media-dark", chosen === "dark" || (chosen === "auto" && mediaSystemTheme.matches));
 }
 window.addEventListener("storage", event => {
     if (event.key === "shell:style") updateMediaTheme();
@@ -27,25 +64,58 @@ window.addEventListener("cockpit-style", event => updateMediaTheme(event.detail?
 mediaSystemTheme.addEventListener("change", () => updateMediaTheme());
 updateMediaTheme();
 
-for (const { route, file, label } of mediaPages) {
-    const link = document.createElement("a");
-    link.textContent = label;
-    link.href = route;
-    link.target = "_parent";
-    if (currentMediaPage === file) link.setAttribute("aria-current", "page");
-    link.addEventListener("click", event => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        cockpit.jump(route);
-    });
-    mediaNav.append(link);
+function mediaElement(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
 }
 
 const mediaMain = document.querySelector("main");
 const mediaHeader = mediaMain.querySelector(":scope > header");
-mediaHeader.after(mediaNav);
 
+const shell = mediaElement("div", "mm-shell");
+const topbar = mediaElement("div", "mm-topbar");
+const brand = mediaElement("div", "mm-brand");
+const logo = mediaElement("span", "mm-logo");
+logo.append(mediaIcon("logo"));
+brand.append(logo, mediaElement("span", "", standaloneShell ? document.title : "Media Manager"));
+topbar.append(brand, mediaElement("span", "mm-spacer"));
+const row = mediaElement("div", "mm-main");
+const content = mediaElement("div", "mm-content");
 
+if (!standaloneShell) {
+    const sidebar = mediaElement("nav", "mm-sidebar");
+    sidebar.setAttribute("aria-label", "Media Manager");
+    for (const [title, pages] of mediaSections) {
+        sidebar.append(mediaElement("div", "mm-sec", title));
+        for (const { route, file, label, icon } of pages) {
+            const link = mediaElement("a");
+            link.append(mediaIcon(icon), mediaElement("span", "", label));
+            link.href = route;
+            link.target = "_parent";
+            if (currentMediaPage === file) {
+                link.setAttribute("aria-current", "page");
+                link.classList.add("active");
+            }
+            link.addEventListener("click", event => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                cockpit.jump(route);
+            });
+            sidebar.append(link);
+        }
+    }
+    row.append(sidebar);
+}
+
+mediaMain.before(shell);
+content.append(mediaMain);
+row.append(content);
+shell.append(topbar, row);
+if (mediaHeader) mediaHeader.classList.add("mm-page-head");
+
+/* Service pages keep their search or queue panel above the connection settings. */
 const connectionPanel = mediaMain.querySelector(".media-connection");
 const primaryPanel = mediaMain.querySelector(".search-panel, #queue-panel");
 if (connectionPanel && primaryPanel) {

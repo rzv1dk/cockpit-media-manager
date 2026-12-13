@@ -30,7 +30,9 @@ def _config_paths(raw, field, default=()):
     return tuple(Path(v) for v in values)
 
 
-BUNDLES = _config_paths(_media_config(), "embyInstallDirs", ("/opt/emby-server",))
+_CONFIG = _media_config()
+BUNDLES = _config_paths(_CONFIG, "embyInstallDirs", ("/opt/emby-server",))
+DOWNLOADS = (_CONFIG.get("folders") or {}).get("downloads") or "downloads"
 KNOWN = {None, "", "unknown", "unspecified", "reserved", "N/A", "0:1"}
 COLOR = {"color_range": "-color_range", "color_space": "-colorspace",
          "color_primaries": "-color_primaries", "color_transfer": "-color_trc"}
@@ -75,7 +77,7 @@ def check_path(path):
     for parent in (path, *path.parents):
         if parent.is_symlink() or (parent.is_dir() and (parent / ".ignore").exists()):
             raise ValueError(f"excluded path: {parent}")
-        if parent.name == "working" and parent.parent.name == "downloads":
+        if parent.name == "working" and parent.parent.name == DOWNLOADS:
             raise ValueError(f"excluded path: {parent}")
 
 
