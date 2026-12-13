@@ -56,6 +56,27 @@
     <section id="results-panel" aria-labelledby="results-heading" hidden>
       <h2 id="results-heading">Duplicates</h2>
       <p class="note">One file in each group is marked <span class="mm-badge ok">Keep</span>: the oldest copy outside downloads for identical files, or the largest file for the same title. Select the copies to delete. A file that changed since the scan, or has a queued encode, is not deleted.</p>
+      <div class="dedup-filter" role="group" aria-label="Select by filter">
+        <span class="label">Select by filter</span>
+        <select id="filter-field" aria-label="Filter on">
+          <option value="path">Full path</option>
+          <option value="name" selected>File name</option>
+          <option value="folder">Folder</option>
+          <option value="ext">Extension</option>
+        </select>
+        <select id="filter-test" aria-label="Test">
+          <option value="contains" selected>contains</option>
+          <option value="not">doesn't contain</option>
+          <option value="starts">starts with</option>
+          <option value="ends">ends with</option>
+          <option value="glob">matches pattern</option>
+        </select>
+        <input id="filter-value" type="text" spellcheck="false" placeholder="for example copy, /Downloads/ or *.720p.*" aria-label="Filter value">
+        <button id="filter-select" type="button" disabled>Select matching</button>
+        <button id="filter-unselect" type="button" disabled>Unselect matching</button>
+        <span id="filter-count" class="help" role="status"></span>
+      </div>
+      <p class="help">Not case sensitive. In a pattern, * matches any text and ? one character. One copy in each group always stays unselected: if every copy matches, the one marked Keep stays.</p>
       <div class="actions">
         <button id="select-suggested" type="button">Select suggested copies</button>
         <button id="clear-selection" type="button">Clear selection</button>

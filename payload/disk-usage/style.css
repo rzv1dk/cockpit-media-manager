@@ -201,3 +201,8 @@ dialog .actions { justify-content: end; margin-top: 1rem; }
 .version-label { color: var(--accent); font-weight: 600; }
 #rename-source, #rename-moves, #rename-status { overflow-wrap: anywhere; }
 #rename-dialog input { width: 100%; }
+
+/* Deduplication: select by filter */
+.dedup-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .25rem 0 .25rem; }
+.dedup-filter .label { font-weight: 600; margin-right: .25rem; }
+.dedup-filter input[type=text] { flex: 1 1 16rem; width: auto; min-width: 12rem; }

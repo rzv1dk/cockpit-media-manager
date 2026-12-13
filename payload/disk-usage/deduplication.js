@@ -42,6 +42,7 @@ function controls() {
     $("select-suggested").disabled = busy || groups.length === 0;
     $("clear-selection").disabled = busy || selected.size === 0;
     $("delete").textContent = selected.size ? `Delete ${selected.size} selected…` : "Delete selected…";
+    if ($("filter-value")) updateFilterCount();
 }
 
 /* A folder passed by Tree Size: /disk-usage/deduplication#/?folder=PATH */
@@ -187,6 +188,81 @@ $("select-suggested").addEventListener("click", () => {
     render({ groups, scanned,
         reclaimable: groups.reduce((sum, g) => sum + g.reclaimable, 0) });
 });
+
+/* Select by filter: which files a field and test match, case-insensitively. */
+function filterField(file, field) {
+    const slash = file.path.lastIndexOf("/");
+    const name = file.path.slice(slash + 1);
+    if (field === "name") return name;
+    if (field === "folder") return file.path.slice(0, Math.max(slash, 0)) || "/";
+    if (field === "ext") return name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+    return file.path;
+}
+
+function filterMatcher() {
+    const field = $("filter-field").value, test = $("filter-test").value;
+    let value = $("filter-value").value.trim().toLowerCase();
+    if (!value) return null;
+    if (field === "ext" && test !== "glob") value = value.replace(/^\./, "");
+    let pattern = null;
+    if (test === "glob") {
+        const source = value.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+        pattern = new RegExp(`^${source}$`, "s");
+    }
+    return file => {
+        const text = filterField(file, field).toLowerCase();
+        switch (test) {
+            case "not": return !text.includes(value);
+            case "starts": return text.startsWith(value);
+            case "ends": return text.endsWith(value);
+            case "glob": return pattern.test(text);
+            default: return text.includes(value);
+        }
+    };
+}
+
+function filterMatches() {
+    const match = filterMatcher();
+    return match ? groups.flatMap(group => group.files.filter(file => !file.deleted && match(file))) : [];
+}
+
+function updateFilterCount() {
+    const has = $("filter-value").value.trim() !== "";
+    const count = has ? filterMatches().length : 0;
+    $("filter-count").textContent = has ? `${count.toLocaleString()} ${count === 1 ? "file matches" : "files match"}` : "";
+    $("filter-select").disabled = busy || count === 0;
+    $("filter-unselect").disabled = busy || count === 0;
+}
+
+function applyFilter(select) {
+    const match = filterMatcher();
+    if (!match) return;
+    let changed = 0, kept = 0;
+    for (const group of groups) {
+        const live = group.files.filter(file => !file.deleted);
+        for (const file of live) {
+            if (!match(file)) continue;
+            if (select && !selected.has(file.path)) { selected.add(file.path); changed++; }
+            if (!select && selected.delete(file.path)) changed++;
+        }
+        if (select && live.length && live.every(file => selected.has(file.path))) {
+            const keep = live.find(file => file.keep) || live[0];
+            selected.delete(keep.path);
+            changed--;
+            kept++;
+        }
+    }
+    render({ groups, scanned, reclaimable: groups.reduce((sum, g) => sum + g.reclaimable, 0) });
+    setStatus("action-status", `${select ? "Selected" : "Unselected"} ${changed} ${changed === 1 ? "file" : "files"}.`
+        + (kept ? ` Every copy matched in ${kept} ${kept === 1 ? "group" : "groups"}, so one was left unselected there.` : ""));
+}
+
+for (const id of ["filter-field", "filter-test", "filter-value"]) $(id).addEventListener("input", updateFilterCount);
+$("filter-value").addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); if (!$("filter-select").disabled) applyFilter(true); }
+});
+$("filter-select").addEventListener("click", () => applyFilter(true));
+$("filter-unselect").addEventListener("click", () => applyFilter(false));
 
 $("clear-selection").addEventListener("click", () => {
     selected.clear();

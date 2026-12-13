@@ -146,6 +146,24 @@ with tempfile.TemporaryDirectory() as folder:
         page.select_option("#min-size", "1")  # the sample files are tiny
         page.click("#start")
         page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
+        # Select by filter: matching copies are selected, but never every copy in a group.
+        page.fill("#filter-value", "copy")
+        page.wait_for_selector("#filter-count:has-text('1 file matches')", timeout=5000)
+        page.click("#filter-select")
+        assert page.text_content("#delete") == "Delete 1 selected…", page.text_content("#delete")
+        row = page.locator("#groups tr", has_text="Arrival (2016) copy.mkv")
+        assert row.locator("input[type=checkbox]").is_checked()
+        page.click("#filter-unselect")
+        assert page.text_content("#delete") == "Delete selected…"
+        page.select_option("#filter-field", "path")
+        page.select_option("#filter-test", "glob")
+        page.fill("#filter-value", "*arrival*.mkv")
+        page.click("#filter-select")
+        group = page.locator("#groups tbody", has_text="Arrival (2016) copy.mkv")
+        boxes = group.locator("input[type=checkbox]")
+        assert boxes.count() >= 2 and sum(boxes.nth(i).is_checked() for i in range(boxes.count())) == boxes.count() - 1
+        assert "so one was left unselected" in page.text_content("#action-status")
+        page.screenshot(path="/tmp/dedup-filter.png", full_page=True)
         version = page.locator(f"text={(root / 'VERSION').read_text().strip()}").count()
         assert version, "the version from the release is not shown"
         browser.close()
