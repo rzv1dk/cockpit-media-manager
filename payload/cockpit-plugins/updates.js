@@ -1,5 +1,11 @@
 "use strict";
 
+document.getElementById("system-plugins").addEventListener("click", event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    cockpit.jump("/cockpit-system/plugins");
+});
+
 const updateStatus = document.getElementById("update-status");
 const checkButton = document.getElementById("check");
 const installButton = document.getElementById("install");

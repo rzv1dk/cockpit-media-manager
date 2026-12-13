@@ -2,7 +2,7 @@
 
 Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-language operations and YouTube shortcuts in Cockpit.
 
-On an installation configured for managed releases, open **Cockpit Plugins → Media Manager → Check for update**, then **Install update**. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
+On an installation configured for managed releases, open **System → Plugins**, select **Check for updates**, then **Install update** next to Media Manager (this needs the [System plugin](https://github.com/rzv1dk/cockpit-system)). Without System, the same update is available at the unlisted Cockpit Plugins page, `/cockpit-plugins`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
 
 The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by the update button.
 
