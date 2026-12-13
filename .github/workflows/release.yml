@@ -12,6 +12,7 @@ jobs:
       - name: Build and validate
         run: |
           test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"
+          python3 tests/test_site_config.py
           sh package-release dist
           python3 - <<'PY'
           import runpy, tempfile

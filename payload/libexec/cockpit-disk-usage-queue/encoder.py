@@ -14,7 +14,10 @@ import sys
 import tempfile
 
 
-BUNDLES = (Path("/opt/emby-server"), Path("/local-zfs1/data/subvol-100-disk-0/opt/emby-server"))
+try:
+    from site_config import EMBY_BUNDLES as BUNDLES
+except ImportError:
+    BUNDLES = (Path("/opt/emby-server"),)
 KNOWN = {None, "", "unknown", "unspecified", "reserved", "N/A", "0:1"}
 COLOR = {"color_range": "-color_range", "color_space": "-colorspace",
          "color_primaries": "-color_primaries", "color_transfer": "-color_trc"}

@@ -288,7 +288,9 @@ def main(request):
     action = request.get("action")
     if action == "settings":
         saved = read(SETTINGS, {})
-        return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey"))}
+        return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey")),
+                "libraries": [{"path": str(mount / kind), "kind": kind, "root": str(mount)}
+                              for mount in queue.MEDIA for kind in DEFAULTS]}
     if action == "save":
         saved = read(SETTINGS, {})
         saved["formats"] = formats(request)

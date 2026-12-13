@@ -32,6 +32,7 @@ const confirmAction = document.getElementById("confirm-action");
 const videoTypes = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mpg|mpeg|wmv|flv|vob|ogv|3gp)$/i;
 const mib = 1024 * 1024;
 const renamePage = document.body.dataset.libraryView === "rename";
+let mediaRoots = [];
 let running = null;
 let settingsFile;
 let pendingAction = null;
@@ -126,7 +127,7 @@ function fileActions(controls, file, row) {
     controls.append(remove);
     if (!videoTypes.test(file.path)) return;
     if (renamePage) {
-        if (/^\/mnt\/local-zfs[12]\/media(?:-hot)?\//.test(file.path) &&
+        if (mediaRoots.some(root => file.path.startsWith(`${root.replace(/\/+$/, "")}/`)) &&
             !/\/(?:downloads|_scripts|\.cockpit-originals|\.cockpit-encoded)\//i.test(file.path)) {
             const rename = text("button", "Rename…");
             rename.type = "button";
@@ -457,8 +458,21 @@ dialog.addEventListener("close", async () => {
     }
 });
 
+async function loadMediaRoots() {
+    try {
+        const config = await cockpit.file("/etc/cockpit-media-manager/config.json", { syntax: JSON }).read();
+        mediaRoots = Array.isArray(config?.mediaRoots)
+            ? config.mediaRoots.filter(root => typeof root === "string" && root.startsWith("/"))
+            : [];
+    } catch (error) {
+        mediaRoots = [];
+        console.warn("Media Manager configuration unavailable", error);
+    }
+}
+
 async function loadSettings() {
-    paths.value = "/mnt/local-zfs2/media\n/mnt/local-zfs1/media-hot\n/";
+    await loadMediaRoots();
+    paths.value = [...mediaRoots, "/"].join("\n");
     try {
         const user = await cockpit.user();
         settingsFile = cockpit.file(`${user.home}/.local/share/cockpit-disk-usage-settings.json`,
@@ -535,7 +549,9 @@ async function openEncode(file) {
     document.getElementById("encode-path").textContent = file.path;
     const note = document.getElementById("replace-note");
     note.hidden = false;
-    note.textContent = "A separate output will be saved in /mnt/local-zfs2/media/.cockpit-encoded.";
+    note.textContent = mediaRoots.length
+        ? `A separate output will be saved in ${mediaRoots[0].replace(/\/+$/, "")}/.cockpit-encoded.`
+        : "No media roots are configured, so a separate output cannot be saved.";
     replaceSource.checked = false;
     replaceSource.disabled = true;
     enqueueButton.disabled = true;

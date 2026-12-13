@@ -29,14 +29,7 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg",
 SIDECAR_EXTENSIONS = {".nfo", ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx",
                       ".smi", ".sup", ".sami", ".lrc", ".png", ".jpg", ".jpeg",
                       ".webp", ".bif", ".edl", ".chapters", ".xml"}
-PATH_MAP = [
-    ("/mnt/local-zfs1/media-hot", "/local-zfs1/Data1/Media-Hot"),
-    ("/mnt/local-zfs2/media", "/local-zfs2/Data1/Media"),
-]
-EMBY_BUNDLES = (
-    Path("/opt/emby-server"),
-    Path("/local-zfs1/data/subvol-100-disk-0/opt/emby-server"),
-)
+from site_config import EMBY_BUNDLES, PATH_MAP
 EPISODE_NUMBER = re.compile(r"(?<!\w)S(\d+)E(\d+)(?:-?E(\d+))?(?!\d)", re.I)
 EPISODE_TITLE = re.compile(r"^(.+ \(\d{4}\)) - S(\d+)E(\d+)(?:-E(\d+))? - ")
 TITLE_FOLDER = re.compile(r"^.+ \(\d{4}\)$")
@@ -820,7 +813,7 @@ def main():
     parser.add_argument("root", type=Path, nargs="?", help="local directory to scan recursively")
     parser.add_argument("--emby-url", default=os.getenv("EMBY_URL", "http://127.0.0.1:8096"))
     parser.add_argument("--map-path", nargs=2, action="append", metavar=("EMBY_ROOT", "LOCAL_ROOT"),
-                        help="override the default Proxmox path mappings; repeat as needed")
+                        help="override the configured path mappings; repeat as needed")
     parser.add_argument("--ffprobe", help="override the ffprobe executable")
     parser.add_argument("--apply", action="store_true", help="perform the renames (Linux only)")
     parser.add_argument("--flatten-tv", action="store_true",

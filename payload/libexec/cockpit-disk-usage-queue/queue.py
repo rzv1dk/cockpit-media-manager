@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import encoder
 import media
+import site_config
 
 
-MEDIA = (Path("/mnt/local-zfs2/media"), Path("/mnt/local-zfs1/media-hot"))
-OUTPUT = MEDIA[0] / ".cockpit-encoded"
+MEDIA = site_config.MEDIA_ROOTS
+OUTPUT = MEDIA[0] / ".cockpit-encoded" if MEDIA else None
 STATE = Path.home() / ".local/state/cockpit-disk-usage"
 PRESETS = ("fast", "medium", "slow")
 ACTIVE = ("queued", "running", "cancelling")
@@ -105,6 +106,8 @@ def enqueue(db, args):
     check_video(source, encoder.probe("/usr/bin/ffprobe", None, source))
     if args.replace and not replacement_allowed(source):
         raise ValueError("Replacement is available only for writable library MKVs outside Downloads.")
+    if not args.replace and OUTPUT is None:
+        raise ValueError("No media roots are configured in /etc/cockpit-media-manager/config.json.")
 
     with db:
         db.execute("BEGIN IMMEDIATE")
