@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import quote
 
 from playwright.sync_api import sync_playwright
 
@@ -34,9 +35,9 @@ with tempfile.TemporaryDirectory() as folder:
     site.write_text(text.replace(REAL_CONFIG, f"Path({str(config)!r})"))
     for d in ("Movies/Arrival (2016)", "TV Shows/Severance/Season 1", "downloads/working"):
         (media / d).mkdir(parents=True)
-    (media / "Movies/Arrival (2016)/Arrival (2016).mkv").write_bytes(b"x" * 2048)
+    (media / "Movies/Arrival (2016)/Arrival (2016).mkv").write_bytes(b"x" * 2 * 2**20)
     (media / "TV Shows/Severance/Season 1/Severance S01E01.mkv").write_bytes(b"y" * 4096)
-    (media / "Movies/Arrival (2016)/Arrival (2016) copy.mkv").write_bytes(b"x" * 2048)  # an exact duplicate
+    (media / "Movies/Arrival (2016)/Arrival (2016) copy.mkv").write_bytes(b"x" * 2 * 2**20)  # an exact duplicate
     config.write_text(json.dumps({
         "libraries": [{"name": "Movies", "type": "movies", "path": str(media / "Movies")},
                       {"name": "TV Shows", "type": "tvshows", "path": str(media / "TV Shows")}],
@@ -80,7 +81,10 @@ with tempfile.TemporaryDirectory() as folder:
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the page moved on before the helper finished
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/disk-usage"
@@ -110,6 +114,28 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator("#ts-rows tr.folder", has_text="Arrival (2016)").click()
         page.wait_for_selector("#ts-crumbs button[aria-current]:has-text('Arrival (2016)')", timeout=10000)
         assert page.locator("#ts-rows tr", has_text="Arrival (2016) copy.mkv").count() == 1
+        page.locator("#ts-dupes-here").click()
+        arrival = str(media / "Movies/Arrival (2016)")
+        jumps = page.evaluate("window.__jumps || []")
+        assert jumps == [f"/disk-usage/deduplication#/?folder={quote(arrival, safe="()!*'")}"], jumps
+        page.locator("#ts-chart circle.centre").click()  # back up
+        page.wait_for_selector("#ts-crumbs button[aria-current][title$='/Movies']", timeout=10000)
+        page.locator("#ts-rows tr.folder button[aria-label^='Re-encode']").first.click()
+        assert page.evaluate("window.__jumps").pop() == f"/disk-usage/encode#/?folder={quote(arrival, safe="()!*'")}"
+        assert page.locator("#ts-crumbs button[aria-current][title$='/Movies']").count() == 1, "the button doesn't open the folder"
+        # The pages open with that folder: Deduplication scans it, Encode scans it once without saving.
+        page.goto(f"{url}/deduplication.html#/?folder={quote(arrival, safe="()!*'")}")
+        page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
+        assert page.locator("input[name=root]:checked").evaluate_all("els => els.map(e => e.value)") == [arrival]
+        page.goto(f"{url}/encode.html#/?folder={quote(arrival, safe="()!*'")}")
+        page.wait_for_selector("#scan-note:not([hidden])", timeout=10000)
+        assert page.input_value("#paths") == arrival
+        page.goto(f"{url}/tree-size.html")
+        page.wait_for_function("!document.querySelector('#ts-scan').disabled", timeout=10000)
+        page.click("#ts-scan")
+        page.wait_for_selector("#ts-chart path", timeout=15000)
+        page.locator("#ts-rows tr.folder", has_text="Arrival (2016)").click()
+        page.wait_for_selector("#ts-crumbs button[aria-current]:has-text('Arrival (2016)')", timeout=10000)
         page.locator("#ts-chart circle.centre").click()  # back up
         page.wait_for_selector("#ts-crumbs button[aria-current][title$='/Movies']", timeout=10000)
         page.locator("#ts-chart circle.centre").click()  # the top folder has no parent: stays put

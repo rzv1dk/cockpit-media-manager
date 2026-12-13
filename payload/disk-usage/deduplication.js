@@ -44,6 +44,14 @@ function controls() {
     $("delete").textContent = selected.size ? `Delete ${selected.size} selected…` : "Delete selected…";
 }
 
+/* A folder passed by Tree Size: /disk-usage/deduplication#/?folder=PATH */
+function requestedFolder() {
+    const fromCockpit = cockpit.location?.options?.folder;
+    if (typeof fromCockpit === "string") return fromCockpit;
+    const hash = window.location.hash, at = hash.indexOf("?");
+    return at < 0 ? null : new URLSearchParams(hash.slice(at + 1)).get("folder");
+}
+
 async function loadRoots() {
     const box = $("roots");
     try {
@@ -224,4 +232,18 @@ $("confirm").addEventListener("close", async () => {
 });
 
 controls();
-void loadRoots();
+loadRoots().then(() => {
+    const folder = requestedFolder();
+    if (!folder || !folder.startsWith("/")) return;
+    // Scan just this folder: tick it (adding it when it's inside a library) and start.
+    const box = $("roots");
+    for (const input of box.querySelectorAll("input[name=root]")) input.checked = input.value === folder;
+    if (![...box.querySelectorAll("input[name=root]")].some(input => input.value === folder)) {
+        box.prepend(el("label", { class: "check" },
+            el("input", { type: "checkbox", name: "root", value: folder, checked: true }),
+            el("span", { text: "From Tree Size" }), el("span", { class: "help mono", text: folder })));
+    }
+    $("min-size").value = "1048576";
+    setStatus("scan-status", `Scanning ${folder} from Tree Size…`);
+    $("dedup-form").requestSubmit();
+});

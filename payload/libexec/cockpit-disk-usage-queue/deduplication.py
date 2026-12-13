@@ -4,7 +4,7 @@ Reads one JSON request from standard input and writes JSON lines: progress updat
 as {"progress": ...} and a final {"result": ...} or {"error": ...}.
 
 Request: {"mode": "exact" | "title", "roots": [configured library or downloads
-folders] (optional, defaults to every library), "includeDownloads": bool, "minSize": bytes}
+folders, or folders inside them] (optional, defaults to every library), "includeDownloads": bool, "minSize": bytes}
 
 exact: files with identical contents (same size, then SHA-256). Hard links to the
 same file are reported once, because deleting one frees no space.
@@ -53,11 +53,19 @@ def scan_roots(request):
         raise ValueError("Choose one or more folders to scan.")
     checked = []
     for value in roots:
-        if value not in configured:
-            raise ValueError(f"{value} is not a configured library or downloads folder. Add it in Settings.")
         root = Path(value)
-        if root.resolve(strict=True) != root or not site_config.available(root):
-            raise ValueError(f"{value} is missing, empty or a symbolic link.")
+        # A configured library or downloads folder, or a folder inside one (from Tree Size).
+        parents = [Path(c) for c in configured if root == Path(c) or root.is_relative_to(c)]
+        if not root.is_absolute() or not parents:
+            raise ValueError(f"{value} is not a configured library or downloads folder, or a folder inside one. Add it in Settings.")
+        try:
+            real = root.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise ValueError(f"{value} is missing.") from None
+        if real != root or not real.is_dir() or not any(site_config.available(p) for p in parents):
+            raise ValueError(f"{value} is missing, empty or reached through a symbolic link.")
+        if site_config.is_excluded(root):
+            raise ValueError(f"{value} is an excluded folder.")
         checked.append(root)
     if not checked:
         raise ValueError("No libraries are configured. Add them in Settings.")
@@ -222,7 +230,7 @@ def main(request):
         raise ValueError("Minimum size must be a positive number of bytes.")
     def root_of(path):
         return max((r for r in roots if path.is_relative_to(r)), key=lambda r: len(r.parts))
-    include = bool(request.get("includeDownloads")) or any(root in site_config.DOWNLOADS for root in roots)
+    include = bool(request.get("includeDownloads")) or any(site_config.in_downloads(root) for root in roots)
     files = list(walk(roots, include, min_size, mode == "title"))
     emit({"progress": f"Listed {len(files):,} files. Looking for duplicates…"})
     groups = exact(files, root_of) if mode == "exact" else titles(files, root_of)

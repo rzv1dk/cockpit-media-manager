@@ -7,7 +7,7 @@
 .ts-crumbs button { border: 0; background: none; padding: 2px 4px; color: var(--storage-link); cursor: pointer; font: inherit; }
 .ts-crumbs button[aria-current] { color: var(--storage-text); font-weight: 600; cursor: default; }
 .ts-crumbs .sep { color: var(--storage-muted); }
-.ts-layout { display: grid; grid-template-columns: minmax(280px, 1.1fr) minmax(300px, 1fr); gap: 20px; align-items: start; }
+.ts-layout { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(380px, 1.1fr); gap: 20px; align-items: start; }
 .ts-chart-wrap { position: relative; }
 .ts-chart { width: 100%; max-width: 560px; display: block; margin: 0 auto; }
 .ts-chart path { stroke: var(--storage-panel); stroke-width: .8; cursor: pointer; transition: opacity .12s; }
@@ -40,3 +40,12 @@
 .ts-bar i { display: block; height: 100%; border-radius: 4px; }
 .ts-list tr.free td { color: var(--storage-muted); }
 @media (max-width: 900px) { .ts-layout { grid-template-columns: 1fr; } }
+.ts-pathbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.ts-pathbar .ts-crumbs { margin-bottom: 0; }
+.ts-here { display: flex; gap: 6px; }
+.ts-list td.ts-act, .ts-list th.ts-act { width: 1%; white-space: nowrap; text-align: right; }
+.ts-row-actions { display: flex; gap: 4px; justify-content: flex-end; opacity: .55; transition: opacity .12s; }
+.ts-list tr:hover .ts-row-actions, .ts-list tr:focus-within .ts-row-actions { opacity: 1; }
+.ts-mini { display: inline-grid; place-items: center; width: 28px; height: 26px; padding: 0; min-height: 0; }
+.ts-mini .ic { width: 15px; height: 15px; }
+.ts-list td:first-child { min-width: 10rem; }

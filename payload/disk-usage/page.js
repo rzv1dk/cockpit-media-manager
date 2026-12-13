@@ -250,7 +250,7 @@ function showScanProgress(update) {
     }
 }
 
-async function run(shouldScan, nextPresets = presets) {
+async function run(shouldScan, nextPresets = presets, persist = true) {
     if (scan.disabled) {
         return;
     }
@@ -272,13 +272,15 @@ async function run(shouldScan, nextPresets = presets) {
     try {
         const filters = { contains: contains.value, extensions: extensions.value,
             minimum: minimum.value, maximum: maximum.value };
-        await settingsFile.replace({ paths: folders, limit: count, ranking: rankBy, filters, view: currentView,
-            presets: nextPresets });
-        if (nextPresets !== presets) {
-            presets = nextPresets;
-            renderPresets();
+        if (persist) {
+            await settingsFile.replace({ paths: folders, limit: count, ranking: rankBy, filters, view: currentView,
+                presets: nextPresets });
+            if (nextPresets !== presets) {
+                presets = nextPresets;
+                renderPresets();
+            }
+            status.textContent = "Scan settings saved.";
         }
-        status.textContent = "Scan settings saved.";
         if (!shouldScan) {
             return;
         }
@@ -508,6 +510,23 @@ async function loadSettings() {
     if (settingsFile) {
         setBusy(false);
     }
+    // A folder passed by Tree Size (/disk-usage/encode#/?folder=PATH) is scanned once,
+    // without replacing the saved folder list.
+    const folder = requestedFolder();
+    if (folder && folder.startsWith("/") && settingsFile) {
+        paths.value = folder;
+        const note = document.getElementById("scan-note");
+        note.textContent = `Scanning ${folder} from Tree Size. Your saved folders are unchanged; select Save to keep this folder instead.`;
+        note.hidden = false;
+        await run(true, presets, false);
+    }
+}
+
+function requestedFolder() {
+    const fromCockpit = cockpit.location?.options?.folder;
+    if (typeof fromCockpit === "string") return fromCockpit;
+    const hash = window.location.hash, at = hash.indexOf("?");
+    return at < 0 ? null : new URLSearchParams(hash.slice(at + 1)).get("folder");
 }
 
 setBusy(true);

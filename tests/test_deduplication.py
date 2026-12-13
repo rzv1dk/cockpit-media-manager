@@ -65,8 +65,21 @@ with tempfile.TemporaryDirectory() as folder:
     result = run({"mode": "exact", "minSize": 1, "includeDownloads": True})
     assert any(f["inDownloads"] for g in result["groups"] for f in g["files"])
 
+    # A folder inside a library (Tree Size's Find duplicates) is scanned on its own.
+    (media / "movies/Arrival (2016)/copy again.mkv").write_bytes(big)
+    result = run({"mode": "exact", "minSize": 1, "roots": [str(media / "movies/Arrival (2016)")]})
+    assert [sorted(Path(f["path"]).name for f in g["files"]) for g in result["groups"]] == [
+        ["Arrival (2016) - 1080p.mkv", "copy again.mkv"]], result["groups"]
+    # A folder inside the downloads folder includes downloads without asking.
+    result = run({"mode": "exact", "minSize": 1, "roots": [str(media / "downloads/tvshows")]})
+    assert result["groups"] == [] and result["roots"] == [str(media / "downloads/tvshows")]
+    (media / "movies/link").symlink_to(media / "tvshows")
     for bad in ({"mode": "nope"}, {"mode": "exact", "roots": ["/etc"]}, {"mode": "exact", "roots": ["relative"]},
-                {"mode": "exact", "roots": [str(media)]}, {"mode": "exact", "minSize": 0}):
+                {"mode": "exact", "roots": [str(media)]}, {"mode": "exact", "minSize": 0},
+                {"mode": "exact", "roots": [str(media / "movies/link")]},
+                {"mode": "exact", "roots": [str(media / "movies/../tvshows/../..")]},
+                {"mode": "exact", "roots": [str(media / "downloads/working")]},
+                {"mode": "exact", "roots": [str(media / "movies/missing")]}):
         try:
             run(bad)
             raise AssertionError(f"accepted {bad}")

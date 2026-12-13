@@ -16,7 +16,7 @@
     <header>
       <div>
         <h1>Tree Size</h1>
-        <p>See what takes up space in your libraries and downloads. Click a ring or a row to open a folder, and the centre to go back up.</p>
+        <p>See what takes up space in your libraries and downloads. Click a ring or a row to open a folder, and the centre to go back up. Each folder can be checked for duplicates or re-encoded.</p>
       </div>
     </header>
 
@@ -41,7 +41,13 @@
 
     <section id="ts-view" aria-labelledby="ts-view-heading" hidden>
       <h2 id="ts-view-heading">Space used</h2>
-      <nav id="ts-crumbs" class="ts-crumbs" aria-label="Folder path"></nav>
+      <div class="ts-pathbar">
+        <nav id="ts-crumbs" class="ts-crumbs" aria-label="Folder path"></nav>
+        <div class="ts-here">
+          <button id="ts-dupes-here" type="button" title="Find duplicate files in the open folder">Find duplicates</button>
+          <button id="ts-encode-here" type="button" title="Look for videos to re-encode in the open folder">Re-encode</button>
+        </div>
+      </div>
       <div class="ts-layout">
         <div class="ts-chart-wrap">
           <svg id="ts-chart" class="ts-chart" viewBox="-210 -210 420 420" role="img" aria-label="Sunburst chart of folder sizes"></svg>
@@ -49,7 +55,7 @@
         </div>
         <div class="ts-list-wrap">
           <table class="mm-grid ts-list">
-            <thead><tr><th>Name</th><th class="ts-num">Size</th><th class="ts-share">Share</th></tr></thead>
+            <thead><tr><th>Name</th><th class="ts-num">Size</th><th class="ts-share">Share</th><th class="ts-act"><span class="visually-hidden">Actions</span></th></tr></thead>
             <tbody id="ts-rows"></tbody>
           </table>
         </div>

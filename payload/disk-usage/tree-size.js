@@ -244,13 +244,31 @@ function drawChart() {
     if (up) chart.append(svg("text", { class: "small", y: 32 }, "↑ up"));
 }
 
+/* Open Deduplication or Encode with a folder filled in (Cockpit passes ?folder= on). */
+function openWith(page, path) {
+    cockpit.jump(`/disk-usage/${page}#/?folder=${encodeURIComponent(path)}`);
+}
+
+function folderActions(path) {
+    const stop = handler => event => { event.stopPropagation(); handler() };
+    const iconButton = (icon, label, page) => {
+        const button = el("button", { type: "button", class: "ts-mini", title: label, "aria-label": label,
+            onclick: stop(() => openWith(page, path)) });
+        button.append(mediaIcon(icon));
+        return button;
+    };
+    return el("div", { class: "ts-row-actions" },
+        iconButton("copy", `Find duplicates in ${path}`, "deduplication"),
+        iconButton("film", `Re-encode videos in ${path}`, "encode"));
+}
+
 function drawList() {
     const rows = $("ts-rows");
     rows.replaceChildren();
     const node = current.node;
     const items = node.children || [];
     if (!items.length) {
-        rows.append(el("tr", {}, el("td", { colspan: "3", class: "sub", text: node.error ? `This folder can't be read (${node.error}).` : "This folder is empty." })));
+        rows.append(el("tr", {}, el("td", { colspan: "4", class: "sub", text: node.error ? `This folder can't be read (${node.error}).` : "This folder is empty." })));
         return;
     }
     for (const item of items) {
@@ -263,7 +281,8 @@ function drawList() {
                 item.error ? el("span", { class: "ts-tag", text: item.error }) : null)),
             el("td", { class: "ts-num", text: size(item.size) }),
             el("td", { class: "ts-share", title: `${share.toFixed(1)}%` },
-                el("div", { class: "ts-bar" }, el("i", { style: `width:${Math.max(share, item.size ? 0.5 : 0).toFixed(2)}%;background:${item.__colour}` }))));
+                el("div", { class: "ts-bar" }, el("i", { style: `width:${Math.max(share, item.size ? 0.5 : 0).toFixed(2)}%;background:${item.__colour}` }))),
+            el("td", { class: "ts-act" }, clickable ? folderActions(item.path) : null));
         row.__item = item;
         row.addEventListener("mouseenter", () => hover(item));
         row.addEventListener("mouseleave", () => hover(null));
@@ -322,6 +341,8 @@ $("ts-form").addEventListener("submit", event => {
     open(base, { fresh: true });
 });
 $("ts-root").addEventListener("change", controls);
+$("ts-dupes-here").addEventListener("click", () => current && openWith("deduplication", current.node.path));
+$("ts-encode-here").addEventListener("click", () => current && openWith("encode", current.node.path));
 $("ts-cancel").addEventListener("click", () => process?.close("cancelled"));
 $("ts-refresh").addEventListener("click", () => current && open(current.node.path, { fresh: true }));
 
