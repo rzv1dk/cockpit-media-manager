@@ -1,0 +1,54 @@
+import argparse
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+
+
+def checked_file(source, parent_fd, expected):
+    info = os.stat(source.name, dir_fd=parent_fd, follow_symlinks=False)
+    identity = ":".join(str(value) for value in (
+        info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    ))
+    if not stat.S_ISREG(info.st_mode) or identity != expected:
+        raise ValueError("The selected file changed. Rescan before trying again.")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("delete",))
+    parser.add_argument("path", type=Path)
+    parser.add_argument("fingerprint")
+    args = parser.parse_args()
+
+    try:
+        source = args.path
+        if not source.is_absolute() or source.parent.resolve(strict=True) != source.parent:
+            raise ValueError("The selected path changed or contains a symbolic link.")
+        if any(parent.name == "working" and parent.parent.name == "downloads"
+               for parent in source.parents):
+            raise ValueError("Files in downloads/working cannot be changed here.")
+        parent_fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"
+            with closing(sqlite3.connect(f"{queue.as_uri()}?mode=rw", uri=True)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN ('queued', 'running', 'cancelling')",
+                              (str(source),)).fetchone():
+                    raise ValueError("Cancel this file's queued or running encode before deleting it.")
+                checked_file(source, parent_fd, args.fingerprint)
+                os.unlink(source.name, dir_fd=parent_fd)
+                print(f"Deleted {source}.")
+                return 0
+        finally:
+            os.close(parent_fd)
+
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

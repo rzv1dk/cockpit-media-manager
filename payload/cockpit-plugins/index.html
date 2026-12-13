@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cockpit Plugins</title>
+  <link rel="stylesheet" href="../disk-usage/style.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="updates.js"></script>
+</head>
+<body>
+  <main>
+    <header><div><h1>Cockpit Plugins</h1><p>Manage plugin releases from GitHub.</p></div></header>
+    <section>
+      <h2>Media Manager</h2>
+      <dl>
+        <dt>Running version</dt><dd id="installed">Loading…</dd>
+        <dt>Latest GitHub release</dt><dd id="latest">Not checked</dd>
+      </dl>
+      <div class="actions">
+        <button id="check" class="primary" type="button">Check for update</button>
+        <button id="install" type="button" disabled>Install update</button>
+      </div>
+      <p id="update-status" role="status"></p>
+      <p><a href="https://github.com/rzv1dk/cockpit-media-manager/releases" target="_blank" rel="noopener noreferrer">Media Manager releases on GitHub</a></p>
+    </section>
+  </main>
+</body>
+</html>

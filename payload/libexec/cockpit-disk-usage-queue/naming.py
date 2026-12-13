@@ -1,0 +1,103 @@
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import library_naming as naming
+import media
+import queue
+
+
+def plan(source, title):
+    if not (
+        any(root.is_mount() and source.is_relative_to(root) for root in queue.MEDIA)
+        and source.suffix.lower() in naming.VIDEO_EXTENSIONS
+        and os.access(source.parent, os.W_OK | os.X_OK)
+        and not {"downloads", "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+        .intersection(part.casefold() for part in source.parts)
+    ):
+        raise ValueError("Rename is available for writable library videos outside Downloads.")
+    if naming.ignored(source.parent):
+        raise ValueError("This directory is excluded from library renaming.")
+    if naming.EXTRA_WORDS.search(source.stem) or any(p.name.casefold() in naming.EXTRA_FOLDERS for p in source.parents):
+        raise ValueError("Samples and extras need separate review.")
+
+    proposed = (naming.organized_movie_title(source) or naming.canonical_episode(source) or media.title(source))
+    clean = naming.clean_title(proposed if title is None else title)
+    if not clean or clean in {".", ".."}:
+        raise ValueError("Enter the movie or episode title.")
+    episode = naming.EPISODE_NUMBER.search(source.stem.replace("_", " "))
+    updated = naming.EPISODE_NUMBER.search(clean)
+    if episode and (not updated or [int(n) if n else None for n in episode.groups()] !=
+                    [int(n) if n else None for n in updated.groups()]):
+        raise ValueError("Keep the original season and episode numbers in the title.")
+    season = re.fullmatch(r"Season\s+(\d+)", source.parent.name, re.I)
+    if season and (not updated or int(updated[1]) != int(season[1])):
+        raise ValueError("The title must include an episode number that matches the season folder.")
+
+    directory = source.parent
+    siblings = [path for path in directory.iterdir() if path.is_file() and not path.is_symlink()]
+    videos = [path for path in siblings if path.suffix.lower() in naming.VIDEO_EXTENSIONS]
+    sidecars = [path for path in siblings if path.suffix.lower() in naming.SIDECAR_EXTENSIONS]
+    owners, ambiguous = naming.sidecar_owners(videos, sidecars)
+    if source in ambiguous:
+        raise ValueError("A sidecar may belong to more than one video version.")
+    before = naming.file_fingerprint(source)
+    tag = naming.technical(source, before[2], ("/usr/bin/ffprobe", None))
+    if before != naming.file_fingerprint(source):
+        raise ValueError("File changed while reading media metadata.")
+    target = directory / f"{clean} - {tag}{source.suffix}"
+    moves = [naming.Move(source, target, before)] if source != target else []
+    for sidecar, prefix, tail in owners[source]:
+        destination = directory / naming.sidecar_name(sidecar, target, prefix, tail)
+        if sidecar != destination:
+            moves.append(naming.Move(sidecar, destination, naming.file_fingerprint(sidecar)))
+    if len({move.target for move in moves}) != len(moves):
+        raise ValueError("Two files would receive the same name.")
+    maximum = os.pathconf(directory, "PC_NAME_MAX")
+    for move in moves:
+        if len(os.fsencode(move.target.name)) > maximum:
+            raise ValueError("The proposed name is too long.")
+        if os.path.lexists(move.target):
+            raise ValueError(f"Destination already exists: {move.target.name}")
+    return clean, moves
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=("preview", "apply"))
+    parser.add_argument("path")
+    parser.add_argument("fingerprint")
+    parser.add_argument("--title")
+    parser.add_argument("--approval")
+    args = parser.parse_args()
+    source = queue.checked_source(args.path, args.fingerprint)
+    title, moves = plan(source, args.title)
+    records = [[str(move.source), str(move.target), move.fingerprint] for move in moves]
+    token = hashlib.sha256(json.dumps(records).encode()).hexdigest()
+    result = {"title": title, "moves": records, "approval": token}
+    if args.operation == "apply":
+        if token != args.approval or not moves:
+            raise ValueError("The rename plan changed. Generate and review a new preview.")
+        with closing(queue.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN (?, ?, ?)",
+                          (str(source), *queue.ACTIVE)).fetchone():
+                raise ValueError("Cancel this file’s queued or running encode before renaming it.")
+            with naming.open_journal(source.parent, None) as journal:
+                naming.write_journal(journal, records)
+                naming.apply_group(moves, naming.no_replace_renamer())
+                result["journal"] = journal.name
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+        sys.exit(f"Error: {error}")

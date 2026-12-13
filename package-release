@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+output="${1:?Specify an output directory}"
+mkdir -p "$output"
+output="$(realpath "$output")"
+tar -C payload -czf "$output/cockpit-media-manager.tar.gz" VERSION disk-usage cockpit-plugins libexec
+install -m 0755 cockpit-media-manager-update "$output/cockpit-media-manager-update"
+cd "$output"
+sha256sum cockpit-media-manager.tar.gz > SHA256SUMS

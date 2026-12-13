@@ -1,0 +1,175 @@
+#!/usr/bin/python3 -I
+"""Install a checked GitHub release by switching a root-owned version pointer."""
+
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+REPO = "rzv1dk/cockpit-media-manager"
+BASE = Path("/opt/cockpit-media-manager")
+ARCHIVE = "cockpit-media-manager.tar.gz"
+LIMIT = 8 * 1024 * 1024
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+HOSTS = {"api.github.com", "github.com", "release-assets.githubusercontent.com",
+         "objects.githubusercontent.com"}
+HELPERS = {"cockpit-disk-usage", "cockpit-disk-usage-actions", "cockpit-disk-usage-encoder.py",
+           "cockpit-disk-usage-queue", "cockpit-youtube", "prowlarr-cockpit-reader",
+           "qbittorrent-cockpit"}
+FOLDERS = {"disk-usage", "cockpit-plugins", "libexec"}
+
+
+def version(text):
+    if not VERSION.fullmatch(text):
+        raise ValueError(f"Invalid release version: {text}")
+    return tuple(map(int, text.split(".")))
+
+
+def github_url(url):
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc not in HOSTS:
+        raise ValueError("GitHub returned an unexpected download host.")
+
+
+class GithubRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        github_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch(url, limit):
+    github_url(url)
+    request = Request(url, headers={"User-Agent": "cockpit-media-manager-updater"})
+    with build_opener(GithubRedirect()).open(request, timeout=25) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Release download exceeds the size limit.")
+    return data
+
+
+def latest_release():
+    release = json.loads(fetch(f"https://api.github.com/repos/{REPO}/releases/latest", 512 * 1024))
+    tag = release["tag_name"]
+    if not tag.startswith("v") or release["draft"] or release["prerelease"]:
+        raise ValueError("The latest GitHub release is not a stable version.")
+    version(tag[1:])
+    assets = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+    for name in (ARCHIVE, "SHA256SUMS"):
+        if assets.get(name) != f"https://github.com/{REPO}/releases/download/{tag}/{name}":
+            raise ValueError(f"GitHub release is missing {name}.")
+    return tag[1:], assets
+
+
+def extract(data, destination, expected):
+    seen = set()
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        for member in archive:
+            name = PurePosixPath(member.name)
+            parts = name.parts
+            if (not parts or name.is_absolute() or ".." in parts or name in seen
+                    or len(seen) >= 256 or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", p) for p in parts)):
+                raise ValueError("Unexpected path in release archive.")
+            seen.add(name)
+            target = destination.joinpath(*parts)
+            if member.isdir() and parts[0] in FOLDERS:
+                target.mkdir(mode=0o755, parents=True, exist_ok=True)
+                continue
+            if (not member.isfile() or (parts != ("VERSION",) and parts[0] not in FOLDERS)
+                    or member.size > LIMIT - total):
+                raise ValueError("Unexpected entry in release archive.")
+            total += member.size
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            with archive.extractfile(member) as source, target.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            target.chmod(0o755 if parts[-1] in {"prowlarr-cockpit-reader", "qbittorrent-cockpit"} else 0o644)
+    if (destination / "VERSION").read_text().strip() != expected:
+        raise ValueError("The archive version does not match the release.")
+    if {p.name for p in (destination / "libexec").iterdir()} != HELPERS:
+        raise ValueError("The release has an unexpected helper layout.")
+    required = ("disk-usage/manifest.json", "cockpit-plugins/manifest.json", "cockpit-plugins/index.html", "disk-usage/index.html",
+                "libexec/cockpit-disk-usage-queue/queue.py", "libexec/cockpit-youtube/youtube.py")
+    if not all((destination / name).is_file() for name in required):
+        raise ValueError("The release payload is incomplete.")
+    for path in (destination / "libexec").rglob("*"):
+        if path.is_file():
+            compile(path.read_bytes(), str(path), "exec")
+
+
+def installed():
+    try:
+        value = (BASE / "current/VERSION").read_text().strip()
+    except FileNotFoundError:
+        return None
+    version(value)
+    return value
+
+
+def install(data, target):
+    BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
+    releases = BASE / "releases"
+    releases.mkdir(mode=0o755, exist_ok=True)
+    with (BASE / "update.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = installed()
+        if current and version(target) <= version(current):
+            raise ValueError("The installed version is already equal or newer.")
+        with tempfile.TemporaryDirectory(prefix=".stage-", dir=releases) as temp:
+            stage = Path(temp) / "payload"
+            stage.mkdir(mode=0o755)
+            extract(data, stage, target)
+            release = releases / target
+            if release.exists():
+                raise ValueError("This release directory already exists; an administrator must review it.")
+            stage.rename(release)
+            pointer = Path(temp) / "current"
+            pointer.symlink_to(Path("releases") / target, target_is_directory=True)
+            try:
+                pointer.replace(BASE / "current")
+            except OSError:
+                release.rename(stage)
+                raise
+
+
+def main(args):
+    if args == ["status"]:
+        return {"installed": installed()}
+    if args == ["check"]:
+        current = installed()
+        latest, _ = latest_release()
+        return {"installed": current, "latest": latest,
+                "available": not current or version(latest) > version(current)}
+    if len(args) != 2 or args[0] != "install" or os.geteuid() != 0:
+        raise ValueError("Use status, check, or install VERSION as a Cockpit administrator.")
+    target = args[1]
+    version(target)
+    latest, assets = latest_release()
+    if latest != target:
+        raise ValueError("The latest release changed; check for updates again.")
+    checksum = fetch(assets["SHA256SUMS"], 4096).decode("ascii")
+    match = re.fullmatch(r"([a-f0-9]{64}) [ *]" + re.escape(ARCHIVE) + r"\n?", checksum)
+    if not match:
+        raise ValueError("The release checksum file is invalid.")
+    data = fetch(assets[ARCHIVE], LIMIT)
+    if hashlib.sha256(data).hexdigest() != match[1]:
+        raise ValueError("The release download failed SHA-256 verification.")
+    install(data, target)
+    return {"installed": target}
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    try:
+        print(json.dumps(main(sys.argv[1:])))
+    except (ValueError, KeyError, TypeError, SyntaxError, OSError, tarfile.TarError) as error:
+        sys.exit(str(error))

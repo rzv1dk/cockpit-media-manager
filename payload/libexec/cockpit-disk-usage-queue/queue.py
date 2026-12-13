@@ -1,0 +1,341 @@
+import argparse
+from contextlib import closing, suppress
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+
+import encoder
+import media
+
+
+MEDIA = (Path("/mnt/local-zfs2/media"), Path("/mnt/local-zfs1/media-hot"))
+OUTPUT = MEDIA[0] / ".cockpit-encoded"
+STATE = Path.home() / ".local/state/cockpit-disk-usage"
+PRESETS = ("fast", "medium", "slow")
+ACTIVE = ("queued", "running", "cancelling")
+
+
+def connect():
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(STATE / "queue.sqlite3", timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("""CREATE TABLE IF NOT EXISTS jobs (
+        id INTEGER PRIMARY KEY, path TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        bitrate INTEGER NOT NULL, preset TEXT NOT NULL, replace_source INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued', percent INTEGER NOT NULL DEFAULT 0,
+        message TEXT NOT NULL DEFAULT ''
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS outputs (
+        job_id INTEGER PRIMARY KEY, source_bytes INTEGER NOT NULL, output_bytes INTEGER NOT NULL,
+        output_path TEXT NOT NULL, backup_path TEXT, backup_allocated INTEGER NOT NULL,
+        hdr INTEGER NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0
+    )""")
+    return db
+
+
+def checked_source(path, expected):
+    source = Path(path)
+    if not source.is_absolute() or source.resolve(strict=True) != source:
+        raise ValueError("The selected path changed or contains a symbolic link.")
+    encoder.check_path(source)
+    if ":".join(map(str, encoder.fingerprint(source))) != expected:
+        raise ValueError("The selected file changed. Rescan before trying again.")
+    return source
+
+
+def replacement_allowed(source):
+    return (source.suffix.lower() == ".mkv"
+            and any(root.is_mount() and source.is_relative_to(root) and
+                    source.relative_to(root).parts[0] not in {
+                        "downloads", ".cockpit-encoded", "_scripts",
+                    } for root in MEDIA)
+            and ".cockpit-originals" not in source.parts
+            and os.access(source.parent, os.W_OK | os.X_OK))
+
+
+def estimate(source, info):
+    duration = float(info["format"]["duration"])
+    if duration <= 0:
+        raise ValueError("Could not determine the video duration.")
+    try:
+        check_video(source, info)
+        unsupported = None
+    except ValueError as error:
+        unsupported = str(error)
+    copied_rate = 0
+    unknown = False
+    for stream in info["streams"]:
+        if stream["codec_type"] == "video":
+            continue
+        tags = {key.upper(): value for key, value in stream.get("tags", {}).items()}
+        rate = str(stream.get("bit_rate") or tags.get("BPS") or tags.get("BPS-ENG") or "")
+        if stream["codec_type"] == "attachment" and str(stream.get("extradata_size", "")).isdecimal():
+            # Attachments contribute a fixed size, not a duration-based bitrate.
+            copied_rate += int(stream["extradata_size"]) * 8 / duration
+        elif rate.isdecimal():
+            copied_rate += int(rate)
+        else:
+            unknown = True
+    return {
+        "duration": duration, "copied_bytes": round(copied_rate * duration / 8),
+        "unknown_tracks": unknown, "original_bytes": source.stat().st_size,
+        "replace_allowed": not unsupported and replacement_allowed(source),
+        "unsupported": unsupported,
+        "mode": "HDR10 Main 10" if any(s.get("color_transfer") == "smpte2084"
+                                      for s in info["streams"] if s["codec_type"] == "video") else "SDR HEVC",
+    }
+
+
+def check_video(source, info):
+    video = encoder.supported_video(info)
+    if video.get("color_transfer") == "smpte2084":
+        encoder.hdr_metadata("/usr/bin/ffprobe", None, source, full=False)
+
+
+def enqueue(db, args):
+    source = checked_source(args.path, args.fingerprint)
+    check_video(source, encoder.probe("/usr/bin/ffprobe", None, source))
+    if args.replace and not replacement_allowed(source):
+        raise ValueError("Replacement is available only for writable library MKVs outside Downloads.")
+
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        checked_source(args.path, args.fingerprint)
+        active = db.execute(
+            "SELECT id FROM jobs WHERE path = ? AND status IN (?, ?, ?)", (str(source), *ACTIVE),
+        ).fetchone()
+        if active:
+            raise ValueError(f"This file is already in the queue (job {active['id']}).")
+        cursor = db.execute(
+            "INSERT INTO jobs (path, fingerprint, bitrate, preset, replace_source) VALUES (?, ?, ?, ?, ?)",
+            (str(source), args.fingerprint, args.bitrate, args.preset, args.replace),
+        )
+    return {"id": cursor.lastrowid}
+
+
+def publish(source, candidate, job):
+    checked_source(source, job["fingerprint"])
+    if not job["replace_source"]:
+        output = OUTPUT / f"{source.stem[:150]} - HEVC [{job['id']}].mkv"
+        os.link(candidate, output)
+        return output, None
+
+    if not replacement_allowed(source):
+        raise ValueError("Replacement is no longer available for this file.")
+    if candidate.stat().st_size >= source.stat().st_size:
+        raise ValueError("The validated encode was not smaller; the original was kept.")
+
+    # Preserve access bits and ACL. Do not replace if access cannot be carried over.
+    old = source.stat()
+    if candidate.stat().st_gid != old.st_gid:
+        try:
+            os.chown(candidate, -1, old.st_gid)
+        except PermissionError:
+            if (old.st_mode >> 3) & 7 != old.st_mode & 7:
+                raise ValueError("Cannot preserve the original file's group access.")
+    shutil.copystat(source, candidate)
+    acl = "system.posix_acl_access"
+    if acl in os.listxattr(source) and os.getxattr(source, acl) != os.getxattr(candidate, acl):
+        raise ValueError("Cannot preserve the original file's access rules.")
+
+    backups = source.parent / ".cockpit-originals"
+    backups.mkdir(mode=0o700, exist_ok=True)
+    if backups.resolve(strict=True) != backups or backups.stat().st_uid != os.getuid():
+        raise ValueError("The rollback folder is not owned by the encoding user.")
+    backups.chmod(0o700)
+    (backups / ".ignore").touch(exist_ok=True)
+    saved = backups / f"{source.stem[:150]} [{job['id']}].mkv"
+    checked_source(source, job["fingerprint"])
+    with candidate.open("rb") as data:
+        os.fsync(data.fileno())
+    os.link(source, saved, follow_symlinks=False)
+    if not os.path.samestat(source.lstat(), saved.lstat()):
+        raise ValueError("The selected file changed during replacement.")
+    os.replace(candidate, source)
+    return source, saved
+
+
+def encode_job(db, job, staging):
+    source = checked_source(job["path"], job["fingerprint"])
+    args = SimpleNamespace(encoder="libx265", preset=job["preset"], bitrate=f"{job['bitrate']}k")
+    ffmpeg, ffprobe, cwd = "/usr/bin/ffmpeg", "/usr/bin/ffprobe", None
+    candidate = Path(staging) / "validated.mkv"
+
+    def progress(message, percent):
+        with db:
+            db.execute(
+                "UPDATE jobs SET percent = max(percent, ?), message = ? WHERE id = ? AND status = 'running'",
+                (percent, message, job["id"]),
+            )
+
+    progress("Checking source", 0)
+    video = encoder.supported_video(encoder.probe(ffprobe, cwd, source))
+    original_size = source.stat().st_size
+    encoder.encode(source, candidate, args, ffmpeg, ffprobe, cwd, progress)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT status FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0] != "running":
+            return
+        size = candidate.stat().st_size
+        output, backup = publish(source, candidate, job)
+        db.execute("INSERT INTO outputs VALUES (?, ?, ?, ?, ?, ?, ?, 0)", (
+            job["id"], original_size, size, str(output), str(backup) if backup else None,
+            backup.stat().st_blocks * 512 if backup else 0, video.get("color_transfer") == "smpte2084",
+        ))
+        message = f"Replaced {source}\nOriginal retained at {backup}" if backup else f"Saved {output}"
+        db.execute("UPDATE jobs SET status = 'done', percent = 100, message = ? WHERE id = ?",
+                   (message, job["id"]))
+
+
+def run_worker(db):
+    with db:
+        db.execute("UPDATE jobs SET status = 'failed', message = 'Interrupted; check the output before retrying.' WHERE status = 'running'")
+        db.execute("UPDATE jobs SET status = 'cancelled', message = 'Cancelled.' WHERE status = 'cancelling'")
+    while True:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("SELECT * FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
+            if job:
+                db.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (job["id"],))
+        if not job:
+            time.sleep(2)
+            continue
+        try:
+            source = checked_source(job["path"], job["fingerprint"])
+            location = source.parent if job["replace_source"] else OUTPUT
+            if job["replace_source"] and not replacement_allowed(source):
+                raise ValueError("Replacement is no longer available for this file.")
+            if not job["replace_source"] and (not OUTPUT.parent.is_mount() or OUTPUT.resolve(strict=True) != OUTPUT):
+                raise ValueError("The Media output folder is not available.")
+            with tempfile.TemporaryDirectory(prefix=".cockpit-encode-", dir=location) as staging:
+                with tempfile.TemporaryFile(mode="w+t") as log:
+                    with subprocess.Popen([sys.executable, __file__, "job", str(job["id"]), staging],
+                                          start_new_session=True, stderr=log) as child:
+                        while child.poll() is None:
+                            state = db.execute("SELECT status FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0]
+                            if state == "cancelling":
+                                stop(child)
+                                break
+                            time.sleep(0.5)
+                    log.seek(0)
+                    message = log.read()[-2400:].strip() or "Encoding process ended without publishing an output."
+        except (OSError, ValueError) as error:
+            message = str(error)
+        with db:
+            db.execute("UPDATE jobs SET status = 'failed', message = ? WHERE id = ? AND status = 'running'",
+                       (message, job["id"]))
+            db.execute("UPDATE jobs SET status = 'cancelled', message = 'Cancelled.' WHERE id = ? AND status = 'cancelling'",
+                       (job["id"],))
+
+
+def stop(child):
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        child.wait(timeout=5)
+    except (subprocess.TimeoutExpired, ProcessLookupError):
+        pass
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGKILL)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("estimate", "enqueue"):
+        action = sub.add_parser(command)
+        action.add_argument("path")
+        action.add_argument("fingerprint")
+        if command == "enqueue":
+            action.add_argument("--bitrate", type=int, required=True)
+            action.add_argument("--preset", choices=PRESETS, default="medium")
+            action.add_argument("--replace", action="store_true")
+    sub.add_parser("list")
+    sub.add_parser("review")
+    sub.add_parser("worker")
+    sub.add_parser("cancel").add_argument("id", type=int)
+    sub.add_parser("retry").add_argument("id", type=int)
+    sub.add_parser("reviewed").add_argument("id", type=int)
+    sub.add_parser("hashes").add_argument("files", type=json.loads)
+    job_parser = sub.add_parser("job")
+    job_parser.add_argument("id", type=int)
+    job_parser.add_argument("staging")
+    args = parser.parse_args()
+    if args.command == "estimate":
+        source = checked_source(args.path, args.fingerprint)
+        return estimate(source, encoder.probe("/usr/bin/ffprobe", None, source))
+    if args.command == "hashes":
+        return media.hashes(args.files)
+    with closing(connect()) as db:
+        if args.command == "enqueue":
+            if not 250 <= args.bitrate <= 60000:
+                raise ValueError("Enter a video bitrate from 250 to 60,000 kb/s.")
+            return enqueue(db, args)
+        if args.command == "list":
+            current = db.execute("SELECT * FROM jobs WHERE status IN (?, ?, ?) ORDER BY id", ACTIVE)
+            history = db.execute("SELECT * FROM jobs WHERE status NOT IN (?, ?, ?) ORDER BY id DESC LIMIT 10", ACTIVE)
+            return [dict(row) for row in (*current, *history)]
+        if args.command == "review":
+            rows = [dict(row) for row in db.execute("SELECT * FROM outputs ORDER BY job_id DESC")]
+            retained = 0
+            inodes = set()
+            unknown = False
+            for row in rows:
+                if row["backup_path"]:
+                    try:
+                        info = Path(row["backup_path"]).stat()
+                        identity = (info.st_dev, info.st_ino)
+                        if identity not in inodes:
+                            retained += info.st_blocks * 512
+                            inodes.add(identity)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        unknown = True
+            return {"items": [row for row in rows if not row["reviewed"]],
+                    "library_saved": sum(row["source_bytes"] - row["output_bytes"]
+                                         for row in rows if row["backup_path"]),
+                    "retained": retained, "retained_partial": unknown, "reclaimed": 0}
+        if args.command == "reviewed":
+            with db:
+                db.execute("UPDATE outputs SET reviewed = 1 WHERE job_id = ?", (args.id,))
+            return {}
+        if args.command == "retry":
+            job = db.execute("SELECT * FROM jobs WHERE id = ? AND status IN ('failed', 'cancelled')",
+                             (args.id,)).fetchone()
+            if not job:
+                raise ValueError("Only failed or cancelled jobs can be retried.")
+            return enqueue(db, SimpleNamespace(path=job["path"], fingerprint=job["fingerprint"],
+                                               bitrate=job["bitrate"], preset=job["preset"],
+                                               replace=job["replace_source"]))
+        if args.command == "cancel":
+            with db:
+                result = db.execute("""UPDATE jobs SET
+                    status = CASE status WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
+                    message = 'Cancellation requested.' WHERE id = ? AND status IN ('queued', 'running')""",
+                    (args.id,))
+                if not result.rowcount:
+                    raise ValueError("This job is no longer queued or running.")
+            return {}
+        if args.command == "job":
+            job = db.execute("SELECT * FROM jobs WHERE id = ? AND status = 'running'", (args.id,)).fetchone()
+            if job:
+                encode_job(db, job, args.staging)
+            return None
+        run_worker(db)
+
+
+if __name__ == "__main__":
+    try:
+        result = main()
+        if result is not None:
+            print(json.dumps(result))
+    except (OSError, ValueError, RuntimeError, ArithmeticError, KeyError, StopIteration, sqlite3.Error) as error:
+        sys.exit(f"Error: {error}")

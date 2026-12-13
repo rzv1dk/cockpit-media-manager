@@ -1,0 +1,370 @@
+#!/usr/bin/python3 -I
+"""Serve one bounded request for the Cockpit Prowlarr page."""
+
+import json
+import os
+import re
+import secrets
+import sqlite3
+import ssl
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+SERVER_CERT = Path("/etc/cockpit-prowlarr/server-cert.pem")
+MAX_BODY = 16 * 1024 * 1024
+CATEGORIES = {"all": None, "movies": 2000, "tv": 5000, "music": 3000,
+              "books": 7000, "pc": 4000, "console": 1000}
+
+
+class ApiError(Exception):
+    pass
+
+
+class GrabUncertain(ApiError):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def api_request(server, key, endpoint, params=(), timeout=8, *, grab=None):
+    url = server + "/api/v1/" + endpoint
+    if params:
+        url += "?" + urlencode(params, doseq=True)
+    headers = {"X-Api-Key": key, "Accept": "application/json"}
+    body = None
+    if grab is not None:
+        body = json.dumps(grab).encode()
+        headers["Content-Type"] = "application/json"
+    request = Request(url, data=body, headers=headers)
+    try:
+        tls = ssl.create_default_context()
+        if SERVER_CERT.is_file():
+            tls.load_verify_locations(cafile=SERVER_CERT)
+        opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=tls))
+        with opener.open(request, timeout=timeout) as response:
+            if grab is not None:
+                return
+            body = response.read(MAX_BODY + 1)
+        if len(body) > MAX_BODY:
+            raise ApiError("Prowlarr returned too much data.")
+        return json.loads(body)
+    except HTTPError as error:
+        if grab is not None:
+            if error.code == 404:
+                raise ApiError("Prowlarr no longer has this release cached. Search again.") from None
+            if error.code == 409:
+                raise ApiError("Prowlarr or the download client rejected this release. Check Prowlarr history for details.") from None
+            if error.code >= 500 or error.code < 400:
+                raise GrabUncertain("Prowlarr did not confirm the download. Check your download client before retrying.") from None
+        if error.code in (401, 403):
+            raise ApiError("Prowlarr rejected the server-side API key.") from None
+        raise ApiError(f"Prowlarr returned HTTP {error.code}.") from None
+    except URLError as error:
+        if "CERTIFICATE_VERIFY_FAILED" in str(error.reason):
+            raise ApiError("Cockpit could not verify the Prowlarr server’s HTTPS certificate.") from None
+        if grab is not None:
+            raise GrabUncertain("The download could not be confirmed. Check your download client before retrying.") from None
+        raise ApiError("Prowlarr could not be reached or did not respond in time.") from None
+    except OSError:
+        if grab is not None:
+            raise GrabUncertain("The download could not be confirmed. Check your download client before retrying.") from None
+        raise ApiError("Prowlarr could not be reached or did not respond in time.") from None
+    except (ValueError, UnicodeError):
+        raise ApiError("Prowlarr did not return valid JSON.") from None
+
+
+def select(row, fields):
+    if not isinstance(row, dict):
+        raise ApiError("Prowlarr returned an unexpected response.")
+    return {
+        field: row[field]
+        for field in fields.split()
+        if field in row and (row[field] is None or type(row[field]) in (str, int, float, bool))
+    }
+
+
+def rows(data, fields, limit=None):
+    if not isinstance(data, list):
+        raise ApiError("Prowlarr returned an unexpected response.")
+    return [select(row, fields) for row in data[:limit]]
+
+
+def activity(get):
+    paging = dict(page=1, pageSize=30, sortKey="date", sortDirection="descending")
+    fields = "id date indexerId eventType successful"
+    events = get("history", {**paging, "eventType": [1, 2]})
+    failures = get("history", {**paging, "successful": "false"})
+    if not isinstance(events, dict) or not isinstance(failures, dict):
+        raise ApiError("Prowlarr returned an unexpected history response.")
+    unique = {}
+    for batch in (events.get("records"), failures.get("records")):
+        if not isinstance(batch, list):
+            raise ApiError("Prowlarr returned an unexpected history response.")
+        for record in batch:
+            entry = select(record, fields)
+            details = record.get("data")
+            if isinstance(details, dict):
+                # History also contains URLs that can include indexer credentials.
+                detail = details.get("grabTitle") or details.get("GrabTitle")
+                detail = detail or details.get("query") or details.get("Query")
+                if isinstance(detail, str):
+                    entry["detail"] = detail[:500]
+            if "id" in entry:
+                unique[entry["id"]] = entry
+    return sorted(unique.values(), key=lambda entry: str(entry.get("date", "")), reverse=True)[:30]
+
+
+def overview(get):
+    requests = {
+        "system": ("system/status", "version instanceName startTime"),
+        "health": ("health", "type message"),
+        "indexers": ("indexer", "id name enable protocol supportsSearch"),
+        "indexerStatus": ("indexerstatus", "indexerId disabledTill mostRecentFailure"),
+        "apps": ("applications", "id name implementationName enable syncLevel"),
+        "activity": None,
+    }
+
+    def load(section, spec):
+        try:
+            if section == "activity":
+                return {"data": activity(get)}
+            endpoint, fields = spec
+            data = get(endpoint)
+            return {"data": select(data, fields) if section == "system" else rows(data, fields)}
+        except ApiError as error:
+            return {"error": str(error)}
+
+    with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+        pending = {section: pool.submit(load, section, spec) for section, spec in requests.items()}
+        return {section: future.result() for section, future in pending.items()}
+
+
+def search(get, request, server, cache):
+    query = request.get("query")
+    ids = request.get("indexerIds")
+    if not isinstance(query, str) or not query.strip() or len(query) > 200:
+        raise ApiError("Enter a search term of 1–200 characters.")
+    if not isinstance(ids, list) or len(ids) > 100 or any(
+        type(number) is not int or not 0 < number <= 2147483647 for number in ids
+    ):
+        raise ApiError("Invalid indexer selection.")
+    category = request.get("category", "all")
+    if not isinstance(category, str) or category not in CATEGORIES:
+        raise ApiError("Invalid search category.")
+
+    # Prowlarr uses an empty selection to search all eligible indexers.
+    params = {"query": query.strip(), "type": "search", "indexerIds": sorted(set(ids))}
+    category_id = CATEGORIES[category]
+    if category_id is not None:
+        params["categories"] = category_id
+    data = get("search", params, timeout=60)
+    if not isinstance(data, list):
+        raise ApiError("Prowlarr returned an unexpected search response.")
+    if category_id is not None:
+        # Prowlarr can include releases that an indexer did not categorize.
+        data = [
+            release for release in data
+            if isinstance(release, dict)
+            and isinstance(release.get("categories"), list)
+            and any(isinstance(entry, dict) and type(entry.get("id")) is int
+                    and category_id <= entry["id"] < category_id + 1000
+                    for entry in release["categories"])
+        ]
+    results = rows(data, "title indexer indexerId size ageMinutes protocol seeders", limit=500)
+    if results:
+        with release_cache(cache) as db:
+            db.execute("DELETE FROM releases WHERE expires <= ?", (int(time.time()),))
+            for raw, result in zip(data, results):
+                guid, indexer = raw.get("guid"), raw.get("indexerId")
+                if isinstance(guid, str) and guid and type(indexer) is int and indexer > 0:
+                    token = secrets.token_urlsafe(24)
+                    db.execute(
+                        "INSERT INTO releases VALUES (?, ?, ?, ?, ?, 'ready') "
+                        "ON CONFLICT(server, indexer, guid) DO UPDATE SET expires=excluded.expires",
+                        (token, server, indexer, guid, int(time.time()) + 25 * 60),
+                    )
+                    result["downloadToken"], result["downloadState"] = db.execute(
+                        "SELECT token, state FROM releases WHERE server=? AND indexer=? AND guid=?",
+                        (server, indexer, guid),
+                    ).fetchone()
+    return {"results": results, "total": len(data)}
+
+
+def release_cache(path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(descriptor)
+    db = sqlite3.connect(path)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS releases (
+            token TEXT PRIMARY KEY, server TEXT NOT NULL, indexer INTEGER NOT NULL,
+            guid TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL,
+            UNIQUE (server, indexer, guid)
+        )
+    """)
+    return db
+
+
+def download(server, key, cache, request):
+    token = request.get("token")
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+        raise ApiError("Invalid release. Search again.")
+    with release_cache(cache) as db:
+        release = db.execute(
+            "UPDATE releases SET state='pending' WHERE token=? AND server=? AND expires>? AND state='ready' "
+            "RETURNING indexer, guid", (token, server, int(time.time())),
+        ).fetchone()
+        if not release:
+            state = db.execute(
+                "SELECT state FROM releases WHERE token=? AND server=? AND expires>?",
+                (token, server, int(time.time())),
+            ).fetchone()
+            if state == ("sent",):
+                return {"sent": True}
+            if state:
+                raise GrabUncertain("This release was already submitted. Check your download client for its status.")
+            raise ApiError("This search result has expired. Search again.")
+    indexer, guid = release
+    try:
+        api_request(server, key, "search", timeout=60, grab={"indexerId": indexer, "guid": guid})
+    except GrabUncertain:
+        raise
+    except ApiError:
+        with db:
+            db.execute("UPDATE releases SET state='ready' WHERE token=?", (token,))
+        raise
+    try:
+        with db:
+            db.execute("UPDATE releases SET state='sent' WHERE token=?", (token,))
+    except sqlite3.Error:
+        raise GrabUncertain("Prowlarr accepted the request, but Cockpit could not save its status. Check your download client.") from None
+    return {"sent": True}
+
+
+def run_api(server, key, request, cache):
+    def get(endpoint, params=(), timeout=8):
+        return api_request(server, key, endpoint, params, timeout)
+
+    if request["action"] == "download":
+        return download(server, key, cache, request)
+    data = overview(get) if request["action"] == "overview" else search(get, request, server, cache)
+    return json.loads(json.dumps(data).replace(key, "[redacted]"))
+
+
+def valid_key(key):
+    return isinstance(key, str) and re.fullmatch(r"[a-fA-F0-9]{32}", key) is not None
+
+
+def validate_server(value):
+    message = "Enter an HTTPS Prowlarr URL, optionally with a base path (no credentials, query or fragment)."
+    if not isinstance(value, str) or len(value) > 1000 or re.search(r"[\x00-\x20\x7f\\?#]", value):
+        raise ApiError(message)
+    try:
+        url = urlsplit(value)
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.port == 0:
+            raise ValueError()
+        if not value.isascii() or not re.fullmatch(r"[A-Za-z0-9._~/%-]*", url.path):
+            raise ValueError()
+    except ValueError:
+        raise ApiError(message) from None
+    return value.rstrip("/")
+
+
+def load_connection(config):
+    try:
+        data = json.loads(config.read_text(encoding="utf-8"))
+        server, key = validate_server(data["server"]), data["key"]
+        if not valid_key(key):
+            raise ValueError()
+        return server, key
+    except FileNotFoundError:
+        return None
+    except (ApiError, OSError, ValueError, KeyError, TypeError):
+        raise ApiError("Saved connection settings are invalid. Enter the server URL and API key again.") from None
+
+
+def test_connection(config, request):
+    server = validate_server(request.get("server"))
+    key = request.get("key")
+    if not key:
+        current = load_connection(config)
+        if current and current[0] == server:
+            key = current[1]
+    if not valid_key(key):
+        raise ApiError("Enter the 32-character Prowlarr API key for this server.")
+    status = api_request(server, key, "system/status")
+    if not isinstance(status, dict) or status.get("appName") != "Prowlarr" or not status.get("version"):
+        raise ApiError("This URL did not return Prowlarr system status.")
+    return server, key, status["version"]
+
+
+def save_connection(config, request):
+    server, key, _ = test_connection(config, request)
+    config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump({"server": server, "key": key}, stream)
+            stream.close()
+            os.replace(temporary, config)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return {"server": server}
+
+
+def cockpit(request):
+    config = Path.home() / ".config/cockpit-prowlarr/connection.json"
+    action = request.get("action")
+    if action == "save":
+        return save_connection(config, request)
+    if action == "test":
+        _, _, version = test_connection(config, request)
+        return {"version": version}
+    if action not in ("settings", "overview", "search", "download"):
+        raise ApiError("Unsupported Cockpit request.")
+    connection = load_connection(config)
+    if action == "settings":
+        return {"server": connection[0] if connection else None}
+    if not connection:
+        raise ApiError("No Prowlarr server configured. Open Connection settings to add one.")
+    return run_api(*connection, request, config.parent / "release-cache.sqlite")
+
+
+def main():
+    try:
+        line = sys.stdin.buffer.readline(8193)
+        if len(line) > 8192:
+            raise ValueError()
+        request = json.loads(line)
+        if not isinstance(request, dict):
+            raise ValueError()
+    except (ValueError, RecursionError):
+        print(json.dumps({"error": "Invalid Cockpit request."}))
+        return
+    try:
+        data = cockpit(request)
+        print(json.dumps(data, allow_nan=False))
+    except GrabUncertain as error:
+        print(json.dumps({"error": str(error), "uncertain": True}))
+    except ApiError as error:
+        print(json.dumps({"error": str(error)}))
+    except OSError:
+        print(json.dumps({"error": "Could not update the local Prowlarr connection settings."}))
+    except sqlite3.Error:
+        print(json.dumps({"error": "Could not access the local release cache. Try searching again."}))
+    except (ValueError, RecursionError):
+        print(json.dumps({"error": "Prowlarr returned an invalid response."}))
+
+
+if __name__ == "__main__":
+    main()

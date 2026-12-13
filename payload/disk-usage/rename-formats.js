@@ -1,0 +1,203 @@
+"use strict";
+
+const field = id => document.getElementById(id);
+const movieFormat = field("movie-format");
+const tvFormat = field("tv-format");
+const scanStatus = field("format-scan-status");
+const rows = field("format-rows");
+const pageSize = 50;
+let scanProcess;
+let busy = false;
+let preview;
+let page = 0;
+let selected = new Set();
+let outcomes = new Map();
+
+function draft() {
+    return { movies: movieFormat.value.trim(), tvshows: tvFormat.value.trim() };
+}
+
+async function call(payload) {
+    const process = cockpit.spawn([
+        "/usr/bin/python3", "/usr/local/libexec/cockpit-disk-usage-queue/rename-formats.py",
+    ], { err: "message" });
+    if (payload.action === "scan") scanProcess = process;
+    let pending = "";
+    let reply;
+    process.stream(chunk => {
+        pending += chunk;
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        for (const line of lines) {
+            try {
+                const data = JSON.parse(line);
+                if (data.progress) scanStatus.textContent = data.progress;
+                else reply = data;
+            } catch {
+                reply = { error: "The rename helper returned an invalid response." };
+            }
+        }
+    });
+    process.input(`${JSON.stringify(payload)}\n`);
+    await process;
+    if (!reply || reply.error) throw new Error(reply?.error ?? "No response from the rename helper.");
+    return reply.result;
+}
+
+function controls() {
+    for (const control of document.querySelectorAll("#format-settings input, #format-settings button, #format-scan input, #format-scan button[type=submit]")) {
+        control.disabled = busy;
+    }
+    field("cancel-format-scan").disabled = !scanProcess;
+    field("format-apply").disabled = busy || !selected.size;
+    field("format-select").disabled = busy;
+}
+
+function listMatches() {
+    const entries = preview?.entries ?? [];
+    field("format-results").hidden = !entries.length;
+    const visible = entries.slice(page * pageSize, (page + 1) * pageSize);
+    rows.replaceChildren();
+    for (const entry of visible) {
+        const row = rows.insertRow();
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = selected.has(entry.id);
+        check.disabled = busy || outcomes.has(entry.id);
+        check.setAttribute("aria-label", `Rename ${entry.source.split("/").pop()}`);
+        check.addEventListener("change", () => {
+            if (check.checked) selected.add(entry.id);
+            else selected.delete(entry.id);
+            controls();
+        });
+        row.insertCell().append(check);
+        const names = row.insertCell();
+        for (const [from, to] of entry.moves) {
+            const change = document.createElement("div");
+            change.className = "filename-change";
+            const oldName = document.createElement("div");
+            oldName.textContent = `Current: ${from.split("/").pop()}`;
+            oldName.title = from;
+            const newName = document.createElement("div");
+            newName.className = "proposed-filename";
+            newName.textContent = `Proposed: ${to.split("/").pop()}`;
+            change.append(oldName, newName);
+            names.append(change);
+        }
+        const outcome = outcomes.get(entry.id);
+        row.insertCell().textContent = outcome?.error ?? (outcome ? `Renamed · undo: ${outcome.journal}` : "Ready");
+    }
+    field("format-back").disabled = busy || page === 0;
+    field("format-next").disabled = busy || (page + 1) * pageSize >= entries.length;
+    field("format-page").textContent = entries.length
+        ? `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, entries.length)} of ${entries.length}` : "";
+    controls();
+}
+
+function invalidate() {
+    preview = undefined;
+    selected.clear();
+    outcomes.clear();
+    field("format-skips").hidden = true;
+    listMatches();
+}
+
+field("format-settings").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    controls();
+    try {
+        const key = field("rename-emby");
+        const saved = await call({ action: "save", formats: draft(), embyKey: key.value.trim() });
+        key.value = "";
+        key.placeholder = saved.emby ? "Saved key" : "";
+        field("format-status").textContent = "Movie and TV filename formats saved.";
+    } catch (error) {
+        field("format-status").textContent = error.message;
+    } finally {
+        busy = false;
+        controls();
+    }
+});
+for (const input of [movieFormat, tvFormat]) input.addEventListener("input", () => {
+    invalidate();
+    field("format-status").textContent = "Format edited. Save to keep it for next time.";
+    scanStatus.textContent = "";
+});
+
+field("format-scan").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    invalidate();
+    const libraries = [...event.target.querySelectorAll("input:checked")].map(input => input.value);
+    busy = true;
+    page = 0;
+    scanStatus.textContent = "Reading library folders…";
+    const running = call({ action: "scan", formats: draft(), libraries, scope: field("rename-scope").value.trim() });
+    controls();
+    try {
+        preview = await running;
+        const skips = Object.entries(preview.skipped);
+        const skipped = skips.reduce((sum, [, count]) => sum + count, 0);
+        scanStatus.textContent = `Checked ${preview.checked.toLocaleString()} videos · ${preview.entries.length.toLocaleString()} proposed changes · ${skipped.toLocaleString()} skipped.`;
+        field("format-skips").hidden = !skipped;
+        field("format-skips").querySelector("ul").replaceChildren(...skips.map(([reason, count]) => {
+            const line = document.createElement("li");
+            line.textContent = `${count} · ${reason}`;
+            return line;
+        }));
+    } catch (error) {
+        if (scanProcess) scanStatus.textContent = error.message || "Could not scan the libraries.";
+    } finally {
+        scanProcess = undefined;
+        busy = false;
+        listMatches();
+    }
+});
+field("cancel-format-scan").addEventListener("click", () => {
+    scanProcess?.close("cancelled");
+    scanProcess = undefined;
+    scanStatus.textContent = "Scan cancelled.";
+});
+field("format-back").addEventListener("click", () => { page -= 1; selected.clear(); listMatches(); });
+field("format-next").addEventListener("click", () => { page += 1; selected.clear(); listMatches(); });
+field("format-select").addEventListener("click", () => {
+    selected = new Set(preview.entries.slice(page * pageSize, (page + 1) * pageSize)
+        .filter(entry => !outcomes.has(entry.id)).map(entry => entry.id));
+    listMatches();
+});
+field("format-apply").addEventListener("click", async () => {
+    if (busy || !selected.size || !window.confirm(`Apply the previewed names to ${selected.size} selected entries and their listed sidecars?`)) return;
+    busy = true;
+    listMatches();
+    scanStatus.textContent = "Applying the reviewed rename plans…";
+    try {
+        const result = await call({ action: "apply", revision: preview.revision, ids: [...selected] });
+        for (const outcome of result.outcomes) outcomes.set(outcome.id, outcome);
+        const count = result.outcomes.filter(outcome => outcome.journal).length;
+        scanStatus.textContent = `${count} renamed · ${result.outcomes.length - count} skipped. See each row for the outcome.`;
+        selected.clear();
+    } catch (error) {
+        scanStatus.textContent = error.message;
+    } finally {
+        busy = false;
+        listMatches();
+    }
+});
+
+(async () => {
+    busy = true;
+    controls();
+    try {
+        const saved = await call({ action: "settings" });
+        movieFormat.value = saved.formats.movies;
+        tvFormat.value = saved.formats.tvshows;
+        field("rename-emby").placeholder = saved.emby ? "Saved key" : "";
+    } catch (error) {
+        field("format-status").textContent = error.message;
+    } finally {
+        busy = false;
+        controls();
+    }
+})();

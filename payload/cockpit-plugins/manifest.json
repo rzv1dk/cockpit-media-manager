@@ -1,0 +1,8 @@
+{
+  "menu": {
+    "index": {
+      "label": "Cockpit Plugins",
+      "order": 95
+    }
+  }
+}

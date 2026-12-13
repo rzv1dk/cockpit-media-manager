@@ -1,0 +1,449 @@
+#!/usr/bin/python3 -I
+"""Expose the qBittorrent operations used by the Cockpit page over restricted SSH."""
+
+import base64
+import binascii
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from ssl import SSLCertVerificationError
+
+
+URL = "http://127.0.0.1:8080"
+KEY_FILE = Path("/etc/cockpit-qbittorrent/api-key")
+LOCK = Path("/var/lib/cockpit-qbittorrent/actions.lock")
+ROOTS = (Path("/mnt/local-zfs2/media"), Path("/mnt/local-zfs1/media-hot"))
+MAX_TORRENT = 2 * 1024 * 1024
+LOCAL_WEB_UI = (Path("/etc/cockpit-qbittorrent/local-web-url").read_text().strip()
+                if Path("/etc/cockpit-qbittorrent/local-web-url").is_file() else "http://127.0.0.1:8080")
+CHANGES = ("add", "start", "stop", "file-priority", "cleanup", "remove")
+TORRENT_FIELDS = ("hash", "name", "state", "progress", "size", "total_size", "dlspeed", "upspeed",
+                  "eta", "ratio", "added_on", "category", "tags", "save_path", "amount_left",
+                  "completion_on", "num_seeds", "num_leechs", "has_metadata")
+FILE_FIELDS = ("index", "name", "size", "progress", "priority")
+
+
+class UserError(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def api(key, endpoint, *, query=None, form=None, multipart=None):
+    url = f"{URL}/api/v2/{endpoint}"
+    if query:
+        url += "?" + urlencode(query)
+    parsed = urlsplit(URL)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    headers = {"Authorization": f"Bearer {key}", "Origin": origin, "Referer": URL + "/"}
+    payload = None
+    if form is not None:
+        payload = urlencode(form).encode()
+    if multipart is not None:
+        payload, headers["Content-Type"] = multipart
+    try:
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        with opener.open(Request(url, data=payload, headers=headers), timeout=8) as response:
+            body = response.read(16 * 1024 * 1024 + 1)
+        if len(body) > 16 * 1024 * 1024:
+            raise UserError("qBittorrent returned too much data.")
+        return body.decode()
+    except HTTPError as error:
+        if error.code in (401, 403):
+            raise UserError("qBittorrent rejected the API key or Web API request.") from None
+        raise UserError(f"qBittorrent returned HTTP {error.code}.") from None
+    except (URLError, OSError) as error:
+        if isinstance(getattr(error, "reason", None), SSLCertVerificationError):
+            raise UserError("Cockpit could not verify the qBittorrent server’s HTTPS certificate.") from None
+        text = ("qBittorrent did not confirm the change. Refresh the queue before retrying."
+                if payload is not None else "qBittorrent did not respond.")
+        raise UserError(text) from None
+
+
+def fields(row, names):
+    return {name: row.get(name) for name in names}
+
+
+def torrent_hash(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", value):
+        raise UserError("Invalid torrent identifier.")
+    return value
+
+
+def info(key, hash_id=None):
+    query = {"hashes": hash_id} if hash_id else None
+    return json.loads(api(key, "torrents/info", query=query))
+
+
+def current(key, hash_id):
+    rows = info(key, hash_id)
+    if len(rows) != 1 or rows[0]["hash"] != hash_id:
+        raise UserError("Torrent is no longer in the queue.")
+    return rows[0]
+
+
+def files(key, hash_id):
+    return json.loads(api(key, "torrents/files", query={"hash": hash_id}))
+
+
+def tracker_info(row):
+    try:
+        host = urlsplit(row.get("url", "")).hostname
+    except ValueError:
+        host = None
+    label = row.get("url", "")
+    if label not in ("** [DHT] **", "** [PeX] **", "** [LSD] **"):
+        label = "Tracker"
+    return {"host": host or label, **fields(row, ("status", "num_seeds", "num_leeches"))}
+
+
+def add(key, request):
+    stopped = request.get("stopped")
+    if type(stopped) is not bool:
+        raise UserError("Specify whether to add the torrent stopped.")
+    values = {"stopped": str(stopped).lower()}
+    magnet = request.get("magnet")
+    if magnet is not None:
+        if (not isinstance(magnet, str) or not magnet.startswith("magnet:?")
+                or len(magnet) > 8192 or any(ord(char) < 32 for char in magnet)):
+            raise UserError("Enter a valid magnet link.")
+        result = api(key, "torrents/add", form={**values, "urls": magnet})
+    else:
+        encoded = request.get("torrent")
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_TORRENT + 2) // 3):
+            raise UserError("Select a .torrent file up to 2 MiB.")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise UserError("The .torrent file could not be read.") from None
+        if not content.startswith(b"d") or len(content) > MAX_TORRENT:
+            raise UserError("Select a valid .torrent file up to 2 MiB.")
+        boundary = secrets.token_hex(20)
+        payload = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="stopped"\r\n\r\n{values["stopped"]}\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="torrents"; filename="upload.torrent"\r\n'
+            "Content-Type: application/x-bittorrent\r\n\r\n"
+        ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        result = api(key, "torrents/add", multipart=(payload, f"multipart/form-data; boundary={boundary}"))
+    if result.strip() == "Ok.":
+        return {}
+    try:
+        result = json.loads(result)
+        if result["success_count"] > 0 or result["pending_count"] > 0:
+            return {}
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise UserError("qBittorrent did not confirm the add request. Check the queue before retrying.")
+
+
+SEEDING_STATES = {"uploading", "forcedUP", "stalledUP", "queuedUP"}
+
+
+def eligible(row, include_seeding=False):
+    state = row["state"]
+    return ((state == "stoppedUP" or (include_seeding and state in SEEDING_STATES))
+            and row["progress"] == 1 and row["amount_left"] == 0
+            and row["completion_on"] > 0)
+
+
+def fingerprint(key, row, include_seeding=False):
+    if not eligible(row, include_seeding):
+        raise UserError("Torrent is no longer eligible for this removal preview.")
+    save = Path(row["save_path"]).resolve(strict=True)
+    roots = [root for root in ROOTS if root.is_mount() and save.is_relative_to(root)]
+    if not roots:
+        raise UserError("Save path is not on a verified shared media mount.")
+    entries = [entry for entry in files(key, row["hash"]) if entry["priority"] != 0]
+    if not entries:
+        raise UserError("No selected payload files were reported.")
+    identities = []
+    for entry in sorted(entries, key=lambda item: item["index"]):
+        name = Path(entry["name"])
+        if name.is_absolute() or ".." in name.parts or entry["progress"] != 1:
+            raise UserError("At least one payload file is incomplete or has an invalid path.")
+        path = save / name
+        try:
+            real = path.resolve(strict=True)
+            if real != path or not real.is_relative_to(roots[0]):
+                raise OSError()
+            metadata = real.stat()
+        except OSError:
+            raise UserError("At least one payload file is missing or its path could not be verified.") from None
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != entry["size"]:
+            raise UserError("At least one payload file does not match the reported size.")
+        identities.append((str(real), metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns))
+    payload = [row["hash"], row["save_path"], row["completion_on"], row["added_on"],
+               row["state"] in SEEDING_STATES, identities]
+    return json.dumps(payload, separators=(",", ":")).encode(), len(identities)
+
+
+def cleanup_token(key, snapshot, expiry):
+    return hmac.new(key.encode(), str(expiry).encode() + b":" + snapshot, hashlib.sha256).hexdigest()
+
+
+def preview(key, include_seeding=False):
+    result = []
+    expiry = int(time.time()) + 300
+    queue = info(key)
+    seeding_count = sum(eligible(row, True) and row["state"] in SEEDING_STATES for row in queue)
+    for row in [row for row in queue if eligible(row, include_seeding)][:30]:
+        item = fields(row, ("hash", "name", "size", "save_path"))
+        item["seeding"] = row["state"] in SEEDING_STATES
+        try:
+            snapshot, item["files"] = fingerprint(key, row, include_seeding)
+            item.update({"expiry": expiry, "token": cleanup_token(key, snapshot, expiry)})
+        except (UserError, OSError) as error:
+            item["reason"] = str(error) if isinstance(error, UserError) else "Save path could not be verified."
+        result.append(item)
+    return {"entries": result, "seedingCount": seeding_count}
+
+
+def cleanup(key, request):
+    selection = request.get("selection")
+    if (not isinstance(selection, list) or not 1 <= len(selection) <= 30
+            or any(not isinstance(item, dict) for item in selection)):
+        raise UserError("Select up to 30 verified entries.")
+    hashes = [torrent_hash(entry.get("hash")) for entry in selection]
+    if len(set(hashes)) != len(hashes):
+        raise UserError("Select each torrent only once.")
+    result = []
+    for hash_id, entry in zip(hashes, selection):
+        try:
+            expiry, token = entry.get("expiry"), entry.get("token")
+            if type(expiry) is not int or not int(time.time()) <= expiry <= int(time.time()) + 300:
+                raise UserError("Cleanup preview expired. Preview again.")
+            row = current(key, hash_id)
+            include_seeding = entry.get("seeding") is True
+            snapshot, _ = fingerprint(key, row, include_seeding)
+            if not isinstance(token, str) or not hmac.compare_digest(token, cleanup_token(key, snapshot, expiry)):
+                raise UserError("Torrent or files changed since preview. Preview again.")
+            latest = current(key, hash_id)
+            if (not eligible(latest, include_seeding)
+                    or (latest["state"] in SEEDING_STATES) != include_seeding
+                    or any(latest[field] != row[field] for field in ("save_path", "completion_on", "added_on"))):
+                raise UserError("Torrent state changed. Preview again.")
+            api(key, "torrents/delete", form={"hashes": hash_id, "deleteFiles": "false"})
+            if info(key, hash_id):
+                raise UserError("Queue removal could not be verified.")
+            warning = None
+            for path, device, inode, size, modified in json.loads(snapshot)[-1]:
+                try:
+                    metadata = Path(path).stat()
+                    if (metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns) != (
+                        device, inode, size, modified
+                    ):
+                        raise OSError()
+                except OSError:
+                    warning = "Removed from queue; saved files could not be reverified."
+                    break
+            result.append({"hash": hash_id, "removed": True, "warning": warning})
+        except (UserError, OSError) as error:
+            result.append({"hash": hash_id, "error": str(error) if isinstance(error, UserError)
+                           else "Save path could not be verified."})
+    return {"results": result}
+
+
+def dispatch(key, request):
+    action = request.get("action")
+    if action == "overview":
+        return {"version": api(key, "app/version").strip(),
+                "torrents": [fields(row, TORRENT_FIELDS) for row in info(key)]}
+    if action == "cleanup-preview":
+        return preview(key, request.get("includeSeeding") is True)
+    if action == "add":
+        return add(key, request)
+    if action == "cleanup":
+        return cleanup(key, request)
+    if action not in ("details", "start", "stop", "file-priority", "remove"):
+        raise UserError("Unsupported qBittorrent action.")
+    hash_id = torrent_hash(request.get("hash"))
+    if action == "details":
+        return {"torrent": fields(current(key, hash_id), TORRENT_FIELDS),
+                "files": [fields(row, FILE_FIELDS) for row in files(key, hash_id)],
+                "trackers": [tracker_info(row) for row in
+                             json.loads(api(key, "torrents/trackers", query={"hash": hash_id}))]}
+    current(key, hash_id)
+    if action == "remove":
+        api(key, "torrents/delete", form={"hashes": hash_id, "deleteFiles": "false"})
+        if info(key, hash_id):
+            raise UserError("qBittorrent did not confirm removal. Refresh the queue before retrying.")
+        return {}
+    if action == "file-priority":
+        priority, indexes = request.get("priority"), request.get("indexes")
+        if (type(priority) is not int or priority not in (0, 1, 6, 7) or not isinstance(indexes, list)
+                or not 1 <= len(indexes) <= 1000 or any(type(index) is not int or index < 0 for index in indexes)):
+            raise UserError("Select valid files and a priority.")
+        actual = {file["index"] for file in files(key, hash_id)}
+        if not set(indexes) <= actual:
+            raise UserError("File list changed. Refresh it before setting priority.")
+        api(key, "torrents/filePrio", form={"hash": hash_id, "id": "|".join(map(str, sorted(set(indexes)))),
+                                           "priority": priority})
+    else:
+        api(key, f"torrents/{action}", form={"hashes": hash_id})
+    return {}
+
+
+def locked_dispatch(key, request):
+    if request.get("action") in CHANGES:
+        with LOCK.open("a") as lock:
+            acquire(lock)
+            return dispatch(key, request)
+    return dispatch(key, request)
+
+
+def acquire(lock):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise UserError("Another qBittorrent change is running. Try again after it finishes.") from None
+
+
+def valid_key(key):
+    return isinstance(key, str) and re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key)
+
+
+def server_url(value):
+    error = "Enter an HTTP or HTTPS qBittorrent URL without credentials, a query or a fragment."
+    if not isinstance(value, str) or len(value) > 1000 or re.search(r"[^\x21-\x7e]|[\\?#]", value):
+        raise UserError(error)
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+                or parsed.port == 0 or not re.fullmatch(r"[A-Za-z0-9._~/%-]*", parsed.path)):
+            raise ValueError()
+    except ValueError:
+        raise UserError(error) from None
+    return value.rstrip("/")
+
+
+def connection(path):
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if saved.get("mode") == "local":
+        return saved
+    if not valid_key(saved.get("key")):
+        raise UserError("The saved API key is invalid. Enter it again in Connection settings.")
+    saved["server"] = server_url(saved.get("server"))
+    return saved
+
+
+def connection_info(saved):
+    custom = bool(saved and saved.get("mode") in ("http", "https"))
+    return {"server": saved["server"] if custom else LOCAL_WEB_UI,
+            "custom": custom, "revision": saved["revision"] if saved else "local"}
+
+
+def test_connection(path, request):
+    global URL
+    server = server_url(request.get("server"))
+    key = request.get("key")
+    if not key:
+        saved = connection(path)
+        if saved and saved.get("server") == server:
+            key = saved.get("key")
+    if not valid_key(key):
+        raise UserError("Enter the qBittorrent API key (qBittorrent 5.2 or newer).")
+    URL = server
+    version = api(key, "app/version").strip()
+    if not re.fullmatch(r"v?\d+\.\d+\.\d+[A-Za-z0-9.+_-]*", version) or not isinstance(info(key), list):
+        raise UserError("The URL did not return a qBittorrent version and queue.")
+    return server, key, version
+
+
+def save_connection(path, request):
+    data = {"mode": "local", "revision": secrets.token_hex(16)}
+    if request["action"] == "save-connection":
+        server, key, _ = test_connection(path, request)
+        data.update(mode=urlsplit(server).scheme, server=server, key=key)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        staging = Path(stream.name)
+        try:
+            json.dump(data, stream)
+            stream.close()
+            os.replace(staging, path)
+        finally:
+            staging.unlink(missing_ok=True)
+    return connection_info(data)
+
+
+def cockpit(request):
+    action = request.get("action")
+    folder = Path.home() / ".config/cockpit-qbittorrent"
+    path = folder / "connection.json"
+    if action in (*CHANGES, "save-connection", "restore-connection"):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (folder / "actions.lock").open("a") as lock:
+            acquire(lock)
+            return cockpit_request(request, path)
+    return cockpit_request(request, path)
+
+
+def cockpit_request(request, path):
+    global URL
+    action = request.get("action")
+    if action in ("save-connection", "restore-connection"):
+        return save_connection(path, request)
+    if action == "test-connection":
+        _, _, version = test_connection(path, request)
+        return {"version": version}
+    saved = connection(path)
+    settings = connection_info(saved)
+    if action == "connection":
+        return settings
+    if request.get("revision") != settings["revision"]:
+        raise UserError("The qBittorrent connection changed. Reload the page before continuing.")
+    if settings["custom"]:
+        if action in ("cleanup-preview", "cleanup"):
+            raise UserError("Verified cleanup is available only with the built-in LXC 107 connection.")
+        URL = settings["server"]
+        response = dispatch(saved["key"], request)
+        return json.loads(json.dumps(response).replace(saved["key"], "[redacted]"))
+    try:
+        result = subprocess.run(["/usr/local/libexec/cockpit-qbittorrent"],
+                                input=json.dumps(request) + "\n", text=True, capture_output=True,
+                                check=True, timeout=76)
+        return json.loads(result.stdout)
+    except (subprocess.SubprocessError, ValueError):
+        raise UserError("The LXC 107 request did not complete. Refresh the queue before retrying a change.") from None
+
+
+def main():
+    try:
+        line = sys.stdin.buffer.readline(3 * 1024 * 1024 + 1)
+        request = json.loads(line)
+        if len(line) > 3 * 1024 * 1024 or not isinstance(request, dict):
+            raise ValueError()
+        if sys.argv[1:] == ["--cockpit"]:
+            encoded = json.dumps(cockpit(request), allow_nan=False)
+        else:
+            key = KEY_FILE.read_text(encoding="ascii").strip()
+            if not valid_key(key):
+                raise UserError("qBittorrent API key is not configured.")
+            encoded = json.dumps(locked_dispatch(key, request), allow_nan=False).replace(key, "[redacted]")
+    except UserError as error:
+        encoded = json.dumps({"error": str(error)})
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        encoded = json.dumps({"error": "Invalid request or unexpected response from qBittorrent."})
+    print(encoded)
+
+
+if __name__ == "__main__":
+    main()

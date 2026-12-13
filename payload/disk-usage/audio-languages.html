@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audio Languages · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <link rel="stylesheet" href="audio-languages.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="audio-languages.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div><h1>Audio Languages</h1><p>Scan folders. Review audio tracks, then remove selected tracks without re-encoding.</p></div>
+    </header>
+    <section class="audio-panel">
+      <details id="audio-library-settings">
+        <summary>Configure libraries and shortcuts</summary>
+        <form id="audio-config">
+          <label>Library roots
+            <textarea name="libraries" rows="4" required placeholder="Movies | /srv/media/movies"></textarea>
+          </label>
+          <p class="note">One <code>Name | /absolute/path</code> per line. Add <code>| /required/mount</code> to disable that library when its storage is not mounted.</p>
+          <label>Custom shortcuts
+            <textarea name="shortcuts" rows="3" placeholder="New movies | /srv/media/movies/new"></textarea>
+          </label>
+          <p class="note">Optional. One <code>Name | /absolute/path</code> per line under a library.</p>
+          <label>Excluded folders
+            <textarea name="excluded" rows="3" placeholder="/srv/media/downloads/incomplete"></textarea>
+          </label>
+          <label>Folders requiring qBittorrent checks
+            <textarea name="torrent" rows="3" placeholder="/srv/media/downloads"></textarea>
+          </label>
+          <p class="note">One absolute path per line. Torrent-checked folders require a working local Cockpit qBittorrent connector with matching media paths. If unavailable, those files cannot be changed.</p>
+          <button type="submit">Save library configuration</button>
+        </form>
+        <p id="audio-config-status" role="status"></p>
+      </details>
+    </section>
+    <section class="audio-panel">
+      <h2>Search folders</h2>
+      <form id="audio-scan">
+        <div class="actions">
+          <button id="audio-browse" type="button">Browse folders</button>
+          <button id="audio-save" type="button">Save folders</button>
+        </div>
+        <p id="audio-folders-empty" class="note">Choose the folders you want to scan.</p>
+        <ul id="audio-folder-list" aria-label="Selected search folders" hidden></ul>
+        <details class="audio-manual-paths">
+          <summary>Enter paths manually</summary>
+          <label>One absolute folder path per line
+            <textarea name="folders" rows="4" maxlength="24000" spellcheck="false" placeholder="/srv/media/movies"></textarea>
+          </label>
+        </details>
+        <label>Audio language to keep
+          <select name="keep"><option value="English" selected>English</option></select>
+        </label>
+        <p class="note">A video must have a track tagged with the selected language. The scan does not change files.</p>
+        <p class="note">Scans MKV, MP4, M4V and MOV. Excluded folders, hidden folders and folders marked with .ignore are skipped.</p>
+        <div class="actions">
+          <button class="primary" type="submit" disabled>Scan selected folders</button>
+          <button id="audio-cancel" type="button" disabled>Cancel scan</button>
+        </div>
+      </form>
+      <p id="audio-status" role="status"></p>
+      <details id="audio-skips" hidden><summary>Scan issues</summary><ul></ul></details>
+      <ul id="audio-scan-summary" hidden></ul>
+    </section>
+    <section class="audio-panel" id="audio-job" hidden>
+      <h2>Removal job</h2>
+      <p id="audio-job-status" role="status"></p>
+      <progress id="audio-job-progress" aria-label="Videos processed"></progress>
+      <button id="audio-job-cancel" type="button">Cancel after current video</button>
+      <details><summary>Job results</summary><ul id="audio-job-results"></ul></details>
+    </section>
+    <section class="audio-panel">
+      <details id="audio-history">
+        <summary>History and Restore</summary>
+        <p id="audio-history-status" role="status"></p>
+        <ul id="audio-history-list"></ul>
+      </details>
+    </section>
+    <section class="audio-panel" id="audio-results" hidden>
+      <h2>Track removal preview</h2>
+      <p>Review the tracks and select the videos to update. Removal keeps protected and untagged audio. The plugin verifies the retained streams and chapters before it replaces a video, then keeps the original for restore.</p>
+      <div class="actions">
+        <button id="audio-select" type="button">Select this page</button>
+        <button id="audio-apply" class="primary" type="button" disabled>Remove tracks from selected videos</button>
+        <button id="audio-back" type="button">Previous</button>
+        <button id="audio-next" type="button">Next</button>
+        <span id="audio-page"></span>
+      </div>
+      <div class="audio-table">
+        <table>
+          <thead><tr><th>Select</th><th>Video</th><th>Remove</th><th>Keep</th><th>Status</th></tr></thead>
+          <tbody id="audio-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <dialog id="audio-picker" aria-labelledby="audio-picker-heading">
+      <header class="audio-picker-header">
+        <h2 id="audio-picker-heading">Choose search folders</h2>
+        <p>Browse your configured libraries and add the folders you want to scan.</p>
+      </header>
+      <div class="audio-picker-body">
+        <section aria-label="Folder browser" class="audio-picker-browser">
+          <div id="audio-picker-shortcuts" class="audio-picker-tools" aria-label="Folder shortcuts"></div>
+          <div class="audio-picker-location">
+            <button id="audio-picker-up" type="button">↑ Up</button>
+            <nav id="audio-picker-path" aria-label="Folder location"></nav>
+          </div>
+          <div class="audio-picker-tools">
+            <input id="audio-picker-filter" type="search" placeholder="Filter subfolders" aria-label="Filter subfolders">
+            <button id="audio-picker-add" type="button">Add current folder</button>
+          </div>
+          <p id="audio-picker-status" role="status"></p>
+          <ul id="audio-picker-folders" aria-label="Folders"></ul>
+        </section>
+        <section aria-labelledby="audio-picker-selected-heading" class="audio-picker-selection">
+          <h3 id="audio-picker-selected-heading">Selected folders <span id="audio-picker-count"></span></h3>
+          <p id="audio-picker-empty">No custom folders selected.</p>
+          <ul id="audio-picker-selected" aria-label="Selected folders"></ul>
+        </section>
+      </div>
+      <form method="dialog" class="actions audio-picker-footer">
+        <button value="cancel">Cancel</button>
+        <button value="save">Save and use folders</button>
+        <button value="apply" class="primary">Use selected folders</button>
+      </form>
+    </dialog>
+    <dialog id="audio-confirm">
+      <form method="dialog">
+        <h2>Confirm audio track removal</h2>
+        <p id="audio-confirm-summary"></p>
+        <p>The job continues if you leave this page. Downloads are checked again against the local qBittorrent queue before replacement.</p>
+        <details><summary>Review selected videos and tracks</summary><ul id="audio-confirm-list"></ul></details>
+        <div class="actions">
+          <button value="cancel" autofocus>Cancel</button>
+          <button id="audio-confirm-apply" value="apply" class="primary">Remove tracks</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

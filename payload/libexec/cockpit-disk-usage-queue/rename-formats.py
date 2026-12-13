@@ -1,0 +1,321 @@
+"""Scan and apply filename templates for the Cockpit Rename tab."""
+
+from collections import Counter
+from contextlib import closing, redirect_stdout
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+from string import Formatter
+import subprocess
+import sys
+import tempfile
+
+import library_naming as naming
+import queue
+
+
+STATE = Path.home() / ".local/state/cockpit-media-rename"
+SETTINGS = STATE / "formats.json"
+PREVIEW = STATE / "preview.json"
+DEFAULTS = {
+    "movies": "{title} ({year}) - {technical}",
+    "tvshows": "{show} ({year}) - {episodeCode} - {episodeTitle} - {technical}",
+}
+COMMON = {"technical", "resolution", "videoCodec", "audioCodec", "bitrate", "year"}
+FIELDS = {
+    "movies": COMMON | {"title"},
+    "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
+}
+EXCLUDED = {"downloads", "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+TITLE_YEAR = re.compile(r"(.+) \((\d{4})\)")
+EPISODE = re.compile(r"(.+) \((\d{4})\) - (S(\d+)E(\d+)(?:-E\d+)?) - (.+)", re.I)
+
+
+def emit(data):
+    print(json.dumps(data), flush=True)
+
+
+def read(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def write(path, value):
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(value, handle)
+            handle.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def fields(template, kind):
+    if not isinstance(template, str) or len(template) > 300 or not template.strip():
+        raise ValueError("Enter a filename format of 1–300 characters.")
+    tokens = set()
+    for literal, field, spec, conversion in Formatter().parse(template):
+        if re.search(r'[/\\:*?"<>|\x00-\x1f]', literal):
+            raise ValueError("Use a filename format without directory separators or reserved characters.")
+        if field is not None:
+            if field not in FIELDS[kind] or spec or conversion:
+                raise ValueError(f"Unsupported format field: {{{field}}}.")
+            tokens.add(field)
+    required = {"title"} if kind == "movies" else {"show"}
+    if not required <= tokens or (kind == "tvshows" and
+                                  "episodeCode" not in tokens and not {"season", "episode"} <= tokens):
+        raise ValueError("Movies need {title}. TV needs {show} and {episodeCode} (or both {season} and {episode}).")
+    return tokens
+
+
+def formats(request):
+    values = request.get("formats")
+    if not isinstance(values, dict):
+        raise ValueError("Enter both filename formats.")
+    result = {kind: values.get(kind) for kind in DEFAULTS}
+    for kind, template in result.items():
+        fields(template, kind)
+    return result
+
+
+def validate_source(source, root):
+    if (not root.parent.is_mount() or not source.is_relative_to(root)
+            or source.resolve(strict=True) != source or naming.ignored(source.parent)
+            or EXCLUDED.intersection(part.casefold() for part in source.relative_to(root).parts)
+            or source.suffix.lower() not in naming.VIDEO_EXTENSIONS
+            or not os.access(source.parent, os.W_OK | os.X_OK)):
+        raise ValueError("File is outside a writable movie or TV library, or is excluded.")
+    if naming.EXTRA_WORDS.search(source.stem) or any(p.name.casefold() in naming.EXTRA_FOLDERS for p in source.parents):
+        raise ValueError("Samples and extras need separate review.")
+
+
+def metadata(source, kind, emby_name):
+    if kind == "movies":
+        candidate = emby_name
+        if not candidate:
+            folder = source.parent.name
+            words = naming.title_words(folder)
+            if TITLE_YEAR.fullmatch(folder) and naming.title_words(source.stem)[:len(words)] == words:
+                candidate = folder
+        match = TITLE_YEAR.fullmatch(naming.naming_title(source, candidate))
+        if not match:
+            raise ValueError("Could not verify the movie title and year.")
+        return {"title": match[1], "year": match[2]}
+
+    candidate = emby_name or naming.canonical_episode(source)
+    if not candidate:
+        # A standard show/season layout can verify the numbering independently
+        # of the filename's title. Only use an episode title when explicit.
+        season_folder = naming.SEASON_FOLDER.fullmatch(source.parent.name)
+        show = TITLE_YEAR.fullmatch(source.parent.parent.name)
+        number = naming.EPISODE_NUMBER.search(source.stem.replace("_", " "))
+        if season_folder and show and number and int(number[1]) == int(season_folder[1]):
+            code = f"S{int(number[1]):02d}E{int(number[2]):02d}"
+            if number[3]:
+                code += f"-E{int(number[3]):02d}"
+            tail = re.fullmatch(r"\s+-\s+(.+?)(?: - \[\d+p-[^]]+\])?", source.stem[number.end():])
+            return {"show": show[1], "year": show[2],
+                    "episodeCode": code, "season": f"{int(number[1]):02d}", "episode": f"{int(number[2]):02d}",
+                    "episodeTitle": tail[1] if tail else None}
+    match = EPISODE.fullmatch(naming.naming_title(source, candidate))
+    if not match:
+        raise ValueError("Could not verify the show and episode.")
+    return {"show": match[1], "year": match[2], "episodeCode": match[3],
+            "season": f"{int(match[4]):02d}", "episode": f"{int(match[5]):02d}", "episodeTitle": match[6]}
+
+
+def group(source, root, kind, template, values, ownership=None):
+    validate_source(source, root)
+    tokens = fields(template, kind)
+    if kind == "tvshows" and "-E" in values["episodeCode"] and "episodeCode" not in tokens:
+        raise ValueError("Use {episodeCode} to preserve both episode numbers in a multi-episode file.")
+    before = naming.file_fingerprint(source)
+    if tokens & (COMMON - {"year"}):
+        tag = naming.technical(source, before[2], ("/usr/bin/ffprobe", None))
+        resolution, video, audio, bitrate = tag[1:-1].split("-", 3)
+        values = {**values, "technical": tag, "resolution": resolution, "videoCodec": video,
+                  "audioCodec": audio, "bitrate": bitrate}
+    if any(not values.get(field) for field in tokens):
+        raise ValueError("A metadata field required by this format could not be verified.")
+    if before != naming.file_fingerprint(source):
+        raise ValueError("File changed during the scan.")
+    name = naming.clean_title(template.format_map(values))
+    if not name or name.startswith("."):
+        raise ValueError("The format produced an empty or hidden filename.")
+    target = source.with_name(name + source.suffix)
+    if ownership is None:
+        siblings = [p for p in source.parent.iterdir() if not p.is_symlink() and p.is_file()]
+        ownership = naming.sidecar_owners(
+            [p for p in siblings if p.suffix.lower() in naming.VIDEO_EXTENSIONS],
+            [p for p in siblings if p.suffix.lower() in naming.SIDECAR_EXTENSIONS],
+        )
+    owners, ambiguous = ownership
+    if source in ambiguous:
+        raise ValueError("A sidecar may belong to more than one video.")
+    moves = [naming.Move(source, target, before)] if source != target else []
+    for sidecar, prefix, tail in owners[source]:
+        destination = source.parent / naming.sidecar_name(sidecar, target, prefix, tail)
+        if sidecar != destination:
+            moves.append(naming.Move(sidecar, destination, naming.file_fingerprint(sidecar)))
+    maximum = os.pathconf(source.parent, "PC_NAME_MAX")
+    if len({move.target for move in moves}) != len(moves):
+        raise ValueError("Multiple files would receive the same name.")
+    for move in moves:
+        if len(os.fsencode(move.target.name)) > maximum or os.path.lexists(move.target):
+            raise ValueError("A proposed name is too long or already exists in this folder.")
+    return moves
+
+
+def records(moves):
+    return [[str(move.source), str(move.target), list(move.fingerprint)] for move in moves]
+
+
+def scan(request):
+    templates = formats(request)
+    selection = request.get("libraries")
+    roots = {str(mount / kind): (mount / kind, kind) for mount in queue.MEDIA for kind in DEFAULTS}
+    if (not isinstance(selection, list) or not selection
+            or any(not isinstance(item, str) or item not in roots for item in selection)):
+        raise ValueError("Select at least one movie or TV library.")
+    scope = request.get("scope")
+    if scope:
+        scope = Path(scope)
+        if (not scope.is_absolute() or scope.resolve(strict=True) != scope or not scope.is_dir()
+                or not any(scope.is_relative_to(roots[selected][0]) for selected in selection)
+                or EXCLUDED.intersection(part.casefold() for part in scope.parts)):
+            raise ValueError("Choose a real folder inside one of the selected libraries.")
+    inventories = []
+    skipped = Counter()
+    for selected in dict.fromkeys(selection):
+        root, kind = roots[selected]
+        if scope and not scope.is_relative_to(root):
+            continue
+        if not root.parent.is_mount() or not root.is_dir() or naming.ignored(root):
+            skipped[f"Unavailable or excluded library: {root}"] += 1
+            continue
+        # The maintained inventory reports ignored subtrees to stdout; keep the
+        # Cockpit stream JSON-only without buffering those messages.
+        try:
+            with open(os.devnull, "w") as quiet, redirect_stdout(quiet):
+                inventories.extend((root, kind, videos, sidecars) for videos, sidecars in naming.inventory(scope or root))
+        except OSError:
+            skipped[f"Part of this library could not be read: {root}"] += 1
+    total = sum(len(videos) for _, _, videos, _ in inventories)
+    names = {}
+    config = read(SETTINGS, {})
+    token = config.get("embyKey")
+    if token:
+        wanted = {source for _, _, videos, _ in inventories for source in videos}
+        emit({"progress": "Loading matching titles and episode details from Emby…"})
+        mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
+        try:
+            names = naming.emby_names(naming.emby_items("http://127.0.0.1:8096", token), wanted, mappings)
+        except (OSError, RuntimeError, ValueError):
+            raise ValueError("Could not read Emby metadata. Check the saved Emby API key.") from None
+    candidates = []
+    checked = 0
+    for root, kind, videos, sidecars in inventories:
+        ownership = naming.sidecar_owners(videos, sidecars)
+        for source in videos:
+            checked += 1
+            if checked == 1 or checked % 10 == 0:
+                emit({"progress": f"Checking {checked:,} of {total:,} videos · {len(candidates):,} proposed changes"})
+            try:
+                values = metadata(source, kind, names.get(source))
+                moves = group(source, root, kind, templates[kind], values, ownership)
+                if moves:
+                    candidates.append({"source": str(source), "root": str(root), "kind": kind,
+                                       "values": values, "moves": records(moves)})
+            except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+                reason = str(error) if isinstance(error, ValueError) else "File could not be read or probed."
+                skipped[reason] += 1
+    destinations = Counter(move[1] for item in candidates for move in item["moves"])
+    preview = {}
+    visible = []
+    for item in candidates:
+        if any(destinations[move[1]] > 1 for move in item["moves"]):
+            skipped["Two videos or sidecars would receive the same name."] += 1
+            continue
+        identity = secrets.token_hex(12)
+        preview[identity] = item
+        visible.append({"id": identity, "source": item["source"],
+                        "moves": [move[:2] for move in item["moves"]]})
+    revision = secrets.token_hex(12)
+    write(PREVIEW, {"revision": revision, "formats": templates, "entries": preview})
+    return {"revision": revision, "checked": checked, "entries": visible, "skipped": dict(skipped)}
+
+
+def apply(request):
+    preview = read(PREVIEW, {})
+    selected = request.get("ids")
+    if (not isinstance(selected, list) or not 1 <= len(selected) <= 50
+            or request.get("revision") != preview.get("revision")
+            or any(not isinstance(item, str) or item not in preview["entries"] for item in selected)):
+        raise ValueError("Select up to 50 entries from the current preview.")
+    outcomes = []
+    rename = naming.no_replace_renamer()
+    for identity in dict.fromkeys(selected):
+        item = preview["entries"][identity]
+        try:
+            source, root, kind = Path(item["source"]), Path(item["root"]), item["kind"]
+            if root not in {mount / kind for mount in queue.MEDIA} or kind not in DEFAULTS:
+                raise ValueError("Invalid library scope.")
+            with closing(queue.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN (?, ?, ?)",
+                              (str(source), *queue.ACTIVE)).fetchone():
+                    raise ValueError("This video has an active or queued encode.")
+                moves = group(source, root, kind, preview["formats"][kind], item["values"])
+                if not moves or records(moves) != item["moves"]:
+                    raise ValueError("The rename plan changed. Scan again before applying.")
+                with naming.open_journal(source.parent, None) as journal:
+                    naming.write_journal(journal, item["moves"])
+                    naming.apply_group(moves, rename)
+                    outcomes.append({"id": identity, "journal": journal.name})
+        except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+            outcomes.append({"id": identity, "error": str(error)})
+    return {"outcomes": outcomes}
+
+
+def main(request):
+    action = request.get("action")
+    if action == "settings":
+        saved = read(SETTINGS, {})
+        return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey"))}
+    if action == "save":
+        saved = read(SETTINGS, {})
+        saved["formats"] = formats(request)
+        key = request.get("embyKey")
+        if key:
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", key):
+                raise ValueError("Enter a valid Emby API key.")
+            try:
+                next(iter(naming.emby_items("http://127.0.0.1:8096", key)), None)
+            except (OSError, RuntimeError, ValueError):
+                raise ValueError("Emby did not accept the API key.") from None
+            saved["embyKey"] = key
+        write(SETTINGS, saved)
+        return {"emby": bool(saved.get("embyKey"))}
+    if action in {"scan", "apply"}:
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (STATE / "rename.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another rename scan or apply is running.") from None
+            return scan(request) if action == "scan" else apply(request)
+    raise ValueError("Invalid rename request.")
+
+
+if __name__ == "__main__":
+    try:
+        emit({"result": main(json.loads(sys.stdin.buffer.readline(32768)))})
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        emit({"error": str(error)})

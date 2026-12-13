@@ -1,0 +1,35 @@
+.youtube-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 1rem;
+    align-items: start;
+}
+
+.youtube-controls, .youtube-roster { min-width: 0; }
+.youtube-roster #youtube-channels {
+    width: 100%;
+    min-height: 32rem;
+    height: 72vh;
+    box-sizing: border-box;
+    font-family: monospace;
+}
+
+#youtube-matches {
+    list-style: none;
+    padding: 0;
+}
+
+#youtube-matches li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    margin-bottom: .5rem;
+}
+
+#youtube-matches li span, #youtube-files, #youtube-issues { overflow-wrap: anywhere; }
+#youtube-matches button { flex-shrink: 0; }
+
+@media (max-width: 800px) {
+    .youtube-layout { grid-template-columns: minmax(0, 1fr); }
+}
