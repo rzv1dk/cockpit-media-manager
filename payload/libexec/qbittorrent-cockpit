@@ -147,11 +147,34 @@ def add(key, request):
     raise UserError("qBittorrent did not confirm the add request. Check the queue before retrying.")
 
 
+def server_state(key):
+    """qBittorrent's own health facts: network state, DHT nodes and free download space.
+    Each is None when qBittorrent doesn't report it."""
+    state = {"connection_status": None, "dht_nodes": None, "free_space": None}
+    try:
+        transfer = json.loads(api(key, "transfer/info"))
+        if transfer.get("connection_status") in ("connected", "firewalled", "disconnected"):
+            state["connection_status"] = transfer["connection_status"]
+        if type(transfer.get("dht_nodes")) is int:
+            state["dht_nodes"] = transfer["dht_nodes"]
+    except (UserError, ValueError, AttributeError):
+        pass
+    try:
+        main = json.loads(api(key, "sync/maindata", query={"rid": 0}))
+        free = main.get("server_state", {}).get("free_space_on_disk")
+        if type(free) is int and free >= 0:
+            state["free_space"] = free
+    except (UserError, ValueError, AttributeError):
+        pass
+    return state
+
+
 def dispatch(key, request):
     action = request.get("action")
     if action == "overview":
         return {"version": api(key, "app/version").strip(),
-                "torrents": [fields(row, TORRENT_FIELDS) for row in info(key)]}
+                "torrents": [fields(row, TORRENT_FIELDS) for row in info(key)],
+                "server": server_state(key)}
     if action == "add":
         return add(key, request)
     if action in ("start", "stop", "remove"):

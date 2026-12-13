@@ -203,7 +203,7 @@ function renderOverview(data) {
     const warnings = health.data?.length ?? 0;
     const healthLabel = health.error ? "Health unavailable"
         : warnings ? `${warnings} health ${warnings === 1 ? "alert" : "alerts"}` : "Healthy";
-    message(get("connection"), connected ? healthLabel : "Disconnected",
+    message(get("connection"), connected ? healthLabel : "Health unavailable",
         !connected || health.error ? "error" : warnings ? false : "ok");
     get("connection").classList.toggle("warning", connected && warnings > 0);
     get("refreshed").textContent = `Last refresh attempt: ${now.toLocaleString()}`;

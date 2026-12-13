@@ -18,6 +18,7 @@ KEY = "qbt_" + "A1" * 14
 HASHES = [c * 40 for c in "abcdef"]
 queue = {h: {"hash": h, "name": f"Torrent {h[0]}", "state": "stoppedDL", "save_path": "/srv/downloads"} for h in HASHES}
 calls = []
+maindata_fails = False
 
 
 class Qbit(http.server.BaseHTTPRequestHandler):
@@ -50,6 +51,10 @@ class Qbit(http.server.BaseHTTPRequestHandler):
         if url.path == "/api/v2/torrents/files":
             name = parse_qs(url.query)["hash"][0][0]
             return self.reply(200, json.dumps([{"index": 0, "name": f"{name}/video.mkv", "size": 1, "progress": 1, "priority": 1}]))
+        if url.path == "/api/v2/transfer/info":
+            return self.reply(200, json.dumps({"connection_status": "firewalled", "dht_nodes": 312}))
+        if url.path == "/api/v2/sync/maindata":
+            return self.reply(500, "") if maindata_fails else self.reply(200, json.dumps({"server_state": {"free_space_on_disk": 7 * 2**30}}))
         if url.path == "/api/v2/torrents/trackers":
             return self.reply(200, "[]")
         self.reply(404)
@@ -104,6 +109,11 @@ with tempfile.TemporaryDirectory() as home:
     revision = saved["revision"]
     overview = call(action="overview", revision=revision)
     assert len(overview["torrents"]) == 6 and KEY not in json.dumps(overview)
+    # Health facts come with the queue; any qBittorrent doesn't report are left empty.
+    assert overview["server"] == {"connection_status": "firewalled", "dht_nodes": 312, "free_space": 7 * 2**30}
+    maindata_fails = True
+    assert call(action="overview", revision=revision)["server"]["free_space"] is None
+    maindata_fails = False
 
     # Bulk start and stop send every selected torrent in one request.
     assert call(action="start", hashes=HASHES[:4], revision=revision) == {"count": 4}
@@ -140,4 +150,4 @@ with tempfile.TemporaryDirectory() as home:
     (config / "connection.json").unlink()
     assert list(audio.torrent_checks([{"path": "/srv/other.mkv"}]).values()) == ["unchecked"], "no connection: unchecked"
 server.shutdown()
-print("qBittorrent no built-in connection, saved connection, bulk start/stop/remove and refusal tests passed.")
+print("qBittorrent no built-in connection, saved connection, health facts, bulk start/stop/remove and refusal tests passed.")

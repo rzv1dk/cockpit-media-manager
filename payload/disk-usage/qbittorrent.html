@@ -19,6 +19,13 @@
         </div>
         <div class="actions">
             <span id="connection-status" class="media-connection-status" role="status">Connecting…</span>
+            <details id="health-details" class="header-health" hidden>
+                <summary id="health-summary" aria-live="polite">Health</summary>
+                <div class="health-popover">
+                    <ul id="health" class="health"></ul>
+                    <p id="health-refreshed"></p>
+                </div>
+            </details>
             <button id="refresh" type="button">Refresh queue</button>
             <a id="open-server" class="button" target="_blank" rel="noopener noreferrer">Open qBittorrent ↗</a>
         </div>

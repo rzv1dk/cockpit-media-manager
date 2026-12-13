@@ -455,3 +455,22 @@
 .media-manager #queue tbody tr.selected td { background: var(--storage-selected); }
 .media-manager #queue th:first-child, .media-manager #queue td:first-child { width: 1%; min-width: 0; padding-inline: 12px 4px; text-align: left; white-space: nowrap; }
 .media-manager #queue td:nth-child(2) { min-width: 12rem; max-width: 28rem; overflow-wrap: anywhere; }
+
+/* Header health summary and its details (Prowlarr and qBittorrent). */
+.media-manager .header-health { position: relative; }
+.media-manager .header-health > summary { border-radius: 999px; padding: 4px 12px; font-size: 12px; cursor: pointer; white-space: nowrap; list-style: none; }
+.media-manager .header-health > summary::-webkit-details-marker { display: none; }
+.media-manager .health-popover {
+    position: absolute; z-index: 5; inset-block-start: calc(100% + 6px); inset-inline-end: 0;
+    width: min(24rem, calc(100vw - 32px)); padding: 12px; background: var(--storage-panel);
+    border: 1px solid var(--storage-line); border-radius: 6px; box-shadow: var(--storage-shadow);
+    color: var(--storage-text); overflow-wrap: anywhere; font-size: 13px;
+}
+.media-manager .health { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.media-manager .health li { display: flex; gap: 8px; align-items: baseline; }
+.media-manager .health li::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--storage-ok-dot); transform: translateY(-1px); }
+.media-manager .health li.warning::before { background: #d99a14; }
+.media-manager .health li.error::before { background: var(--storage-bad-dot); }
+.media-manager .health li.warning { color: var(--storage-warning); }
+.media-manager .health li.error { color: var(--storage-bad-text); }
+.media-manager .health-popover p { color: var(--storage-muted); margin: 8px 0 0; font-size: 12px; }

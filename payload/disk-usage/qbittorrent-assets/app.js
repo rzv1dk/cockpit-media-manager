@@ -236,6 +236,57 @@ function renderQueue(focus) {
     next?.focus({ preventScroll: true });
 }
 
+/* Health checks from the queue and qBittorrent's own state: errors are red, warnings amber. */
+const LOW_SPACE = 20 * 1024 ** 3, VERY_LOW_SPACE = 5 * 1024 ** 3;
+function healthChecks(data) {
+    const checks = [];
+    const server = data.server || {};
+    const network = server.connection_status;
+    if (network === "disconnected") checks.push(["error", "Network: disconnected. qBittorrent can't reach peers or trackers."]);
+    else if (network === "firewalled") checks.push(["warning", "Network: firewalled. Incoming connections are blocked, so downloads may be slow."]);
+    else if (network === "connected") checks.push(["ok", `Network: connected${server.dht_nodes != null ? ` · ${server.dht_nodes} DHT nodes` : ""}`]);
+    else checks.push(["warning", "Network: qBittorrent didn't report its connection state."]);
+    const free = server.free_space;
+    if (free == null) checks.push(["warning", "Free space: not reported."]);
+    else if (free < VERY_LOW_SPACE) checks.push(["error", `Free space: only ${size(free)} left on the download disk.`]);
+    else if (free < LOW_SPACE) checks.push(["warning", `Free space: ${size(free)} left on the download disk.`]);
+    else checks.push(["ok", `Free space: ${size(free)} on the download disk`]);
+    const count = states => data.torrents.filter(row => states.includes(row.state)).length;
+    const errored = count(["error", "missingFiles"]);
+    const stalled = count(["stalledDL"]);
+    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    checks.push(errored ? ["error", `${plural(errored, "torrent has", "torrents have")} errors or missing files.`]
+        : ["ok", "No torrents with errors"]);
+    checks.push(stalled ? ["warning", `${plural(stalled, "download is", "downloads are")} stalled (no peers sending data).`]
+        : ["ok", "No stalled downloads"]);
+    return checks;
+}
+
+function showHealth(checks) {
+    const details = get("health-details");
+    details.hidden = false;
+    const errors = checks.filter(([level]) => level === "error").length;
+    const warnings = checks.filter(([level]) => level === "warning").length;
+    const alerts = errors + warnings;
+    status("health-summary", alerts ? `${alerts} health ${alerts === 1 ? "alert" : "alerts"}` : "Healthy",
+        errors ? "error" : warnings ? false : "ok");
+    get("health-summary").classList.toggle("warning", !errors && warnings > 0);
+    get("health").replaceChildren(...checks.map(([level, text]) => {
+        const item = node("li", text);
+        if (level !== "ok") item.className = level;
+        return item;
+    }));
+    get("health-refreshed").textContent = `Checked ${new Date().toLocaleTimeString()}`;
+}
+
+function hideHealth(text) {
+    get("health-details").hidden = !text;
+    if (text) {
+        status("health-summary", text, "error");
+        get("health").replaceChildren(node("li", text, "error"));
+    }
+}
+
 async function refresh(announce = true, automatic = false) {
     if (!connection) return;
     const sequence = ++queueRequest;
@@ -253,12 +304,14 @@ async function refresh(announce = true, automatic = false) {
         updateOptions("tag", torrents.flatMap(tags), "All tags");
         renderQueue();
         status("connection-status", "Connected", "ok");
+        showHealth(healthChecks(data));
         if (get("queue-refresh-status")) {
             get("queue-refresh-status").textContent = `Updated ${new Date().toLocaleTimeString()} · Refreshes automatically while visible`;
         }
     } catch (error) {
         if (sequence === queueRequest && !(automatic && (working || cockpit.hidden))) {
             status("connection-status", "Disconnected", true);
+            hideHealth("Health unavailable");
             if (automatic && get("queue-refresh-status")) {
                 get("queue-refresh-status").textContent = `Auto-refresh failed: ${error.message} Showing the last loaded queue; will retry.`;
             } else {
