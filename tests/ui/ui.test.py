@@ -101,6 +101,7 @@ with tempfile.TemporaryDirectory() as folder:
             page.wait_for_timeout(300)
             nav = page.locator(".mm-sidebar a, nav a").all_inner_texts()
             assert "Overview" in [n.strip() for n in nav], f"{name}: Overview missing from the sidebar {nav}"
+            page.wait_for_selector(".mm-topbar .mm-chip:has-text('Administrator')", timeout=5000)
             if name in ("index", "settings"):  # the configured folders come back from the helpers
                 page.wait_for_function(
                     """want => document.body.innerText.includes(want) ||

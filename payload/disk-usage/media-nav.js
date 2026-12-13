@@ -35,6 +35,8 @@ const mediaIcons = {
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z"/>',
     tree: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M20.5 14.5l-5.2-1.4M7.5 19.5l2.6-4.4"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 
@@ -96,7 +98,26 @@ cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-disk-usage-
         }
     })
     .catch(() => {});
-topbar.append(brand, mediaElement("span", "mm-spacer"));
+/* Administrative access, shown the same way as in System, Storage Console and Cloud Sync:
+   Administrator when it is on, Limited access when it is off. */
+const adminChip = mediaElement("span", "mm-chip");
+adminChip.hidden = true;
+function showAdmin(current) {
+    adminChip.hidden = current === "init" || current === undefined;
+    if (adminChip.hidden) return;
+    const admin = current !== "none";
+    adminChip.className = admin ? "mm-chip" : "mm-chip warn";
+    adminChip.title = admin ? "Administrative access is on" : "Turn on administrative access in Cockpit's top bar";
+    adminChip.replaceChildren(mediaIcon(admin ? "shield" : "lock"), mediaElement("span", "", admin ? "Administrator" : "Limited access"));
+}
+try {
+    const superuser = cockpit.dbus(null, { bus: "internal" }).proxy("cockpit.Superuser", "/superuser");
+    superuser.wait(() => showAdmin(superuser.Current));
+    superuser.addEventListener("changed", () => showAdmin(superuser.Current));
+} catch (error) {
+    console.warn("Administrative access state unavailable", error);
+}
+topbar.append(brand, mediaElement("span", "mm-spacer"), adminChip);
 const row = mediaElement("div", "mm-main");
 const content = mediaElement("div", "mm-content");
 

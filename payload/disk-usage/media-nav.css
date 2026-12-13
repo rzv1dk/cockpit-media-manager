@@ -88,6 +88,13 @@
 .mm-logo { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; background: #ffffff24; }
 .mm-logo svg.ic { width: 18px; height: 18px; }
 .mm-spacer { flex: 1; }
+.mm-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+    background: rgba(255, 255, 255, .14); color: #fff; font-size: 12px; white-space: nowrap;
+}
+.mm-chip[hidden] { display: none; }
+.mm-chip.warn { background: rgba(255, 190, 70, .25); }
+.mm-chip .ic { width: 14px; height: 14px; }
 .media-manager svg.ic {
     width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
