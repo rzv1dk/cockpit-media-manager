@@ -2,17 +2,40 @@
 
 Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-language operations and YouTube shortcuts in Cockpit.
 
+## Install
+
+On Debian or Ubuntu, download `install.sh` and `install.sh.sha256` from the [latest release](https://github.com/rzv1dk/cockpit-media-manager/releases/latest), check and run it, naming the Cockpit account that will use Media Manager:
+
+```sh
+sha256sum -c install.sh.sha256
+sudo sh install.sh --user yourname
+```
+
+The script:
+
+1. installs Cockpit, Python 3, ffmpeg and iso-codes with apt (skip with `--no-deps`);
+2. downloads the latest release and its update helper, and checks both against their published SHA-256 checksums (or installs from files you downloaded, with `--from FOLDER`);
+3. installs the release under `/opt/cockpit-media-manager` and links the Cockpit pages into `/usr/local/share/cockpit` and the helpers into `/usr/local/libexec`, keeping any file already there as `NAME.before-media-manager`;
+4. installs and starts three background services for that account: the encode queue (`cockpit-media-encode@yourname`), audio-language jobs (`cockpit-media-audio@yourname`) and a timer for YouTube shortcuts (`cockpit-media-youtube@yourname.timer`).
+
+Then open Cockpit, turn on administrative access, and go to **Media Manager → Settings** to add your libraries and the Emby, qBittorrent and Prowlarr connections. Running the script again is safe. `sudo sh install.sh --uninstall --user yourname` stops the services and removes the links; releases, settings and media are kept.
+
+qBittorrent connects through its Web API with an API key set in Settings. The optional built-in connection, which reaches a qBittorrent host over restricted SSH, needs a launcher at `/usr/local/libexec/cockpit-qbittorrent` that you provide; it is not part of this repository.
+
+## Updates
+
 On an installation configured for managed releases, open **System → Plugins**, select **Check for updates**, then **Install update** next to Media Manager. This needs the [System plugin](https://github.com/rzv1dk/cockpit-system), where plugin updates and other GitHub plugins are managed. Without System, an administrator can run `sudo cockpit-media-manager-update check` and `sudo cockpit-media-manager-update install VERSION`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
 
 The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive, so it is not an independent signature. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by an update.
 
 ## Pages
 
-Media Manager uses the same layout as Storage Console. It opens on an **Overview** at the top of the sidebar, followed by **Library** (Encode, Rename, Audio Languages, Deduplication), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
+Media Manager uses the same layout as Storage Console. It opens on an **Overview** at the top of the sidebar, followed by **Library** (Encode, Rename, Audio Languages, Deduplication, Tree Size), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
 
 - **Overview** shows a tile for each page with its current state (encode queue, available libraries, saved connections) and the status of every library and downloads folder. It reads only local settings and does not contact any service. Encode is now at `/disk-usage/encode`.
 
 - **Deduplication** finds duplicate media in the libraries you choose, and in downloads folders when you select them. *Identical files* compares sizes and then SHA-256 hashes, reporting hard links to the same file only once. *Same title* groups video files that look like the same movie (`Title (Year)`) or TV episode (`Show SxxEyy`), for example two qualities. One file per group is suggested to keep: the oldest copy outside downloads for identical files, or the largest file for the same title. You select the copies to delete and confirm. Each group always keeps at least one file, and a file that changed since the scan or has a queued encode is not deleted. Scans only read files.
+- **Tree Size** shows what uses the space in a library or downloads folder: a sunburst chart, with a ring per folder level, beside a list of the open folder's contents, largest first. Click a ring or a row to open a folder, the centre to go back up, or the path above the chart to jump back. Small entries are grouped. It runs as the signed-in user, counts hard links once, does not follow links or enter other filesystems, marks folders it can't read, and never changes files.
 - **Settings** holds the Emby, qBittorrent and Prowlarr connections and the library folders (see below).
 
 ## Settings
@@ -60,17 +83,25 @@ The Cockpit package directories keep their original names (`disk-usage` and `coc
 
 ## Tests
 
-The tests in `tests/` run without touching real media, services or the network: `test_site_config.py`, `test_library_rules.py`, `test_deduplication.py` and `test_emby_import.py`. The release workflow runs them all.
+The tests in `tests/` run without touching real media, services or the network: `test_site_config.py`, `test_library_rules.py`, `test_deduplication.py`, `test_emby_import.py`, `test_tree_size.py`, `test_install.py` (which runs the update helper and `install.sh` inside a temporary folder), and `ui/ui.test.py`, which opens every page in headless Chrome against the real helpers using a sample configuration runs a deduplication scan, and opens and leaves a folder in Tree Size (needs `pip install playwright` and Google Chrome). The release workflow runs them all.
 
 ## Build
 
-Run `sh package-release dist`. To publish from this repository, update `payload/VERSION` and push the matching `vX.Y.Z` git tag. The release workflow runs the tests, creates the archive with a one-line `SHA256SUMS`, the standalone updater with its own checksum file, and publishes them as stable release assets.
+Run `sh package-release dist`. To publish from this repository, update `payload/VERSION` and push the matching `vX.Y.Z` git tag. The release workflow runs the tests, creates the archive with a one-line `SHA256SUMS`, the standalone updater and `install.sh` each with their own checksum file, and publishes them as stable release assets.
 
-## Managed installation layout
+## Installation layout
 
-Bootstrap once with the standalone `cockpit-media-manager-update` release asset: download it with `cockpit-media-manager-update.sha256`, check it with `sha256sum -c cockpit-media-manager-update.sha256`, and install it at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755). Run it as an administrator with `install X.Y.Z` to download the current stable release. The payload is installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link the two Cockpit package names (`disk-usage` and `cockpit-plugins`) to their respective directories under `current`, and each top-level helper in `current/libexec` to its usual path under `/usr/local/libexec`. Preserve the old plugin and helper paths during migration so they can be restored.
+`install.sh` sets this up. To do it by hand, install the standalone `cockpit-media-manager-update` release asset at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755) after checking it with `sha256sum -c cockpit-media-manager-update.sha256`, then run it as an administrator with `install X.Y.Z`, or `install-local FOLDER` for release files you have already downloaded. Releases are installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link `/usr/local/share/cockpit/disk-usage` and `/usr/local/share/cockpit/cockpit-plugins` to the folders of the same name under `current`, and each entry of `current/libexec` to the same name under `/usr/local/libexec`. The background services run `queue.py worker` and `audio-languages.py --worker` from `cockpit-disk-usage-queue`, and `youtube.py scheduled` from `cockpit-youtube` at least daily, as the Cockpit user. `qbittorrent-cockpit` reads the optional local Web UI URL from `/etc/cockpit-qbittorrent/local-web-url`.
 
-This archive is the release for an existing Media Manager installation. Its worker services, optional restricted qBittorrent SSH launcher, and host-specific connector configuration are provisioned separately. `qbittorrent-cockpit` reads the optional local Web UI URL from `/etc/cockpit-qbittorrent/local-web-url`.
+## Verifying a release
+
+Every release file published from now on is signed by GitHub Actions with a build provenance attestation, which records the repository, workflow and commit that built it. Unlike `SHA256SUMS`, the signature is not stored in this repository, so it also shows the file came from this repository's own release workflow. With the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify cockpit-media-manager.tar.gz --repo rzv1dk/cockpit-media-manager
+```
+
+Releases published before this change carry only their checksums.
 
 ## License
 

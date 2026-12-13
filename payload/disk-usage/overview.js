@@ -11,6 +11,7 @@ const ICONS = {
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
     audio: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    tree: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M20.5 14.5l-5.2-1.4M7.5 19.5l2.6-4.4"/>',
     search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z"/>',
@@ -74,6 +75,8 @@ const encode = tile(library, { route: "/disk-usage/encode", icon: "film", color:
 const rename = tile(library, { route: "/disk-usage/rename", icon: "edit", color: "c-violet", title: "Rename" });
 const audio = tile(library, { route: "/disk-usage/audio-languages", icon: "audio", color: "c-teal", title: "Audio Languages" });
 const dedupe = tile(library, { route: "/disk-usage/deduplication", icon: "copy", color: "c-amber", title: "Deduplication" });
+const treeSize = tile(library, { route: "/disk-usage/tree-size", icon: "tree", color: "c-pink", title: "Tree Size" });
+treeSize.textContent = "See what uses the space";
 const prowlarr = tile(downloads, { route: "/disk-usage/prowlarr", icon: "search", color: "c-slate", title: "Prowlarr" });
 const qbittorrent = tile(downloads, { route: "/disk-usage/qbittorrent", icon: "download", color: "c-green", title: "qBittorrent" });
 const youtube = tile(downloads, { route: "/disk-usage/youtube", icon: "play", color: "c-red", title: "YouTube" });

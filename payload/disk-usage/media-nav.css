@@ -410,6 +410,7 @@
 .c-violet { background: linear-gradient(135deg, #8c6cf0, #5f43c7); }
 .c-green { background: linear-gradient(135deg, #47be6c, #23934a); }
 .c-slate { background: linear-gradient(135deg, #6f8296, #4a5a6c); }
+.c-pink { background: linear-gradient(135deg, #e5609c, #b83a76); }
 .c-red { background: linear-gradient(135deg, #ef5a5a, #c43535); }
 .media-manager main > section:has(.mm-panel-head) { margin-top: 18px; }
 .mm-panel-head a.button { text-decoration: none; }

@@ -12,6 +12,7 @@ const mediaSections = [
         { route: "/disk-usage/rename", file: "rename.html", label: "Rename", icon: "edit" },
         { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
         { route: "/disk-usage/deduplication", file: "deduplication.html", label: "Deduplication", icon: "copy" },
+        { route: "/disk-usage/tree-size", file: "tree-size.html", label: "Tree Size", icon: "tree" },
     ]],
     ["Downloads", [
         { route: "/disk-usage/prowlarr", file: "prowlarr.html", label: "Prowlarr", icon: "search" },
@@ -33,6 +34,7 @@ const mediaIcons = {
     search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z"/>',
+    tree: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M20.5 14.5l-5.2-1.4M7.5 19.5l2.6-4.4"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 
@@ -49,7 +51,7 @@ const mediaRoot = document.documentElement;
 const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
 const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "settings.html"]
+    ["index.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "tree-size.html", "settings.html"]
         .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
 
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");

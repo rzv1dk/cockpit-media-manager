@@ -6,6 +6,8 @@ mkdir -p "$output"
 output="$(realpath "$output")"
 tar -C payload -czf "$output/cockpit-media-manager.tar.gz" VERSION disk-usage cockpit-plugins libexec
 install -m 0755 cockpit-media-manager-update "$output/cockpit-media-manager-update"
+install -m 0644 install.sh "$output/install.sh"
 cd "$output"
 sha256sum cockpit-media-manager.tar.gz > SHA256SUMS
 sha256sum cockpit-media-manager-update > cockpit-media-manager-update.sha256
+sha256sum install.sh > install.sh.sha256

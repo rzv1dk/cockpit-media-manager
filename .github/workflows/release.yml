@@ -4,6 +4,8 @@ on:
     tags: ["v*.*.*"]
 permissions:
   contents: write
+  id-token: write      # signs the attestation (Sigstore)
+  attestations: write  # stores it with the repository
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -16,6 +18,10 @@ jobs:
           python3 tests/test_deduplication.py
           python3 tests/test_library_rules.py
           python3 tests/test_emby_import.py
+          python3 tests/test_tree_size.py
+          python3 tests/test_install.py
+          pip install --quiet playwright
+          python3 tests/ui/ui.test.py
           sh package-release dist
           test "$(wc -l < dist/SHA256SUMS)" = 1  # installed v1.0.0 helpers accept exactly one line
           python3 - <<'PY'
@@ -26,6 +32,11 @@ jobs:
               updater["extract"](Path("dist/cockpit-media-manager.tar.gz").read_bytes(),
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
+      - name: Sign release files (GitHub artifact attestation)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*
       - name: Publish stable release
         env:
           GH_TOKEN: ${{ github.token }}

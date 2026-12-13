@@ -149,22 +149,49 @@ def main(args):
         latest, _ = latest_release()
         return {"installed": current, "latest": latest,
                 "available": not current or version(latest) > version(current)}
+    if len(args) == 2 and args[0] == "install-local" and os.geteuid() == 0:
+        # Install release files already downloaded into a folder (for offline or
+        # scripted installs): the same checksum, layout and version checks apply.
+        folder = Path(args[1])
+        checksum = (folder / "SHA256SUMS").read_bytes()[:4096].decode("ascii")
+        target = verify_archive(folder / ARCHIVE, checksum)
+        install((folder / ARCHIVE).read_bytes(), target)
+        return {"installed": target}
     if len(args) != 2 or args[0] != "install" or os.geteuid() != 0:
-        raise ValueError("Use status, check, or install VERSION as a Cockpit administrator.")
+        raise ValueError("Use status, check, install VERSION or install-local FOLDER as a Cockpit administrator.")
     target = args[1]
     version(target)
     latest, assets = latest_release()
     if latest != target:
         raise ValueError("The latest release changed; check for updates again.")
     checksum = fetch(assets["SHA256SUMS"], 4096).decode("ascii")
+    data = fetch(assets[ARCHIVE], LIMIT)
+    check_sum(data, checksum)
+    install(data, target)
+    return {"installed": target}
+
+
+def check_sum(data, checksum):
     match = re.fullmatch(r"([a-f0-9]{64}) [ *]" + re.escape(ARCHIVE) + r"\n?", checksum)
     if not match:
         raise ValueError("The release checksum file is invalid.")
-    data = fetch(assets[ARCHIVE], LIMIT)
     if hashlib.sha256(data).hexdigest() != match[1]:
         raise ValueError("The release download failed SHA-256 verification.")
-    install(data, target)
-    return {"installed": target}
+
+
+def verify_archive(path, checksum):
+    """Check a downloaded archive against SHA256SUMS and return the version inside it."""
+    if path.stat().st_size > LIMIT:
+        raise ValueError("Release download exceeds the size limit.")
+    data = path.read_bytes()
+    check_sum(data, checksum)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        member = archive.getmember("VERSION")
+        if not member.isfile() or member.size > 32:
+            raise ValueError("The release archive has no valid VERSION.")
+        text = archive.extractfile(member).read().decode("ascii").strip()
+    version(text)
+    return text
 
 
 if __name__ == "__main__":
