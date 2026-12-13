@@ -35,6 +35,7 @@ const renamePage = document.body.dataset.libraryView === "rename";
 let libraryFolders = [];
 let downloadFolders = [];
 let encodedFolder = null;
+let excludedFolders = [];
 const insideFolder = (path, folder) => path.startsWith(`${folder.replace(/\/+$/, "")}/`);
 let running = null;
 let settingsFile;
@@ -132,8 +133,9 @@ function fileActions(controls, file, row) {
     if (renamePage) {
         if (libraryFolders.some(folder => insideFolder(file.path, folder)) &&
             !downloadFolders.some(folder => insideFolder(file.path, folder)) &&
-            !file.path.split("/").some(part => ["_scripts", ".cockpit-originals", ".cockpit-encoded"]
-                .includes(part.toLowerCase()))) {
+            !excludedFolders.some(folder => insideFolder(file.path, folder)) &&
+            !(encodedFolder && insideFolder(file.path, encodedFolder)) &&
+            !file.path.split("/").includes(".cockpit-originals")) {
             const rename = text("button", "Rename…");
             rename.type = "button";
             rename.addEventListener("click", () => openRename(file, row));
@@ -473,6 +475,7 @@ async function loadMediaRoots() {
         libraryFolders = config.libraries.map(library => library.path);
         downloadFolders = config.downloads;
         encodedFolder = config.encodedFolder;
+        excludedFolders = config.excluded;
     } catch (error) {
         libraryFolders = [];
         downloadFolders = [];
@@ -562,7 +565,7 @@ async function openEncode(file) {
     note.hidden = false;
     note.textContent = encodedFolder
         ? `A separate output will be saved in ${encodedFolder}.`
-        : "No libraries are configured, so a separate output cannot be saved. Add them in Settings.";
+        : "No folder for re-encoded copies is set, so a separate output cannot be saved. Choose one in Settings.";
     replaceSource.checked = false;
     replaceSource.disabled = true;
     enqueueButton.disabled = true;

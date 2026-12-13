@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 
-from site_config import EMBY_BUNDLES as BUNDLES, in_working
+from site_config import EMBY_BUNDLES as BUNDLES, is_excluded
 KNOWN = {None, "", "unknown", "unspecified", "reserved", "N/A", "0:1"}
 COLOR = {"color_range": "-color_range", "color_space": "-colorspace",
          "color_primaries": "-color_primaries", "color_transfer": "-color_trc"}
@@ -59,7 +59,7 @@ def check_path(path):
     for parent in (path, *path.parents):
         if parent.is_symlink() or (parent.is_dir() and (parent / ".ignore").exists()):
             raise ValueError(f"excluded path: {parent}")
-    if in_working(path):
+    if is_excluded(path):
         raise ValueError(f"excluded path: {path}")
 
 

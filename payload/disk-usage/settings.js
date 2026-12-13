@@ -55,6 +55,7 @@ function normalise(config) {
     return config && {
         libraries: config.libraries.map(({ name, type, path }) => ({ name, type, path })),
         downloads: [...config.downloads],
+        excluded: [...config.excluded],
         encodedFolder: config.encodedFolder || "",
         pathMap: config.pathMap.map(({ local, library }) => ({ local, library })),
         embyInstallDirs: [...config.embyInstallDirs],
@@ -92,20 +93,20 @@ function renderLibraries() {
     });
 }
 
-function renderDownloads() {
-    const body = byId("download-rows");
+function renderFolderList(bodyId, list, emptyText) {
+    const body = byId(bodyId);
     body.replaceChildren();
-    if (!draft.downloads.length) {
-        body.append(el("tr", {}, el("td", { colSpan: 3, class: "empty", text: "No downloads folders." })));
-    }
-    draft.downloads.forEach((folder, index) => {
+    if (!list.length) body.append(el("tr", {}, el("td", { colSpan: 3, class: "empty", text: emptyText })));
+    list.forEach((folder, index) => {
         body.append(el("tr", {},
             el("td", { class: "mono", text: folder }),
             el("td", {}, statusBadge(folder)),
             el("td", { class: "act" }, el("button", { type: "button", class: "danger", text: "Remove", "data-needs-admin": "",
-                onclick: () => { draft.downloads.splice(index, 1); renderAll(); dirty() } }))));
+                onclick: () => { list.splice(index, 1); renderAll(); dirty() } }))));
     });
 }
+const renderDownloads = () => renderFolderList("download-rows", draft.downloads, "No downloads folders.");
+const renderExcluded = () => renderFolderList("excluded-rows", draft.excluded, "No excluded folders.");
 
 function renderAdvanced() {
     byId("encoded-folder").value = draft.encodedFolder;
@@ -116,6 +117,7 @@ function renderAdvanced() {
 function renderAll() {
     renderLibraries();
     renderDownloads();
+    renderExcluded();
     applyAdmin();
 }
 
@@ -136,6 +138,7 @@ function collect(strict = true) {
     return {
         libraries: draft.libraries.map(({ name, type, path }) => ({ name: name.trim(), type, path })),
         downloads: [...draft.downloads],
+        excluded: [...draft.excluded],
         encodedFolder: byId("encoded-folder").value.trim(),
         pathMap,
         embyInstallDirs: lines(byId("emby-dirs").value),
@@ -163,7 +166,7 @@ function showConfig(described) {
     saved = described.config;
     draft = normalise(saved);
     folderState = {};
-    for (const item of [...described.libraries, ...described.downloads])
+    for (const item of [...described.libraries, ...described.downloads, ...described.excluded])
         folderState[item.path] = { exists: item.exists, available: item.available };
     const error = byId("library-error");
     error.hidden = !described.error;
@@ -275,8 +278,20 @@ function uniqueName(base) {
 }
 
 async function addFolder(kind) {
-    const path = await chooseFolder(lastParent(), kind === "library" ? "Add a library folder" : "Add a downloads folder");
+    const headings = { library: "Add a library folder", downloads: "Add a downloads folder", excluded: "Exclude a folder" };
+    const path = await chooseFolder(lastParent(), headings[kind]);
     if (!path) return;
+    if (kind === "excluded") {
+        if (path === "/" || draft.excluded.includes(path)) {
+            setStatus(byId("library-status"), path === "/" ? "/ cannot be excluded." : `${path} is already excluded.`, true);
+            return;
+        }
+        draft.excluded.push(path);
+        await checkFolders([path]);
+        renderAll();
+        dirty();
+        return;
+    }
     const clash = overlaps(path);
     if (clash) { setStatus(byId("library-status"), `${path} overlaps ${clash}. Each folder must be separate.`, true); return }
     if (kind === "library") {
@@ -293,6 +308,7 @@ async function addFolder(kind) {
 
 byId("add-library").addEventListener("click", () => void addFolder("library"));
 byId("add-download").addEventListener("click", () => void addFolder("downloads"));
+byId("add-excluded").addEventListener("click", () => void addFolder("excluded"));
 byId("browse-encoded").addEventListener("click", async () => {
     const path = await chooseFolder(byId("encoded-folder").value.trim() || lastParent(), "Folder for re-encoded copies");
     if (path) { byId("encoded-folder").value = path; dirty() }

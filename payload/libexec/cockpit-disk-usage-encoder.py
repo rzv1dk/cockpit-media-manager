@@ -59,7 +59,7 @@ def check_path(path):
     for parent in (path, *path.parents):
         if parent.is_symlink() or (parent.is_dir() and (parent / ".ignore").exists()):
             raise ValueError(f"excluded path: {parent}")
-    if site_config.in_working(path):
+    if site_config.is_excluded(path):
         raise ValueError(f"excluded path: {path}")
 
 

@@ -56,7 +56,7 @@ def replacement_allowed(source):
     return (source.suffix.lower() == ".mkv"
             and library is not None and site_config.available(library[0])
             and not site_config.in_downloads(source)
-            and not {".cockpit-encoded", "_scripts", ".cockpit-originals"}.intersection(source.relative_to(library[0]).parts)
+            and not site_config.is_excluded(source)
             and os.access(source.parent, os.W_OK | os.X_OK))
 
 
@@ -105,7 +105,7 @@ def enqueue(db, args):
     if args.replace and not replacement_allowed(source):
         raise ValueError("Replacement is available only for writable library MKVs outside Downloads.")
     if not args.replace and OUTPUT is None:
-        raise ValueError("No libraries are configured. Add them in Media Manager Settings.")
+        raise ValueError("No folder for re-encoded copies is set. Choose one in Media Manager Settings, or replace the original.")
 
     with db:
         db.execute("BEGIN IMMEDIATE")

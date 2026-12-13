@@ -56,7 +56,7 @@ def ignored(directory):
     for parent in (directory, *directory.parents):
         if parent.is_symlink():
             return parent
-        if parent.name == "working" and parent.parent in site_config.DOWNLOADS:
+        if site_config.is_excluded(parent):
             return parent
         try:
             (parent / ".ignore").lstat()
@@ -640,8 +640,8 @@ DOWNLOAD_EPISODE = re.compile(r"(?i)(?<![a-z0-9])S(\d{2})[ ._-]*E(\d{2})(?!\d|[ 
 
 
 def rename_downloaded_tv(root, report, qb_url, apply, command, journal_path):
-    if root.parent not in site_config.DOWNLOADS or root.name.casefold() not in {"tv", "tvshows", "tv shows"}:
-        raise ValueError("--finished-tv requires a TV folder (tv or tvshows) directly inside a configured downloads folder")
+    if not site_config.in_downloads(root) or root in site_config.DOWNLOADS:
+        raise ValueError("--finished-tv requires a TV folder inside a configured downloads folder")
     token = sys.stdin.readline().strip()
     if not token:
         raise ValueError("provide the qBittorrent API key on stdin")

@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as folder:
     site_config._apply(site_config.parse({
         "libraries": [{"name": "Movies", "type": "movies", "path": str(media / "movies")},
                       {"name": "TV", "type": "tvshows", "path": str(media / "tvshows")}],
-        "downloads": [str(media / "downloads")]}))
+        "downloads": [str(media / "downloads")], "excluded": [str(media / "downloads" / "working")]}))
     def run(request):
         with redirect_stdout(io.StringIO()):
             return dedup.main(request)

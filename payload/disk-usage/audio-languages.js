@@ -316,13 +316,25 @@ function renderLibraryConfig(config) {
     const named = rows => rows.map(row => `${row.name} | ${row.path}${row.mount ? ` | ${row.mount}` : ""}`).join("\n");
     for (const key of ["libraries", "shortcuts"]) libraryForm.elements[key].value = named(config[key]);
     for (const key of ["excluded", "torrent"]) libraryForm.elements[key].value = config[key].join("\n");
+    const managed = Boolean(config.managed);
+    audioField("managed-note").hidden = !managed;
+    for (const node of libraryForm.querySelectorAll("[data-own-config]")) node.hidden = managed;
+    libraryForm.elements.libraries.required = !managed;
     audioField("picker-shortcuts").replaceChildren(...config.shortcuts.map(row =>
         pickerButton(row.name, () => browseAudioFolders(row.path))));
     if (!config.libraries.length) {
         audioField("library-settings").open = true;
-        audioField("config-status").textContent = "Add a library root to start browsing and scanning.";
+        audioField("config-status").textContent = managed
+            ? "None of the folders in Settings are available. Check them in Media Manager Settings."
+            : "Add libraries in Media Manager Settings to start browsing and scanning.";
     }
 }
+
+audioField("settings-link").addEventListener("click", event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    cockpit.jump("/disk-usage/settings");
+});
 
 libraryForm.addEventListener("submit", async event => {
     event.preventDefault();

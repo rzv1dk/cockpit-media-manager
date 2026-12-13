@@ -30,8 +30,11 @@ Emby, qBittorrent and Prowlarr each have a **Server URL** and **API key**, with 
 Saving library folders needs Cockpit administrative access. They are stored in `/etc/cockpit-media-manager/config.json`.
 
 - **Libraries** are the movie and TV folders Media Manager may scan, rename, re-encode and deduplicate. Each has a name, a type (Movies or TV shows) and its own folder, so libraries can live anywhere: for example Movies, Kids Movies and 4K Movies on different disks. Add them with **Add folder…**, which opens a folder browser, or **Import from Emby…**, which reads Emby's libraries, translates Emby's folders to local paths using the Emby path mappings, and offers the movie and TV folders found on this server. Mixed-content libraries need a type before they are added; other library types such as music are not offered.
-- **Downloads folders** are never renamed or replaced, and a `working` folder directly inside one is never changed.
-- **Advanced:** where Encode saves separate re-encoded copies (default `.cockpit-encoded` beside the first library), Emby path mappings (`local path | path in Emby`, for when Emby sees the same files under another path, such as in a container), and Emby install folders whose bundled `ffmpeg` and `ffprobe` may be used.
+- **Downloads folders** are never renamed or replaced.
+- **Excluded folders**, and everything inside them, are never scanned or changed: for example incomplete downloads, or scripts kept beside your media.
+- **Advanced:** the folder where Encode saves separate re-encoded copies (without one, Encode can only replace originals in place), Emby path mappings (`local path | path in Emby`, for when Emby sees the same files under another path, such as in a container), and Emby install folders whose bundled `ffmpeg` and `ffprobe` may be used.
+
+No media folder is built into Media Manager: every location comes from these settings. The one folder it names itself is `.cockpit-originals`, the rollback folder it creates beside a file it replaces. Audio Languages uses the same libraries, downloads and excluded folders; only its shortcuts are set on that page.
 
 Folders must not overlap. A library or downloads folder that is missing or empty is shown as such and left alone, because an empty folder usually means its disk is not mounted.
 
@@ -42,13 +45,14 @@ Folders must not overlap. A library or downloads folder that is missing or empty
     {"name": "TV Shows", "type": "tvshows", "path": "/srv/media/tvshows"}
   ],
   "downloads": ["/srv/media/downloads"],
-  "encodedFolder": "/srv/media/.cockpit-encoded",
+  "excluded": ["/srv/media/downloads/incomplete"],
+  "encodedFolder": "/srv/media/encoded",
   "pathMap": [{"local": "/srv/media", "library": "/media"}],
   "embyInstallDirs": ["/opt/emby-server"]
 }
 ```
 
-The earlier format (`mediaRoots` with one shared `folders` name for movies, TV shows and downloads) is still read: each root becomes a Movies and a TV Shows library plus a downloads folder, and saving from Settings writes the new format. Without the file nothing is configured, so rename, replacement, torrent clean-up and deduplication refuse to act. If the file is invalid, media changes are switched off until valid settings are saved from Settings.
+The earlier format (`mediaRoots` with one shared `folders` name for movies, TV shows and downloads) is still read and converted to the folders it used to imply: each root becomes a Movies and a TV Shows library and a downloads folder; its `working` and `_scripts` folders become excluded folders; and re-encoded copies and the Emby install folder stay where they were. Saving from Settings writes the new format. Without the file nothing is configured, so rename, replacement, torrent clean-up and deduplication refuse to act. If the file is invalid, media changes are switched off until valid settings are saved from Settings.
 
 The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working.
 

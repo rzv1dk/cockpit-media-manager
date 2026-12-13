@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory() as folder:
         "libraries": [{"name": "Films", "type": "movies", "path": str(films)},
                       {"name": "Kids", "type": "movies", "path": str(kids)},
                       {"name": "Series", "type": "tvshows", "path": str(shows)}],
-        "downloads": [str(downloads)], "encodedFolder": str(base / "encoded")}))
+        "downloads": [str(downloads)], "excluded": [str(downloads / "working"), str(films / "_scripts")],
+        "encodedFolder": str(base / "encoded")}))
     import queue as encode_queue  # the encode queue reads the configuration when imported
     assert hasattr(encode_queue, "replacement_allowed"), "imported the standard library queue module instead"
 
@@ -53,4 +54,27 @@ with tempfile.TemporaryDirectory() as folder:
     assert not encode_queue.replacement_allowed(download), "downloads must never be replaced"
     assert not encode_queue.replacement_allowed(base / "elsewhere.mkv")
     assert naming.ignored(downloads / "working") is not None
-print("Library type, downloads, working folder and encode output rule tests passed.")
+
+    # Excluded folders, the copies folder and rollback folders are never changed.
+    assert site_config.is_excluded(downloads / "working" / "part.mkv")
+    assert site_config.is_excluded(films / "_scripts" / "x.sh")
+    assert site_config.is_excluded(base / "encoded" / "a.mkv")
+    assert site_config.is_excluded(films / "Arrival (2016)" / ".cockpit-originals" / "a.mkv")
+    assert not site_config.is_excluded(movie)
+    assert not site_config.is_excluded(downloads / "working-copy.mkv"), "matching must be by folder, not by name prefix"
+    (films / "_scripts").mkdir()
+    (films / "_scripts" / "clip.mkv").write_bytes(b"x")
+    assert not encode_queue.replacement_allowed(films / "_scripts" / "clip.mkv")
+
+    # Audio Languages takes its libraries, downloads and excluded folders from Settings.
+    import importlib.util
+    os.environ["HOME"] = str(base / "home")
+    spec = importlib.util.spec_from_file_location("audio_languages", root / "payload/libexec/cockpit-disk-usage-queue/audio-languages.py")
+    audio = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audio)
+    audio.STATE = base / "home" / "state"
+    config = audio.configuration()
+    assert config["managed"] is True
+    assert [row["name"] for row in config["libraries"]] == ["Films", "Kids", "Series", "Downloads"]
+    assert config["torrent"] == [str(downloads)] and str(downloads / "working") in config["excluded"]
+print("Library type, downloads, excluded folders, encode output and Audio Languages rule tests passed.")

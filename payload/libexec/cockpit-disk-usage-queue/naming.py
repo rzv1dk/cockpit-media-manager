@@ -20,8 +20,7 @@ def plan(source, title):
         and not site_config.in_downloads(source)
         and source.suffix.lower() in naming.VIDEO_EXTENSIONS
         and os.access(source.parent, os.W_OK | os.X_OK)
-        and not {"_scripts", ".cockpit-encoded", ".cockpit-originals"}
-        .intersection(part.casefold() for part in source.parts)
+        and not site_config.is_excluded(source)
     ):
         raise ValueError("Rename is available for writable library videos outside Downloads.")
     if naming.ignored(source.parent):

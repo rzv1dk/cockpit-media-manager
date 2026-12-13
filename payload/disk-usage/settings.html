@@ -25,7 +25,7 @@
         <h2 id="emby-heading">Emby</h2>
         <form id="emby-form" class="mm-stack" autocomplete="off" data-service="emby">
           <label for="emby-url">Server URL</label>
-          <input id="emby-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:8096">
+          <input id="emby-url" type="url" maxlength="1000" required placeholder="https://host:port">
           <label for="emby-key">API key</label>
           <input id="emby-key" type="password" maxlength="128" autocomplete="new-password">
           <span class="help">Emby Dashboard, Advanced, API Keys. Used to import libraries and by Rename to match titles.</span>
@@ -41,7 +41,7 @@
         <h2 id="qbittorrent-heading">qBittorrent</h2>
         <form id="qbittorrent-form" class="mm-stack" autocomplete="off" data-service="qbittorrent">
           <label for="qbittorrent-url">Server URL</label>
-          <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:8080">
+          <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="https://host:port">
           <label for="qbittorrent-key">API key</label>
           <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password">
           <span class="help" data-role="mode"></span>
@@ -59,7 +59,7 @@
         <h2 id="prowlarr-heading">Prowlarr</h2>
         <form id="prowlarr-form" class="mm-stack" autocomplete="off" data-service="prowlarr">
           <label for="prowlarr-url">Server URL</label>
-          <input id="prowlarr-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:9696">
+          <input id="prowlarr-url" type="url" maxlength="1000" required placeholder="https://host:port">
           <label for="prowlarr-key">API key</label>
           <input id="prowlarr-key" type="password" maxlength="32" autocomplete="new-password">
           <span class="help">Prowlarr Settings, General, Security: the 32-character key.</span>
@@ -97,10 +97,23 @@
         <span class="mm-spacer"></span>
         <button type="button" id="add-download" data-needs-admin>Add folder…</button>
       </header>
-      <p class="note">Files here are never renamed or replaced, and a <code>working</code> folder directly inside is never changed. Deduplication includes them only when you select them.</p>
+      <p class="note">Files here are never renamed or replaced. Deduplication includes them only when you select them. To keep incomplete downloads out of scans entirely, add their folder under Excluded folders.</p>
       <table class="mm-grid">
         <thead><tr><th>Folder</th><th>Status</th><th></th></tr></thead>
         <tbody id="download-rows"></tbody>
+      </table>
+    </section>
+
+    <section id="excluded-panel" aria-labelledby="excluded-heading">
+      <header class="mm-panel-head">
+        <h2 id="excluded-heading">Excluded folders</h2>
+        <span class="mm-spacer"></span>
+        <button type="button" id="add-excluded" data-needs-admin>Add folder…</button>
+      </header>
+      <p class="note">Folders that are never scanned or changed, together with everything inside them: for example incomplete downloads, or scripts kept beside your media.</p>
+      <table class="mm-grid">
+        <thead><tr><th>Folder</th><th>Status</th><th></th></tr></thead>
+        <tbody id="excluded-rows"></tbody>
       </table>
     </section>
 
@@ -113,17 +126,17 @@
             <input id="encoded-folder" spellcheck="false" data-needs-admin>
             <button type="button" id="browse-encoded" data-needs-admin>Browse…</button>
           </div>
-          <span class="help">Where Encode saves separate copies. Leave empty for <code>.cockpit-encoded</code> beside the first library.</span>
+          <span class="help">Where Encode saves separate re-encoded copies. Without it, Encode can only replace originals in place.</span>
         </div>
         <label for="path-map">Emby path mappings</label>
         <div class="ctl">
-          <textarea id="path-map" rows="3" spellcheck="false" placeholder="/srv/media | /media" data-needs-admin></textarea>
+          <textarea id="path-map" rows="3" spellcheck="false" placeholder="local path | path in Emby" data-needs-admin></textarea>
           <span class="help">One <code>local path | path in Emby</code> pair per line, when Emby sees the same files under another path, for example in a container. Used when importing libraries and matching titles.</span>
         </div>
         <label for="emby-dirs">Emby install folders</label>
         <div class="ctl">
-          <textarea id="emby-dirs" rows="2" spellcheck="false" placeholder="/opt/emby-server" data-needs-admin></textarea>
-          <span class="help">Emby Server folders whose bundled ffmpeg and ffprobe may be used when they are not installed separately.</span>
+          <textarea id="emby-dirs" rows="2" spellcheck="false" data-needs-admin></textarea>
+          <span class="help">Optional. Emby Server folders whose bundled ffmpeg and ffprobe may be used when they are not installed separately, one per line.</span>
         </div>
       </div>
     </section>

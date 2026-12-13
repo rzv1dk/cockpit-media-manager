@@ -32,7 +32,6 @@ FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
 }
-EXCLUDED = {"_scripts", ".cockpit-encoded", ".cockpit-originals"}
 EMBY_URL = "http://127.0.0.1:8096"
 TITLE_YEAR = re.compile(r"(.+) \((\d{4})\)")
 EPISODE = re.compile(r"(.+) \((\d{4})\) - (S(\d+)E(\d+)(?:-E\d+)?) - (.+)", re.I)
@@ -92,7 +91,7 @@ def formats(request):
 def validate_source(source, root):
     if (not site_config.available(root) or not source.is_relative_to(root) or site_config.in_downloads(source)
             or source.resolve(strict=True) != source or naming.ignored(source.parent)
-            or EXCLUDED.intersection(part.casefold() for part in source.relative_to(root).parts)
+            or site_config.is_excluded(source)
             or source.suffix.lower() not in naming.VIDEO_EXTENSIONS
             or not os.access(source.parent, os.W_OK | os.X_OK)):
         raise ValueError("File is outside a writable movie or TV library, or is excluded.")
@@ -193,7 +192,7 @@ def scan(request):
         scope = Path(scope)
         if (not scope.is_absolute() or scope.resolve(strict=True) != scope or not scope.is_dir()
                 or not any(scope.is_relative_to(roots[selected][0]) for selected in selection)
-                or EXCLUDED.intersection(part.casefold() for part in scope.parts) or site_config.in_downloads(scope)):
+                or site_config.is_excluded(scope) or site_config.in_downloads(scope)):
             raise ValueError("Choose a real folder inside one of the selected libraries.")
     inventories = []
     skipped = Counter()

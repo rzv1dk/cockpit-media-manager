@@ -19,22 +19,23 @@
     <section class="audio-panel">
       <details id="audio-library-settings">
         <summary>Configure libraries and shortcuts</summary>
+        <p id="audio-managed-note" class="note" hidden>Libraries, downloads and excluded folders come from <a id="audio-settings-link" href="/disk-usage/settings" target="_parent">Media Manager Settings</a>. Shortcuts are kept here.</p>
         <form id="audio-config">
-          <label>Library roots
-            <textarea name="libraries" rows="4" required placeholder="Movies | /srv/media/movies"></textarea>
+          <label data-own-config>Library roots
+            <textarea name="libraries" rows="4" required placeholder="Name | /absolute/path"></textarea>
           </label>
-          <p class="note">One <code>Name | /absolute/path</code> per line. Add <code>| /required/mount</code> to disable that library when its storage is not mounted.</p>
+          <p class="note" data-own-config>One <code>Name | /absolute/path</code> per line. Add <code>| /required/mount</code> to disable that library when its storage is not mounted.</p>
           <label>Custom shortcuts
-            <textarea name="shortcuts" rows="3" placeholder="New movies | /srv/media/movies/new"></textarea>
+            <textarea name="shortcuts" rows="3" placeholder="Name | /absolute/path"></textarea>
           </label>
           <p class="note">Optional. One <code>Name | /absolute/path</code> per line under a library.</p>
-          <label>Excluded folders
-            <textarea name="excluded" rows="3" placeholder="/srv/media/downloads/incomplete"></textarea>
+          <label data-own-config>Excluded folders
+            <textarea name="excluded" rows="3" placeholder="/absolute/path"></textarea>
           </label>
-          <label>Folders requiring qBittorrent checks
-            <textarea name="torrent" rows="3" placeholder="/srv/media/downloads"></textarea>
+          <label data-own-config>Folders requiring qBittorrent checks
+            <textarea name="torrent" rows="3" placeholder="/absolute/path"></textarea>
           </label>
-          <p class="note">One absolute path per line. Torrent-checked folders require a working local Cockpit qBittorrent connector with matching media paths. If unavailable, those files cannot be changed.</p>
+          <p class="note" data-own-config>One absolute path per line. Torrent-checked folders require a working local Cockpit qBittorrent connector with matching media paths. If unavailable, those files cannot be changed.</p>
           <button type="submit">Save library configuration</button>
         </form>
         <p id="audio-config-status" role="status"></p>
@@ -52,7 +53,7 @@
         <details class="audio-manual-paths">
           <summary>Enter paths manually</summary>
           <label>One absolute folder path per line
-            <textarea name="folders" rows="4" maxlength="24000" spellcheck="false" placeholder="/srv/media/movies"></textarea>
+            <textarea name="folders" rows="4" maxlength="24000" spellcheck="false" placeholder="/absolute/path"></textarea>
           </label>
         </details>
         <label>Audio language to keep

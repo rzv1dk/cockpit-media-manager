@@ -24,7 +24,6 @@ import time
 import site_config
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg", ".ts", ".m2ts", ".webm", ".wmv", ".flv"}
-SKIP_DIRS = {".cockpit-originals", "_scripts"}
 TITLE_YEAR = re.compile(r"^(.+?)[ ._]*[(\[]?((?:19|20)\d{2})[)\]]?(?:\W|$)")
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})(?!\d)")
 CHUNK = 1024 * 1024
@@ -72,9 +71,9 @@ def walk(roots, include_downloads, min_size, videos_only):
         device = root.stat().st_dev
         for directory, folders, files in os.walk(root, onerror=None):
             folders[:] = sorted(f for f in folders
-                                if not f.startswith(".") and f not in SKIP_DIRS
+                                if not f.startswith(".") and not site_config.is_excluded(Path(directory, f))
                                 and (include_downloads or not site_config.in_downloads(Path(directory, f))))
-            if site_config.in_working(directory):
+            if site_config.is_excluded(directory):
                 folders[:] = []
                 continue
             for name in files:

@@ -89,6 +89,7 @@ def scan(paths, limit, ranking, filters, progress=None):
                 name for name in dirs
                 if name != ".cockpit-originals" and not name.startswith(".cockpit-encode-")
                 and os.path.join(directory, name) not in excluded
+                and not site_config.is_excluded(os.path.join(directory, name))
             ]
             for index, name in enumerate(names):
                 if progress and index % 256 == 0 and time.monotonic() >= next_report:
@@ -105,7 +106,7 @@ def scan(paths, limit, ranking, filters, progress=None):
                 if info.st_dev != device or not stat.S_ISREG(info.st_mode):
                     continue
                 scanned += 1
-                if view == "downloads" and (not site_config.in_downloads(path) or site_config.in_working(path)):
+                if view == "downloads" and (not site_config.in_downloads(path) or site_config.is_excluded(path)):
                     continue
                 if contains and contains not in path.casefold():
                     continue

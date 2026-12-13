@@ -31,8 +31,8 @@ def main():
         source = args.path
         if not source.is_absolute() or source.parent.resolve(strict=True) != source.parent:
             raise ValueError("The selected path changed or contains a symbolic link.")
-        if site_config.in_working(source):
-            raise ValueError("Files in a downloads working folder cannot be changed here.")
+        if site_config.is_excluded(source):
+            raise ValueError("This file is in an excluded folder and cannot be changed here.")
         parent_fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"

@@ -11,14 +11,14 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 import site_config  # noqa: E402
 
-EMPTY = {"libraries": [], "downloads": [], "encodedFolder": None, "pathMap": [], "embyInstallDirs": ["/opt/emby-server"]}
+EMPTY = {"libraries": [], "downloads": [], "excluded": [], "encodedFolder": None, "pathMap": [], "embyInstallDirs": []}
 
 with tempfile.TemporaryDirectory() as folder:
     base = Path(folder).resolve()
     config = base / "config.json"
     assert site_config.read(config) == EMPTY
 
-    # Explicit libraries, with the re-encoded folder defaulting beside the first library.
+    # Explicit libraries; nothing is filled in that was not configured.
     config.write_text(json.dumps({
         "libraries": [{"name": "Movies", "type": "movies", "path": "/srv/a/movies"},
                       {"name": "Kids", "type": "movies", "path": "/srv/b/kids"},
@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as folder:
         "downloads": ["/srv/a/downloads"],
         "pathMap": [{"local": "/srv/a", "library": "/media"}], "embyInstallDirs": []}))
     loaded = site_config.read(config)
-    assert loaded["encodedFolder"] == "/srv/a/.cockpit-encoded" and len(loaded["libraries"]) == 3
+    assert loaded["encodedFolder"] is None and loaded["excluded"] == [] and len(loaded["libraries"]) == 3
 
     # The earlier format converts to one movies and one TV library per root.
     config.write_text(json.dumps({"mediaRoots": ["/srv/one", "/srv/two"], "folders": {"downloads": "Incoming"},
@@ -36,9 +36,12 @@ with tempfile.TemporaryDirectory() as folder:
     assert [lib["type"] for lib in legacy["libraries"]] == ["movies", "tvshows", "movies", "tvshows"]
     assert legacy["downloads"] == ["/srv/one/Incoming", "/srv/two/Incoming"]
     assert legacy["encodedFolder"] == "/srv/one/.cockpit-encoded" and legacy["embyInstallDirs"] == ["/opt/x"]
+    assert legacy["excluded"] == ["/srv/one/Incoming/working", "/srv/two/Incoming/working", "/srv/one/_scripts", "/srv/two/_scripts"]
     assert len({lib["name"] for lib in legacy["libraries"]}) == 4
     config.write_text(json.dumps({"mediaRoots": ["/srv/media"]}))
-    assert [lib["name"] for lib in site_config.read(config)["libraries"]] == ["Movies", "TV Shows"]
+    single = site_config.read(config)
+    assert [lib["name"] for lib in single["libraries"]] == ["Movies", "TV Shows"]
+    assert single["embyInstallDirs"] == ["/opt/emby-server"], "the earlier format's default is kept when converting"
 
     lib = lambda path, kind="movies", name=None: {"name": name or path, "type": kind, "path": path}  # noqa: E731
     for bad in ([], {"libraries": [lib("relative")]}, {"libraries": [lib("/ok\n/bad")]}, {"libraries": [lib("/a/../b")]},
@@ -47,6 +50,7 @@ with tempfile.TemporaryDirectory() as folder:
                 {"libraries": [lib("/a", "music")]}, {"libraries": [lib("/a", name="Same"), lib("/b", name="same")]},
                 {"libraries": [{"name": "x", "type": "movies"}]}, {"libraries": [{"name": "  ", "type": "movies", "path": "/a"}]},
                 {"downloads": ["/d"], "encodedFolder": "/d/out"}, {"pathMap": [{"local": "/srv"}]},
+                {"excluded": ["/"]}, {"excluded": ["relative"]}, {"excluded": ["/a", "/a"]},
                 {"mediaRoots": ["/a"], "folders": {"movies": "a/b"}}, {"unknown": 1}):
         config.write_text(json.dumps(bad))
         try:
@@ -58,7 +62,7 @@ with tempfile.TemporaryDirectory() as folder:
     # Saving validates, writes normalised JSON with mode 0644, and leaves the file alone on error.
     target = base / "etc" / "config.json"
     saved = site_config.write({"libraries": [lib("/srv/media/movies", name="Movies")]}, target)
-    assert saved["downloads"] == [] and saved["embyInstallDirs"] == ["/opt/emby-server"]
+    assert saved["downloads"] == [] and saved["embyInstallDirs"] == [] and saved["encodedFolder"] is None
     assert target.stat().st_mode & 0o777 == 0o644 and json.loads(target.read_text()) == saved
     before = target.read_text()
     try:
@@ -79,7 +83,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert site_config.library_of(tv / "Show" / "Season 1" / "x.mkv")[1] == "tvshows"
     assert site_config.library_of(base / "elsewhere.mkv") is None
     assert site_config.in_downloads(downloads / "a.mkv") and not site_config.in_downloads(movies / "a.mkv")
-    assert site_config.in_working(downloads / "working" / "part.mkv") and not site_config.in_working(downloads / "x.mkv")
+    assert not site_config.is_excluded(downloads / "working" / "part.mkv"), "no folder is excluded unless configured"
     assert site_config.managed(movies / "Film (2020)") and not site_config.managed(base / "empty" / "x")
     described = site_config.describe(site_config.CONFIG_DATA)
     assert [s["available"] for s in described["libraries"]] == [True, True, False]

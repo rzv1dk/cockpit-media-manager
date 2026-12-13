@@ -16,6 +16,8 @@ import uuid
 
 import sqlite3
 
+import site_config
+
 STATE = Path.home() / ".local/state/cockpit-disk-usage/audio-languages"
 FORMATS = {".mkv", ".mp4", ".m4v", ".mov"}
 TOOLS = ["/usr/bin/ionice", "-c", "3", "/usr/bin/nice", "-n", "15"]
@@ -45,9 +47,29 @@ def read_json(path, default=None):
         return default
 
 
-def configuration():
+def own_configuration():
     return read_json(STATE / "libraries.json", {"libraries": [], "shortcuts": [],
                                                "excluded": [], "torrent": []})
+
+
+def configuration():
+    """Libraries, downloads and excluded folders come from Media Manager Settings when
+    any are configured there; only shortcuts stay specific to this page."""
+    own = own_configuration()
+    if not (site_config.LIBRARIES or site_config.DOWNLOADS):
+        return own
+    libraries = [{"name": name, "path": str(folder)} for folder, _, name in site_config.LIBRARIES]
+    for index, folder in enumerate(site_config.DOWNLOADS, 1):
+        libraries.append({"name": "Downloads" if len(site_config.DOWNLOADS) == 1 else f"Downloads {index}",
+                          "path": str(folder)})
+    libraries = [row for row in libraries if site_config.available(row["path"])]
+    roots = [Path(row["path"]) for row in libraries]
+    return {"libraries": libraries,
+            "shortcuts": [row for row in own.get("shortcuts", [])
+                          if any(Path(row["path"]).is_relative_to(root) for root in roots)],
+            "excluded": [str(p) for p in site_config.EXCLUDED],
+            "torrent": [str(p) for p in site_config.DOWNLOADS],
+            "managed": True}
 
 
 def identity(path):
@@ -759,11 +781,22 @@ def main(request):
         if action == "configure":
             if read_json(STATE / "job.json", {}).get("status") in ("queued", "running"):
                 raise ValueError("Wait for the current job before changing libraries.")
-            config = parse_configuration(request)
+            current = configuration()
+            if current.get("managed"):
+                # Only shortcuts are edited here; the folders are checked against Settings.
+                checked = parse_configuration({
+                    "libraries": "\n".join(f"{row['name'].replace('|', '/')} | {row['path']}" for row in current["libraries"]),
+                    "shortcuts": request.get("shortcuts", ""),
+                    "excluded": "\n".join(current["excluded"]), "torrent": "\n".join(current["torrent"])})
+                own = own_configuration()
+                own["shortcuts"] = checked["shortcuts"]
+                config = own
+            else:
+                config = parse_configuration(request)
             for old in STATE.glob("[0-9a-f]" * 32):
                 old.unlink()
             write_json(STATE / "libraries.json", config)
-            return config
+            return configuration()
         if action == "apply":
             return enqueue(request)
         if action == "restore":

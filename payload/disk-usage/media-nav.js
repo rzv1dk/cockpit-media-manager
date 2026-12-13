@@ -79,7 +79,17 @@ const topbar = mediaElement("div", "mm-topbar");
 const brand = mediaElement("div", "mm-brand");
 const logo = mediaElement("span", "mm-logo");
 logo.append(mediaIcon("logo"));
-brand.append(logo, mediaElement("span", "", standaloneShell ? document.title : "Media Manager"));
+const versionLabel = mediaElement("span", "mm-version");
+brand.append(logo, mediaElement("span", "", standaloneShell ? document.title : "Media Manager"), versionLabel);
+cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py", "--version"], { err: "ignore" })
+    .then(output => {
+        const reply = JSON.parse(output.trim().split("\n").at(-1));
+        if (reply.result?.version) {
+            versionLabel.textContent = `v${reply.result.version}`;
+            brand.title = `Media Manager ${reply.result.version}`;
+        }
+    })
+    .catch(() => {});
 topbar.append(brand, mediaElement("span", "mm-spacer"));
 const row = mediaElement("div", "mm-main");
 const content = mediaElement("div", "mm-content");

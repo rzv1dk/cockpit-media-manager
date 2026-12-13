@@ -389,3 +389,5 @@
     color: var(--storage-text); border-radius: 4px; cursor: pointer; min-height: 0;
 }
 .media-manager main .mm-folder:hover { background: var(--storage-selected); color: var(--storage-link); }
+.mm-version { font-weight: 600; }
+.mm-version:empty { display: none; }
