@@ -4,7 +4,7 @@ Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-la
 
 ## Install
 
-To install or update all four plugins at once (Media Manager, Storage Console, Cloud Sync and System), see [Install or update everything](https://github.com/rzv1dk/cockpit-system#install-or-update-everything). To install only this one:
+To install or update all five plugins at once (Media Manager, Storage Console, Cloud Sync, Settings and Tailscale), see [Install or update everything](https://github.com/rzv1dk/cockpit-settings#install-or-update-everything). To install only this one:
 
 On Debian or Ubuntu, download `install.sh` and `install.sh.sha256` from the [latest release](https://github.com/rzv1dk/cockpit-media-manager/releases/latest), check and run it, naming the Cockpit account that will use Media Manager:
 
@@ -26,7 +26,7 @@ Emby, qBittorrent and Prowlarr are reached only with the server URL and API key 
 
 ## Updates
 
-On an installation configured for managed releases, open **System → Plugins**, select **Check for updates**, then **Install update** next to Media Manager. This needs the [System plugin](https://github.com/rzv1dk/cockpit-system), where plugin updates and other GitHub plugins are managed. Without System, an administrator can run `sudo cockpit-media-manager-update check` and `sudo cockpit-media-manager-update install VERSION`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
+On an installation configured for managed releases, open **Settings → Plugins**, select **Check for updates**, then **Install update** next to Media Manager. This needs the [Settings plugin](https://github.com/rzv1dk/cockpit-settings), where plugin updates and other GitHub plugins are managed. Without System, an administrator can run `sudo cockpit-media-manager-update check` and `sudo cockpit-media-manager-update install VERSION`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
 
 The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive, so it is not an independent signature. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by an update.
 
@@ -82,7 +82,7 @@ Folders must not overlap. A library or downloads folder that is missing or empty
 
 The earlier format (`mediaRoots` with one shared `folders` name for movies, TV shows and downloads) is still read and converted to the folders it used to imply: each root becomes a Movies and a TV Shows library and a downloads folder; its `working` and `_scripts` folders become excluded folders; and re-encoded copies and the Emby install folder stay where they were. Saving from Settings writes the new format. Without the file nothing is configured, so rename, replacement, torrent clean-up and deduplication refuse to act. If the file is invalid, media changes are switched off until valid settings are saved from Settings.
 
-The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working. `cockpit-plugins` no longer has a menu entry: it only points to System's Plugins page, and stays in each release because installed update helpers check for it.
+The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working. `cockpit-plugins` no longer has a menu entry: it only points to Settings' Plugins page, and stays in each release because installed update helpers check for it.
 
 ## Tests
 

@@ -209,4 +209,4 @@ fi
 installed=$("$HELPER" status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("installed") or "")' || true)
 say "Media Manager ${installed:-$version} is installed."
 say "Next: open Cockpit, turn on administrative access, and go to Media Manager → Settings to add your"
-say "libraries and the Emby, qBittorrent and Prowlarr connections. Updates are then offered in System → Plugins."
+say "libraries and the Emby, qBittorrent and Prowlarr connections. Updates are then offered in Settings → Plugins."

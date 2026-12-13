@@ -95,6 +95,12 @@
 .mm-chip[hidden] { display: none; }
 .mm-chip.warn { background: rgba(255, 190, 70, .25); }
 .mm-chip .ic { width: 14px; height: 14px; }
+.mm-iconbtn {
+    display: inline-grid; place-items: center; width: 32px; height: 30px; padding: 0; border: 1px solid transparent;
+    border-radius: 6px; background: rgba(255, 255, 255, .1); color: #fff; cursor: pointer;
+}
+.mm-iconbtn:hover { background: rgba(255, 255, 255, .2); }
+.mm-iconbtn .ic { width: 16px; height: 16px; }
 .media-manager svg.ic {
     width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
     stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;

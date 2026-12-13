@@ -37,6 +37,7 @@ const mediaIcons = {
     tree: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M20.5 14.5l-5.2-1.4M7.5 19.5l2.6-4.4"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
     lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 
@@ -98,7 +99,7 @@ cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-disk-usage-
         }
     })
     .catch(() => {});
-/* Administrative access, shown the same way as in System, Storage Console and Cloud Sync:
+/* Administrative access, shown the same way as in Settings, Storage Console and Cloud Sync:
    Administrator when it is on, Limited access when it is off. */
 const adminChip = mediaElement("span", "mm-chip");
 adminChip.hidden = true;
@@ -117,7 +118,13 @@ try {
 } catch (error) {
     console.warn("Administrative access state unavailable", error);
 }
-topbar.append(brand, mediaElement("span", "mm-spacer"), adminChip);
+const reload = mediaElement("button", "mm-iconbtn");
+reload.type = "button";
+reload.title = "Reload";
+reload.setAttribute("aria-label", "Reload");
+reload.append(mediaIcon("refresh"));
+reload.addEventListener("click", () => window.location.reload());
+topbar.append(brand, mediaElement("span", "mm-spacer"), adminChip, reload);
 const row = mediaElement("div", "mm-main");
 const content = mediaElement("div", "mm-content");
 

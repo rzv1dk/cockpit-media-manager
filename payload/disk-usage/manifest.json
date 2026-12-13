@@ -1,8 +1,29 @@
 {
-  "menu": {
-    "index": {
-      "label": "Media Manager",
-      "order": 75
+    "version": 0,
+    "requires": {
+        "cockpit": "300"
+    },
+    "tools": {
+        "index": {
+            "label": "Media Manager",
+            "order": 32,
+            "keywords": [
+                {
+                    "matches": [
+                        "media",
+                        "emby",
+                        "qbittorrent",
+                        "prowlarr",
+                        "encode",
+                        "rename",
+                        "deduplication",
+                        "tree size",
+                        "youtube",
+                        "movies",
+                        "tv"
+                    ]
+                }
+            ]
+        }
     }
-  }
 }
