@@ -1,0 +1,202 @@
+#!/usr/bin/python3
+"""TV Shows tests with stand-in Emby, Prowlarr and qBittorrent: nothing is contacted and only a
+temporary state folder is written."""
+import hashlib
+import io
+import os
+import sys
+import tempfile
+import time
+from contextlib import redirect_stdout
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
+folder = tempfile.TemporaryDirectory()
+os.environ["XDG_STATE_HOME"] = folder.name
+import tvshows as tv  # noqa: E402
+
+# Qualities and release names.
+assert tv.quality("Show.S01E02.2160p.WEB-DL") == "2160" and tv.quality("Show S01E02 4K HDR") == "2160"
+assert tv.quality("Show.S01E02.1080p.WEB") == "1080" and tv.quality("Show.S01E02.720p.HDTV") == "720"
+assert tv.quality("Show.S01E02.HDTV.x264") is None and tv.quality("Show.S01E02.10800p") is None
+assert tv.covers("Severance.S01E02.1080p", 1, 2) and not tv.covers("Severance.S01E12.1080p", 1, 2)
+assert tv.covers("Severance S01E01-E03 1080p", 1, 2), "a multi-episode release covers the episodes inside"
+assert not tv.covers("Severance.S02E02.1080p", 1, 2)
+assert tv.covers("Severance.S01.1080p.WEB", 1, None) and not tv.covers("Severance.S01E01.1080p", 1, None)
+assert not tv.covers("Severance.S01-S02.1080p", 1, None) and not tv.covers("Severance.S02.1080p", 1, None)
+assert tv.show_names("The Office (US)", 2005) == {"the office us", "the office us 2005"}
+assert tv.show_names("Severance (2022)", 2022) == {"severance", "severance 2022"}
+
+
+def release(title, seeders=10, magnet=None):
+    return {"title": title, "seeders": seeders, "magnetUrl": magnet or f"magnet:?xt=urn:btih:{hashlib.sha1(title.encode()).hexdigest()}"}
+
+
+names = tv.show_names("Severance", 2022)
+results = [release("Severance.S01E02.720p.WEB", 500), release("Severance.S01E02.1080p.WEB", 20),
+           release("Severance.S01E02.2160p.WEB", 900), release("Severance.S01E02.1080p.HEVC", 40),
+           release("Severance.S01E02.1080p.Dead", 0), release("Not.Severance.S01E02.1080p", 999)]
+chosen, q = tv.pick(results, names, 1, 2, ["1080", "720"])
+assert q == "1080" and chosen["title"] == "Severance.S01E02.1080p.HEVC", "highest allowed quality, then most seeders"
+chosen, q = tv.pick(results, names, 1, 2, ["2160", "1080", "720"])
+assert q == "2160"
+chosen, q = tv.pick(results[:1], names, 1, 2, ["1080", "720"])
+assert q == "720", "falls back to a lower quality that was allowed"
+assert tv.pick(results[:1], names, 1, 2, ["1080"]) == (None, None), "never a quality that wasn't chosen"
+assert tv.pick([release("Severanced.S01E02.1080p")], names, 1, 2, ["1080"])[0] is None, "another show's name"
+
+# Info hashes: magnet (hex and base32) and a .torrent's info dictionary.
+assert tv.info_hash("magnet", "magnet:?xt=urn:btih:" + "AB" * 20 + "&dn=x") == "ab" * 20
+assert tv.info_hash("magnet", "magnet:?xt=urn:btih:" + "A" * 32) == "00" * 20
+info = b"d6:lengthi5e4:name3:abc12:piece lengthi16384e6:pieces20:" + b"x" * 20 + b"e"
+torrent = b"d8:announce3:url4:info" + info + b"e"
+assert tv.info_hash("torrent", torrent) == hashlib.sha1(info).hexdigest()
+assert tv.info_hash("torrent", b"d4:junki1ee") is None
+
+
+# What to search for: a season pack when more than half the aired season is missing.
+def ep(season, number, state, aired=True):
+    return {"season": season, "episode": number, "state": state, "hasAired": aired}
+
+
+episodes = ([ep(1, n, "missing" if n <= 6 else "have") for n in range(1, 11)]
+            + [ep(2, n, "missing" if n <= 2 else "have") for n in range(1, 9)]
+            + [ep(2, 9, "unaired", False)])
+steps = tv.plan(episodes)
+assert steps[0] == {"season": 1, "episode": None, "fallback": [1, 2, 3, 4, 5, 6]}, steps
+assert steps[1:] == [{"season": 2, "episode": 1}, {"season": 2, "episode": 2}], steps
+half = [ep(3, n, "missing" if n <= 5 else "have") for n in range(1, 11)]
+assert all(s["episode"] is not None for s in tv.plan(half)), "exactly half is not more than half"
+
+
+class FakeError(Exception):
+    pass
+
+
+class Fake:
+    """Emby with season 1 (10 episodes, 6 missing) and season 2 (8 aired, 2 missing, 1 to come)."""
+    pr = type("pr", (), {"ApiError": FakeError})
+    qb = type("qb", (), {"UserError": FakeError})
+
+    def __init__(self, releases):
+        self.releases, self.searches, self.added = releases, [], []
+
+    def configured(self):
+        return {"emby": True, "prowlarr": True, "qbittorrent": True}
+
+    def need(self, *names):
+        pass
+
+    def episodes(self, series_id):
+        items = []
+        for season, count, missing in ((1, 10, 6), (2, 9, 2)):
+            for n in range(1, count + 1):
+                future = season == 2 and n == 9
+                items.append({"ParentIndexNumber": season, "IndexNumber": n, "Name": f"Episode {n}",
+                              "PremiereDate": "2099-01-01T00:00:00Z" if future else "2022-02-18T00:00:00.0000000Z",
+                              "LocationType": "Virtual" if n <= missing or future else "FileSystem"})
+        items.append({"ParentIndexNumber": 0, "IndexNumber": 1, "LocationType": "Virtual",
+                      "PremiereDate": "2022-01-01T00:00:00Z"})  # specials are left out
+        return items
+
+    def search(self, query):
+        self.searches.append(query)
+        return [r for r in self.releases if query.split()[-1].lower() in r["title"].lower()]
+
+    def fetch_torrent(self, release):
+        return "magnet", release["magnetUrl"]
+
+    def add(self, kind, value, category):
+        self.added.append((value, category))
+
+    def torrents(self):
+        return {}
+
+
+show = {"id": "abc123", "name": "Severance", "year": 2022, "qualities": ["1080", "720"]}
+tv.write("watchlist", [show])
+status = tv.show_status(Fake([]), show)
+assert status["counts"] == {"have": 10, "missing": 8, "unaired": 1, "wanted": 8}, status["counts"]
+assert all(e["season"] > 0 for e in status["episodes"]), "specials are left out"
+
+# No season pack for season 1: it falls back to the six episodes; season 2's two episodes.
+offers = [release(f"Severance.S01E0{n}.1080p.WEB") for n in range(1, 7)]
+offers += [release("Severance.S02E01.720p.WEB"), release("Severance.S02E02.2160p.WEB")]
+fake = Fake(offers)
+with redirect_stdout(io.StringIO()):
+    outcome = tv.fetch(fake, show)
+assert [s["code"] for s in outcome["sent"]] == ["S01E01", "S01E02", "S01E03", "S01E04", "S01E05", "S01E06", "S02E01"], outcome
+assert outcome["notFound"] == ["S01 season pack", "S02E02"], outcome["notFound"]
+assert fake.searches[0] == "severance S01" and len(fake.added) == 7 and fake.added[0][1] == "tv"
+assert outcome["sent"][-1]["quality"] == "720p"
+made = tv.requests_made()
+assert made["abc123:S01E03"]["hash"] == hashlib.sha1(b"Severance.S01E03.1080p.WEB").hexdigest()
+
+# Requested episodes are not searched again; only S02E02 is still wanted.
+fake = Fake(offers)
+with redirect_stdout(io.StringIO()):
+    again = tv.fetch(fake, show)
+assert fake.searches == ["severance S02E02"] and not again["sent"], fake.searches
+assert tv.show_status(Fake([]), show)["counts"]["wanted"] == 1
+# Asked for by hand, an episode is searched again even though it was requested.
+fake = Fake(offers)
+with redirect_stdout(io.StringIO()):
+    tv.fetch(fake, show, 1, 3)
+assert fake.searches == ["severance S01E03"], fake.searches
+
+# A season pack is taken when one exists, and covers the season's episodes.
+os.unlink(Path(folder.name) / "cockpit-media-tvshows/requests.json")
+fake = Fake([release("Severance.S01.1080p.WEB.Complete"), release("Severance.S01E01.1080p")])
+with redirect_stdout(io.StringIO()):
+    outcome = tv.fetch(fake, show, 1)
+assert [s["code"] for s in outcome["sent"]] == ["S01"] and fake.searches == ["severance S01"], outcome
+season1 = [e for e in tv.show_status(Fake([]), show)["episodes"] if e["season"] == 1 and not e["have"]]
+assert len(season1) == 6 and all(e["release"] == "Severance.S01.1080p.WEB.Complete" for e in season1), season1
+
+# The search limit per run.
+os.unlink(Path(folder.name) / "cockpit-media-tvshows/requests.json")
+budget = {"left": 3}
+fake = Fake([])
+with redirect_stdout(io.StringIO()):
+    limited = tv.fetch(fake, show, budget=budget)
+assert len(fake.searches) == 3 and limited["limited"]
+
+# Watch list and settings requests.
+tv.write("watchlist", [])
+tv.handle({"action": "add-show", "id": "abc123", "name": "Severance", "year": 2022, "qualities": ["720", "2160"]})
+shows = tv.watchlist()
+assert shows == [{"id": "abc123", "name": "Severance", "year": 2022, "qualities": ["2160", "720"]}], shows
+for bad in ({"action": "add-show", "id": "abc123", "name": "Severance"},
+            {"action": "set-qualities", "id": "abc123", "qualities": []},
+            {"action": "set-qualities", "id": "abc123", "qualities": ["480"]},
+            {"action": "add-show", "id": "../x", "name": "X"},
+            {"action": "save-settings", "auto": True, "interval": 5}):
+    try:
+        tv.handle(bad)
+        raise AssertionError(f"accepted {bad}")
+    except ValueError:
+        pass
+tv.handle({"action": "set-qualities", "id": "abc123", "qualities": ["1080"]})
+assert tv.watchlist()[0]["qualities"] == ["1080"]
+assert tv.handle({"action": "save-settings", "auto": True, "interval": 6, "qualities": ["1080"]})["settings"]["auto"]
+
+# Automatic checks run once per interval.
+runs = []
+tv.run_all = lambda services, reason: runs.append(reason)
+tv.Services = lambda: None
+tv.scheduled()
+tv.scheduled()
+assert runs == ["automatic"], runs
+tv.write("last-scheduled", int(time.time()) - 6 * 3600)
+tv.scheduled()
+assert runs == ["automatic", "automatic"]
+tv.handle({"action": "save-settings", "auto": False, "interval": 6})
+tv.write("last-scheduled", 0)
+tv.scheduled()
+assert len(runs) == 2, "nothing runs when automatic checks are off"
+tv.handle({"action": "remove-show", "id": "abc123"})
+assert tv.watchlist() == []
+folder.cleanup()
+print("TV Shows quality choice, release matching, season packs, requests, search limit, watch list and schedule tests passed.")

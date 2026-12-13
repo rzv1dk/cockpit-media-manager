@@ -21,7 +21,7 @@ from playwright.sync_api import sync_playwright
 repo = Path(__file__).resolve().parents[2]
 PAGES = {"index": "Overview", "encode": "Encode", "rename": "Rename", "audio-languages": "Audio Languages",
          "deduplication": "Deduplication", "tree-size": "Tree Size", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent",
-         "youtube": "YouTube", "settings": "Settings"}
+         "youtube": "YouTube", "tvshows": "TV Shows", "settings": "Settings"}
 REAL_CONFIG = 'Path("/etc/cockpit-media-manager/config.json")'
 
 with tempfile.TemporaryDirectory() as folder:
@@ -141,6 +141,20 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_selector("#ts-crumbs button[aria-current][title$='/Movies']", timeout=10000)
         page.locator("#ts-chart circle.centre").click()  # the top folder has no parent: stays put
         assert page.locator("#ts-crumbs button").count() == 1
+        # TV Shows: a watched show is listed; without saved connections the page says so and
+        # Episodes reports it instead of failing.
+        tv_state = home / ".local/state/cockpit-media-tvshows"
+        tv_state.mkdir(parents=True, exist_ok=True)
+        (tv_state / "watchlist.json").write_text(json.dumps(
+            [{"id": "abc123", "name": "Severance", "year": 2022, "qualities": ["1080", "720"], "missing": 3, "checked": 1765600000}]))
+        page.goto(f"{url}/tvshows.html")
+        page.wait_for_selector("#tv-shows tr:has-text('Severance')", timeout=10000)
+        assert "Emby, Prowlarr and qBittorrent connections" in page.text_content("#tv-banner")
+        assert page.locator("#tv-shows input[type=checkbox]:checked").count() == 2
+        assert page.locator("#tv-fetch-all").is_disabled(), "nothing can be fetched without the connections"
+        page.locator("#tv-shows button", has_text="Episodes").click()
+        page.wait_for_selector("#tv-episodes-status:has-text('Save the Emby connection')", timeout=10000)
+        page.screenshot(path="/tmp/tvshows.png", full_page=True)
         page.goto(f"{url}/deduplication.html")
         page.wait_for_load_state("networkidle")
         page.select_option("#min-size", "1")  # the sample files are tiny

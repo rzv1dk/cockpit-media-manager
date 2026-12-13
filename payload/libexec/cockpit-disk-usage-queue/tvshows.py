@@ -1,0 +1,623 @@
+"""TV Shows for Media Manager: a watch list of shows, the episodes Emby says are missing,
+and fetching them with Prowlarr (search) and qBittorrent (download).
+
+Only shows on the watch list are ever searched for or downloaded, and only in the
+qualities chosen for each show. Uses the Emby, Prowlarr and qBittorrent connections
+saved in Media Manager's Settings.
+
+Reads one JSON request from standard input and writes JSON lines: {"progress": ...}
+while it works and a final {"result": ...} or {"error": ...}.
+`tvshows.py scheduled` is run hourly by cockpit-media-tvshows@USER.timer and checks the
+watch list when automatic checks are on and the chosen interval has passed.
+"""
+
+import base64
+import datetime
+import fcntl
+import hashlib
+import importlib
+import importlib.machinery
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request
+
+HERE = Path(__file__).resolve().parent
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "cockpit-media-tvshows"
+QUALITIES = ("2160", "1080", "720")          # preference order: highest first
+QUALITY_LABELS = {"2160": "4K", "1080": "1080p", "720": "720p"}
+INTERVALS = (1, 3, 6, 12, 24)
+COOLDOWN = 7 * 24 * 3600                     # a request is not repeated automatically for a week
+MAX_SEARCHES = 30                            # Prowlarr searches per run
+MAX_SHOWS = 200
+MAX_TORRENT = 2 * 1024 * 1024
+TV_CATEGORY = 5000
+DEFAULTS = {"auto": False, "interval": 6, "category": "tv", "qualities": ["1080", "720"]}
+
+
+def emit(data):
+    print(json.dumps(data, allow_nan=False), flush=True)
+
+
+def progress(text):
+    emit({"progress": text})
+
+
+# ---------- state ----------
+
+def read(name, default):
+    try:
+        return json.loads((STATE / f"{name}.json").read_text())
+    except (FileNotFoundError, ValueError):
+        return default
+
+
+def write(name, value):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(value, handle)
+            handle.close()
+            os.replace(temporary, STATE / f"{name}.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def settings():
+    saved = read("settings", {})
+    return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+
+
+def watchlist():
+    return read("watchlist", [])
+
+
+def requests_made():
+    return read("requests", {})
+
+
+def valid_qualities(value):
+    if not isinstance(value, list) or not value or any(q not in QUALITIES for q in value):
+        raise ValueError("Choose at least one quality: 720p, 1080p or 4K.")
+    return [q for q in QUALITIES if q in value]
+
+
+def valid_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", value):
+        raise ValueError("Invalid show.")
+    return value
+
+
+# ---------- the three services, through the helpers that own their saved connections ----------
+
+def rename_module():
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    return importlib.import_module("rename-formats")
+
+
+def helper(name):
+    return importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(HERE.parent / name)).load_module()
+
+
+class Services:
+    """The saved connections. Each is None when it isn't set up."""
+
+    def __init__(self):
+        self.rf = rename_module()
+        saved = self.rf.read(self.rf.SETTINGS, {}) or {}
+        self.emby = (saved["embyUrl"], saved["embyKey"]) if saved.get("embyUrl") and saved.get("embyKey") else None
+        self.pr = helper("prowlarr-cockpit-reader")
+        try:
+            self.prowlarr = self.pr.load_connection(Path.home() / ".config/cockpit-prowlarr/connection.json")
+        except self.pr.ApiError:
+            self.prowlarr = None
+        self.qb = helper("qbittorrent-cockpit")
+        try:
+            self.qbit = self.qb.connection(Path.home() / ".config/cockpit-qbittorrent/connection.json")
+        except self.qb.UserError:
+            self.qbit = None
+
+    def configured(self):
+        return {"emby": bool(self.emby), "prowlarr": bool(self.prowlarr), "qbittorrent": bool(self.qbit)}
+
+    def need(self, *names):
+        missing = [n for n in names if not self.configured()[n]]
+        labels = {"emby": "Emby", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent"}
+        if missing:
+            raise ValueError(f"Save the {' and '.join(labels[n] for n in missing)} connection in Settings first.")
+
+    # Emby
+    def emby_get(self, endpoint, params):
+        self.need("emby")
+        return self.rf.emby_get(*self.emby, f"{endpoint}?{urlencode(params)}", 16 * 1024 * 1024,
+                                "Emby did not answer. Check the Emby connection in Settings.")
+
+    def find_series(self, query):
+        data = self.emby_get("Items", {"IncludeItemTypes": "Series", "Recursive": "true", "SearchTerm": query,
+                                       "Fields": "ProductionYear", "Limit": 20})
+        items = data.get("Items") if isinstance(data, dict) else None
+        return [{"id": item["Id"], "name": str(item.get("Name") or "")[:200],
+                 "year": item.get("ProductionYear") if type(item.get("ProductionYear")) is int else None}
+                for item in items or [] if isinstance(item, dict) and isinstance(item.get("Id"), str)
+                and re.fullmatch(r"[A-Za-z0-9-]{1,64}", item["Id"])]
+
+    def episodes(self, series_id):
+        data = self.emby_get(f"Shows/{series_id}/Episodes", {"Fields": "PremiereDate,Path", "EnableImages": "false"})
+        items = data.get("Items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("Emby returned an unexpected episode list.")
+        return items
+
+    # Prowlarr
+    def search(self, query):
+        self.need("prowlarr")
+        server, key = self.prowlarr
+        data = self.pr.api_request(server, key, "search",
+                                   {"query": query, "type": "search", "categories": TV_CATEGORY}, timeout=60)
+        if not isinstance(data, list):
+            raise ValueError("Prowlarr returned an unexpected search response.")
+        return [r for r in data if isinstance(r, dict) and r.get("protocol", "torrent") == "torrent"]
+
+    def fetch_torrent(self, release):
+        """A magnet link or .torrent contents for a Prowlarr result: ("magnet", str) or ("torrent", bytes)."""
+        magnet = release.get("magnetUrl")
+        if isinstance(magnet, str) and magnet.startswith("magnet:?"):
+            return "magnet", magnet
+        url = release.get("downloadUrl")
+        server, _ = self.prowlarr
+        if not isinstance(url, str) or urlsplit(url).netloc != urlsplit(server).netloc:
+            raise ValueError("Prowlarr gave no download link for this release.")
+        try:
+            import ssl
+            from urllib.request import HTTPSHandler, ProxyHandler, build_opener
+            tls = ssl.create_default_context()
+            if self.pr.SERVER_CERT.is_file():
+                tls.load_verify_locations(cafile=self.pr.SERVER_CERT)
+            opener = build_opener(ProxyHandler({}), self.pr.NoRedirect(), HTTPSHandler(context=tls))
+            with opener.open(Request(url), timeout=60) as response:
+                body = response.read(MAX_TORRENT + 1)
+        except HTTPError as error:
+            location = error.headers.get("Location", "") if error.code in (301, 302, 303, 307, 308) else ""
+            if location.startswith("magnet:?"):
+                return "magnet", location
+            raise ValueError(f"Prowlarr could not fetch the release (HTTP {error.code}).") from None
+        except OSError:
+            raise ValueError("Prowlarr could not fetch the release.") from None
+        if len(body) > MAX_TORRENT or not body.startswith(b"d"):
+            raise ValueError("The release was not a usable .torrent file.")
+        return "torrent", body
+
+    # qBittorrent
+    def add(self, kind, value, category):
+        self.need("qbittorrent")
+        self.qb.URL = self.qbit["server"]
+        key = self.qbit["key"]
+        if category:
+            try:
+                self.qb.api(key, "torrents/createCategory", form={"category": category, "savePath": ""})
+            except self.qb.UserError:
+                pass  # it exists already
+        request = {"stopped": False, "category": category}
+        if kind == "magnet":
+            request["magnet"] = value
+        else:
+            request["torrent"] = base64.b64encode(value).decode()
+        self.qb.add(key, request)
+
+    def torrents(self):
+        if not self.qbit:
+            return {}
+        self.qb.URL = self.qbit["server"]
+        try:
+            return {row["hash"]: row for row in self.qb.info(self.qbit["key"]) if isinstance(row, dict)}
+        except (self.qb.UserError, ValueError):
+            return {}
+
+
+# ---------- releases: names, qualities and which one to take ----------
+
+def normal(text):
+    text = text.lower().replace("&", " and ")
+    text = re.sub(r"['’`]", "", text)
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def show_names(name, year):
+    """The ways a release may spell the show: with and without its year."""
+    bare = re.sub(r"\s*\((?:19|20)\d{2}\)\s*$", "", name).strip()
+    names = {normal(bare)}
+    if year:
+        names.add(normal(f"{bare} {year}"))
+    return {n for n in names if n}
+
+
+def quality(title):
+    t = title.lower()
+    if re.search(r"(?<![a-z0-9])(2160p|4k|uhd)(?![a-z0-9])", t):
+        return "2160"
+    if re.search(r"(?<![a-z0-9])1080[pi](?![a-z0-9])", t):
+        return "1080"
+    if re.search(r"(?<![a-z0-9])720p(?![a-z0-9])", t):
+        return "720"
+    return None
+
+
+EPISODE_RE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?:(?:[ ._]?-[ ._]?e?|[ ._]?e)(\d{1,3}))?(?![0-9])", re.I)
+SEASON_RE = re.compile(r"(?<![a-z0-9])s(\d{1,2})(?![0-9]|[ ._-]?e\d|[ ._-]?-[ ._-]?s?\d)", re.I)
+
+
+def covers(title, season, episode):
+    """Whether a release title is this episode (episode set) or this whole season (episode None)."""
+    if episode is None:
+        if EPISODE_RE.search(title) or re.search(r"(?i)s\d{1,2}[ ._-]?-[ ._-]?s?\d{1,2}", title):
+            return False
+        found = [int(m.group(1)) for m in SEASON_RE.finditer(title)]
+        return found == [season] or (found and set(found) == {season})
+    for m in EPISODE_RE.finditer(title):
+        first = int(m.group(2))
+        last = int(m.group(3)) if m.group(3) else first
+        if int(m.group(1)) == season and first <= episode <= max(first, last) and last - first < 10:
+            return True
+    return False
+
+
+def pick(results, names, season, episode, allowed):
+    """The best result for an episode or season: the highest allowed quality, then most seeders."""
+    best = None
+    for release in results:
+        title = release.get("title")
+        seeders = release.get("seeders")
+        if not isinstance(title, str) or type(seeders) is not int or seeders < 1:
+            continue
+        if not any(normal(title).startswith(n + " ") for n in names):
+            continue
+        q = quality(title)
+        if q not in allowed or not covers(title, season, episode):
+            continue
+        rank = (allowed.index(q), -seeders)
+        if best is None or rank < best[0]:
+            best = (rank, release, q)
+    return (best[1], best[2]) if best else (None, None)
+
+
+def info_hash(kind, value):
+    """The torrent's v1 info hash, so the page can follow it in qBittorrent."""
+    if kind == "magnet":
+        for xt in parse_qs(urlsplit(value).query).get("xt", []):
+            m = re.fullmatch(r"urn:btih:([A-Za-z0-9]+)", xt)
+            if m and len(m.group(1)) == 40:
+                return m.group(1).lower()
+            if m and len(m.group(1)) == 32:
+                try:
+                    return base64.b32decode(m.group(1).upper()).hex()
+                except ValueError:
+                    return None
+        return None
+    span = bencode_info_span(value)
+    return hashlib.sha1(value[span[0]:span[1]]).hexdigest() if span else None
+
+
+def bencode_info_span(data):
+    def skip(i):
+        c = data[i:i + 1]
+        if c == b"i":
+            return data.index(b"e", i) + 1
+        if c in (b"l", b"d"):
+            i += 1
+            while data[i:i + 1] != b"e":
+                i = skip(i)
+            return i + 1
+        colon = data.index(b":", i)
+        return colon + 1 + int(data[i:colon])
+    try:
+        if data[:1] != b"d":
+            return None
+        i = 1
+        while data[i:i + 1] != b"e":
+            key_end = skip(i)
+            key = data[data.index(b":", i) + 1:key_end]
+            value_end = skip(key_end)
+            if key == b"info":
+                return key_end, value_end
+            i = value_end
+    except (ValueError, IndexError):
+        return None
+    return None
+
+
+# ---------- what is missing ----------
+
+def episode_list(services, show, now=None):
+    """Emby's episodes for a show, as {season, episode, name, aired, have}; specials left out."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    episodes, virtual = [], False
+    for item in services.episodes(show["id"]):
+        season, number = item.get("ParentIndexNumber"), item.get("IndexNumber")
+        if type(season) is not int or type(number) is not int or season < 1:
+            continue
+        missing = item.get("LocationType") == "Virtual" or item.get("IsMissing") is True
+        virtual = virtual or missing
+        aired = None
+        if isinstance(item.get("PremiereDate"), str):
+            try:
+                aired = datetime.datetime.fromisoformat(item["PremiereDate"].replace("Z", "+00:00")[:25])
+                if aired.tzinfo is None:
+                    aired = aired.replace(tzinfo=datetime.timezone.utc)
+            except ValueError:
+                aired = None
+        episodes.append({"season": season, "episode": number, "name": str(item.get("Name") or "")[:200],
+                         "aired": aired.date().isoformat() if aired else None,
+                         "hasAired": bool(aired and aired <= now), "have": not missing})
+    episodes.sort(key=lambda e: (e["season"], e["episode"]))
+    return episodes, virtual
+
+
+def code(season, episode=None):
+    return f"S{season:02d}" + (f"E{episode:02d}" if episode is not None else "")
+
+
+def request_state(show_id, season, episode, made, torrents, now):
+    """Requested or downloading: this episode's own request, or its season pack's."""
+    for key in (f"{show_id}:{code(season, episode)}", f"{show_id}:{code(season)}"):
+        entry = made.get(key)
+        if not entry:
+            continue
+        row = torrents.get(entry.get("hash") or "")
+        if row:
+            done = float(row.get("progress") or 0)
+            return {"state": "downloaded" if done >= 1 else "downloading", "progress": round(done, 3),
+                    "release": entry.get("title"), "quality": entry.get("quality")}
+        if now - entry.get("at", 0) < COOLDOWN:
+            return {"state": "requested", "release": entry.get("title"), "quality": entry.get("quality")}
+    return None
+
+
+def show_status(services, show, made=None, torrents=None):
+    made = requests_made() if made is None else made
+    torrents = services.torrents() if torrents is None else torrents
+    episodes, virtual = episode_list(services, show)
+    now = time.time()
+    for e in episodes:
+        e["state"] = "have" if e["have"] else ("missing" if e["hasAired"] else "unaired")
+        if e["state"] == "missing":
+            extra = request_state(show["id"], e["season"], e["episode"], made, torrents, now)
+            if extra:
+                e.update(extra)
+    counts = {"have": sum(e["have"] for e in episodes),
+              "missing": sum(not e["have"] and e["hasAired"] for e in episodes),
+              "unaired": sum(not e["have"] and not e["hasAired"] for e in episodes),
+              "wanted": sum(e["state"] == "missing" for e in episodes)}
+    return {"episodes": episodes, "counts": counts, "emptyHint": not virtual and counts["have"] > 0}
+
+
+# ---------- fetching ----------
+
+def plan(episodes):
+    """What to search for: a season pack when more than half of a season's aired episodes are
+    missing, otherwise single episodes. Episodes already requested are left out."""
+    seasons = {}
+    for e in episodes:
+        if e["hasAired"]:
+            seasons.setdefault(e["season"], []).append(e)
+    steps = []
+    for season, items in sorted(seasons.items()):
+        wanted = [e for e in items if e["state"] == "missing"]
+        if not wanted:
+            continue
+        missing = [e for e in items if e["state"] not in ("have", "unaired")]
+        if len(missing) * 2 > len(items) and len(items) > 1:
+            steps.append({"season": season, "episode": None, "fallback": [e["episode"] for e in wanted]})
+        else:
+            steps.extend({"season": season, "episode": e["episode"]} for e in wanted)
+    return steps
+
+
+def fetch(services, show, only_season=None, only_episode=None, budget=None, made=None):
+    """Search for and send what this show is missing. Returns what happened."""
+    services.need("emby", "prowlarr", "qbittorrent")
+    made = requests_made() if made is None else made
+    status = show_status(services, show, made)
+    episodes = status["episodes"]
+    if only_season is not None:
+        episodes = [e for e in episodes if e["season"] == only_season
+                    and (only_episode is None or e["episode"] == only_episode)]
+        if only_episode is not None:  # asked for by hand: retry even if requested before
+            for e in episodes:
+                if not e["have"] and e["hasAired"]:
+                    e["state"] = "missing"
+                    e.pop("release", None)
+    names = show_names(show["name"], show.get("year"))
+    bare = re.sub(r"\s*\((?:19|20)\d{2}\)\s*$", "", show["name"]).strip()
+    allowed = valid_qualities(show.get("qualities") or DEFAULTS["qualities"])
+    category = settings()["category"]
+    budget = budget if budget is not None else {"left": MAX_SEARCHES}
+    sent, notfound, errors = [], [], []
+
+    def search_and_send(season, episode):
+        if budget["left"] <= 0:
+            return None
+        budget["left"] -= 1
+        label = f"{bare} {code(season, episode)}"
+        progress(f"Searching Prowlarr for {label}…")
+        release, q = pick(services.search(f"{normal(bare)} {code(season, episode)}"), names, season, episode, allowed)
+        if not release:
+            return False
+        kind, value = services.fetch_torrent(release)
+        services.add(kind, value, category)
+        made[f"{show['id']}:{code(season, episode)}"] = {
+            "at": int(time.time()), "title": release["title"][:300], "quality": q, "hash": info_hash(kind, value)}
+        write("requests", made)
+        sent.append({"code": code(season, episode), "release": release["title"][:300], "quality": QUALITY_LABELS[q]})
+        return True
+
+    for step in plan(episodes):
+        try:
+            if step["episode"] is None:
+                found = search_and_send(step["season"], None)
+                if found is None:
+                    break
+                if found:
+                    continue
+                notfound.append(f"{code(step['season'])} season pack")
+                targets = step["fallback"]
+            else:
+                targets = [step["episode"]]
+            for number in targets:
+                found = search_and_send(step["season"], number)
+                if found is None:
+                    break
+                if not found:
+                    notfound.append(code(step["season"], number))
+        except (ValueError, OSError, services.pr.ApiError, services.qb.UserError) as error:
+            errors.append(f"{code(step['season'], step['episode'])}: {error}")
+        if budget["left"] <= 0:
+            break
+    show["checked"] = int(time.time())
+    show["missing"] = status["counts"]["missing"]
+    return {"show": show["name"], "sent": sent, "notFound": notfound, "errors": errors,
+            "limited": budget["left"] <= 0}
+
+
+def run_all(services, reason):
+    shows = watchlist()
+    made = requests_made()
+    budget = {"left": MAX_SEARCHES}
+    outcomes = []
+    for show in shows:
+        try:
+            outcomes.append(fetch(services, show, budget=budget, made=made))
+        except (ValueError, OSError) as error:
+            outcomes.append({"show": show["name"], "sent": [], "notFound": [], "errors": [str(error)]})
+        if budget["left"] <= 0:
+            break
+    write("watchlist", shows)
+    summary = {"at": int(time.time()), "reason": reason, "outcomes": outcomes,
+               "sent": sum(len(o["sent"]) for o in outcomes), "limited": budget["left"] <= 0}
+    write("last-run", summary)
+    return summary
+
+
+# ---------- requests from the page ----------
+
+def find_show(shows, show_id):
+    for show in shows:
+        if show["id"] == show_id:
+            return show
+    raise ValueError("That show is not on the watch list.")
+
+
+def handle(request):
+    action = request.get("action")
+    if action == "settings":
+        services = Services()
+        return {"settings": settings(), "shows": watchlist(), "lastRun": read("last-run", None),
+                "connections": services.configured(), "qualities": list(QUALITIES)}
+    if action == "save-settings":
+        current = settings()
+        if type(request.get("auto")) is not bool or request.get("interval") not in INTERVALS:
+            raise ValueError("Choose whether to check automatically and how often.")
+        category = request.get("category", current["category"])
+        if not isinstance(category, str) or not re.fullmatch(r"[A-Za-z0-9 ._-]{0,60}", category):
+            raise ValueError("The qBittorrent category may use letters, numbers, spaces, dots, dashes and underscores.")
+        current.update(auto=request["auto"], interval=request["interval"], category=category.strip(),
+                       qualities=valid_qualities(request.get("qualities", current["qualities"])))
+        write("settings", current)
+        return {"settings": current}
+    if action == "search-series":
+        query = request.get("query")
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:
+            raise ValueError("Enter part of a show's name.")
+        return {"matches": Services().find_series(query.strip())}
+    shows = watchlist()
+    if action == "add-show":
+        show_id = valid_id(request.get("id"))
+        name, year = request.get("name"), request.get("year")
+        if not isinstance(name, str) or not 1 <= len(name) <= 200 or (year is not None and type(year) is not int):
+            raise ValueError("Invalid show.")
+        if any(s["id"] == show_id for s in shows):
+            raise ValueError(f"{name} is already on the watch list.")
+        if len(shows) >= MAX_SHOWS:
+            raise ValueError(f"The watch list holds up to {MAX_SHOWS} shows.")
+        shows.append({"id": show_id, "name": name, "year": year,
+                      "qualities": valid_qualities(request.get("qualities") or settings()["qualities"])})
+        shows.sort(key=lambda s: normal(s["name"]))
+        write("watchlist", shows)
+        return {"shows": shows}
+    show = find_show(shows, valid_id(request.get("id")))
+    if action == "remove-show":
+        shows.remove(show)
+        write("watchlist", shows)
+        return {"shows": shows}
+    if action == "set-qualities":
+        show["qualities"] = valid_qualities(request.get("qualities"))
+        write("watchlist", shows)
+        return {"shows": shows}
+    if action == "status":
+        services = Services()
+        result = show_status(services, show)
+        show["missing"] = result["counts"]["missing"]
+        write("watchlist", shows)
+        return result
+    raise ValueError("Invalid TV Shows request.")
+
+
+def locked(work):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("TV Shows is already searching. Try again when it finishes.") from None
+        return work()
+
+
+def main(request):
+    action = request.get("action")
+    if action == "fetch":
+        def work():
+            shows = watchlist()
+            show = find_show(shows, valid_id(request.get("id")))
+            season, episode = request.get("season"), request.get("episode")
+            if season is not None and (type(season) is not int or not 0 < season < 1000):
+                raise ValueError("Invalid season.")
+            if episode is not None and (season is None or type(episode) is not int or not 0 < episode < 10000):
+                raise ValueError("Invalid episode.")
+            outcome = fetch(Services(), show, season, episode)
+            write("watchlist", shows)
+            return outcome
+        return locked(work)
+    if action == "fetch-all":
+        return locked(lambda: run_all(Services(), "manual"))
+    return handle(request)
+
+
+def scheduled():
+    current = settings()
+    if not current["auto"] or not watchlist():
+        return
+    last = read("last-scheduled", 0)
+    if time.time() - last < current["interval"] * 3600 - 300:
+        return
+    write("last-scheduled", int(time.time()))
+    try:
+        locked(lambda: run_all(Services(), "automatic"))
+    except ValueError as error:
+        print(error, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["scheduled"]:
+        scheduled()
+        sys.exit(0)
+    try:
+        emit({"result": main(json.loads(sys.stdin.buffer.readline(65536)))})
+    except Exception as error:  # the service helpers raise their own error types
+        emit({"error": str(error) or "TV Shows could not finish the request."})

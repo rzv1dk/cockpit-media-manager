@@ -113,6 +113,11 @@ def add(key, request):
     if type(stopped) is not bool:
         raise UserError("Specify whether to add the torrent stopped.")
     values = {"stopped": str(stopped).lower()}
+    category = request.get("category")
+    if category:
+        if not isinstance(category, str) or not re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", category):
+            raise UserError("Invalid category.")
+        values["category"] = category
     magnet = request.get("magnet")
     if magnet is not None:
         if (not isinstance(magnet, str) or not magnet.startswith("magnet:?")
@@ -132,7 +137,9 @@ def add(key, request):
         boundary = secrets.token_hex(20)
         payload = (
             f'--{boundary}\r\nContent-Disposition: form-data; name="stopped"\r\n\r\n{values["stopped"]}\r\n'
-            f'--{boundary}\r\nContent-Disposition: form-data; name="torrents"; filename="upload.torrent"\r\n'
+            + (f'--{boundary}\r\nContent-Disposition: form-data; name="category"\r\n\r\n{category}\r\n'
+               if category else "")
+            + f'--{boundary}\r\nContent-Disposition: form-data; name="torrents"; filename="upload.torrent"\r\n'
             "Content-Type: application/x-bittorrent\r\n\r\n"
         ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
         result = api(key, "torrents/add", multipart=(payload, f"multipart/form-data; boundary={boundary}"))

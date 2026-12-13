@@ -94,8 +94,10 @@ except ValueError as error:
     assert "User=%i" in encode and "queue.py worker" in encode and "NoNewPrivileges=yes" in encode
     assert "audio-languages.py --worker" in (units / "cockpit-media-audio@.service").read_text()
     assert "OnCalendar=hourly" in (units / "cockpit-media-youtube@.timer").read_text()
+    assert "tvshows.py scheduled" in (units / "cockpit-media-tvshows@.service").read_text()
+    assert "OnCalendar=hourly" in (units / "cockpit-media-tvshows@.timer").read_text()
     log = (test_root / "systemctl.log").read_text()
-    assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-youtube@alice.timer" in log
+    assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-youtube@alice.timer cockpit-media-tvshows@alice.timer" in log
     assert "is installed" in result.stdout
 
     # Running it again is safe, and a tampered helper is refused before anything changes.

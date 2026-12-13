@@ -8,6 +8,7 @@ const mediaSections = [
         { route: "/disk-usage", file: "index.html", label: "Overview", icon: "grid" },
     ]],
     ["Library", [
+        { route: "/disk-usage/tvshows", file: "tvshows.html", label: "TV Shows", icon: "tv" },
         { route: "/disk-usage/encode", file: "encode.html", label: "Encode", icon: "film" },
         { route: "/disk-usage/rename", file: "rename.html", label: "Rename", icon: "edit" },
         { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
@@ -33,6 +34,7 @@ const mediaIcons = {
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
     search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    tv: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M8 2l4 4 4-4M8 22h8"/>',
     play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z"/>',
     tree: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M20.5 14.5l-5.2-1.4M7.5 19.5l2.6-4.4"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
@@ -54,7 +56,7 @@ const mediaRoot = document.documentElement;
 const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
 const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "tree-size.html", "settings.html"]
+    ["index.html", "tvshows.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "tree-size.html", "settings.html"]
         .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
 
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");

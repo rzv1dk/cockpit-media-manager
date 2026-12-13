@@ -20,6 +20,8 @@ jobs:
           python3 tests/test_emby_import.py
           python3 tests/test_qbittorrent.py
           python3 tests/test_tree_size.py
+          python3 tests/test_tvshows.py
+          python3 tests/test_tvshows_services.py
           python3 tests/test_install.py
           pip install --quiet playwright
           python3 tests/ui/ui.test.py

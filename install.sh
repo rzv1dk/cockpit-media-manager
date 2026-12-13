@@ -80,10 +80,11 @@ link() {
 if [ "$uninstall" = 1 ]; then
     if [ -n "$user" ]; then
         systemctl_ disable --now "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service" \
-            "cockpit-media-youtube@$user.timer" || true
+            "cockpit-media-youtube@$user.timer" "cockpit-media-tvshows@$user.timer" || true
     fi
     rm -f "$UNITS/cockpit-media-encode@.service" "$UNITS/cockpit-media-audio@.service" \
-          "$UNITS/cockpit-media-youtube@.service" "$UNITS/cockpit-media-youtube@.timer"
+          "$UNITS/cockpit-media-youtube@.service" "$UNITS/cockpit-media-youtube@.timer" \
+          "$UNITS/cockpit-media-tvshows@.service" "$UNITS/cockpit-media-tvshows@.timer"
     systemctl_ daemon-reload || true
     for path in "$COCKPIT"/disk-usage "$COCKPIT"/cockpit-plugins "$LIBEXEC"/* "$SBIN/$UPDATER"; do
         [ -L "$path" ] || [ "$path" = "$SBIN/$UPDATER" ] || continue
@@ -200,9 +201,28 @@ Persistent=true
 
 [Install]
 WantedBy=timers.target"
+    unit cockpit-media-tvshows@.service "[Unit]
+Description=Media Manager TV Shows check for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=%i
+ExecStart=/usr/bin/python3 $LIBEXEC/cockpit-disk-usage-queue/tvshows.py scheduled
+NoNewPrivileges=yes"
+    unit cockpit-media-tvshows@.timer "[Unit]
+Description=Hourly TV Shows check for %i (it acts only when automatic checks are on and due)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target"
     systemctl_ daemon-reload
     systemctl_ enable --now "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service" \
-        "cockpit-media-youtube@$user.timer"
+        "cockpit-media-youtube@$user.timer" "cockpit-media-tvshows@$user.timer"
     systemctl_ restart "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service"
 fi
 

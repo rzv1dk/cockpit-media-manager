@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TV Shows · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <link rel="stylesheet" href="tvshows.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="tvshows.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>TV Shows</h1>
+        <p>Watch the shows you choose: see which episodes Emby is missing, and fetch them with Prowlarr and qBittorrent.</p>
+      </div>
+    </header>
+    <div id="tv-banner" class="mm-banner warn" role="status"></div>
+
+    <section aria-labelledby="tv-add-heading">
+      <h2 id="tv-add-heading">Add a show</h2>
+      <form id="tv-add" class="mm-form" autocomplete="off">
+        <label for="tv-query">Show in Emby</label>
+        <div class="ctl tv-inline">
+          <input id="tv-query" maxlength="100" required placeholder="Part of the show's name">
+          <button type="submit">Find</button>
+        </div>
+        <label>Qualities</label>
+        <div class="ctl tv-qualities" id="tv-new-qualities"></div>
+        <div class="full"><ul id="tv-matches" class="tv-matches"></ul><span id="tv-add-status" class="mm-status" role="status"></span></div>
+      </form>
+    </section>
+
+    <section aria-labelledby="tv-list-heading">
+      <h2 id="tv-list-heading">Watch list</h2>
+      <p class="note">Only these shows are searched for and downloaded, and only in the qualities ticked for each. The highest quality ticked is preferred; a lower one is used when it isn't found. When more than half of a season is missing, a season pack is searched for first.</p>
+      <div class="actions">
+        <button id="tv-fetch-all" type="button" class="primary">Get missing for all shows</button>
+        <span id="tv-list-status" class="mm-status" role="status"></span>
+      </div>
+      <table class="mm-grid tv-shows">
+        <thead><tr><th>Show</th><th>Qualities</th><th>Missing</th><th>Checked</th><th></th></tr></thead>
+        <tbody id="tv-shows"></tbody>
+      </table>
+      <p id="tv-empty" class="empty" hidden>No shows yet. Find one in Emby above and add it.</p>
+    </section>
+
+    <section id="tv-episodes" aria-labelledby="tv-episodes-heading" hidden>
+      <h2 id="tv-episodes-heading">Episodes</h2>
+      <div id="tv-episodes-summary" class="mm-tiles"></div>
+      <div id="tv-hint" class="mm-banner warn" hidden>Emby lists no missing episodes for this show. Emby only knows what's missing when missing episode information is turned on in the TV library's settings in Emby, and the show's metadata has been refreshed.</div>
+      <div class="actions">
+        <button id="tv-show-fetch" type="button" class="primary">Get missing episodes</button>
+        <button id="tv-show-refresh" type="button">Refresh</button>
+        <span id="tv-episodes-status" class="mm-status" role="status"></span>
+      </div>
+      <div id="tv-seasons"></div>
+    </section>
+
+    <section aria-labelledby="tv-auto-heading">
+      <h2 id="tv-auto-heading">Automatic checks</h2>
+      <form id="tv-auto" class="mm-form" autocomplete="off">
+        <label>Check automatically</label>
+        <div class="ctl"><label class="check"><input id="tv-auto-on" type="checkbox"> Get missing episodes for the watch list on a schedule</label></div>
+        <label for="tv-interval">How often</label>
+        <div class="ctl">
+          <select id="tv-interval">
+            <option value="1">Every hour</option>
+            <option value="3">Every 3 hours</option>
+            <option value="6">Every 6 hours</option>
+            <option value="12">Every 12 hours</option>
+            <option value="24">Once a day</option>
+          </select>
+        </div>
+        <label for="tv-category">qBittorrent category</label>
+        <div class="ctl"><input id="tv-category" maxlength="60" placeholder="tv"><span class="help">Downloads are added to qBittorrent in this category. Leave empty for none.</span></div>
+        <label>New shows</label>
+        <div class="ctl tv-qualities" id="tv-default-qualities"></div>
+        <div class="full help">An episode already sent to qBittorrent isn't searched for again for a week, and each check makes at most 30 Prowlarr searches; the rest wait for the next check.</div>
+        <div class="full actions">
+          <button class="primary" type="submit">Save</button>
+          <span id="tv-auto-status" class="mm-status" role="status"></span>
+        </div>
+      </form>
+      <h3>Last check</h3>
+      <div id="tv-last">No checks yet.</div>
+    </section>
+  </main>
+</body>
+</html>

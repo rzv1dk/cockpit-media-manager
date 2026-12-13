@@ -1,0 +1,16 @@
+/* TV Shows */
+.tv-inline { flex-direction: row !important; gap: 8px !important; align-items: center; }
+.tv-inline input { flex: 1 1 auto; }
+.tv-qualities { display: flex !important; flex-direction: row !important; flex-wrap: wrap; gap: 4px 14px !important; }
+.tv-qualities .check { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tv-qualities .check input { width: auto; min-height: 0; margin: 0; }
+.tv-matches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tv-matches:empty { display: none; }
+.tv-matches li { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 760px;
+    padding: 6px 10px; border: 1px solid var(--storage-line); border-radius: 6px; }
+.tv-shows td.act button, .tv-season td.act button, .tv-season th.act button { margin-left: 6px; }
+.tv-season { margin-top: 14px; }
+.tv-outcomes { margin: 4px 0 0; padding-left: 18px; }
+.tv-outcomes li { margin: 2px 0; }
+#tv-episodes .mm-tiles { margin-bottom: 12px; }
+.tv-season thead th { background: var(--storage-subtle); }

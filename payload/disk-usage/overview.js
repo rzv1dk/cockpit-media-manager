@@ -15,6 +15,7 @@ const ICONS = {
     search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     play: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 9v6l5-3z"/>',
+    tv: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M8 2l4 4 4-4M8 22h8"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
 };
 
@@ -71,6 +72,7 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 const library = $("library-tiles");
 const downloads = $("download-tiles");
+const tvshows = tile(library, { route: "/disk-usage/tvshows", icon: "tv", color: "c-green", title: "TV Shows" });
 const encode = tile(library, { route: "/disk-usage/encode", icon: "film", color: "c-blue", title: "Encode" });
 const rename = tile(library, { route: "/disk-usage/rename", icon: "edit", color: "c-violet", title: "Rename" });
 const audio = tile(library, { route: "/disk-usage/audio-languages", icon: "audio", color: "c-teal", title: "Audio Languages" });
@@ -169,6 +171,20 @@ async function loadConnections() {
     youtube.textContent = "Shortcuts for an Emby library";
 }
 
+async function loadTvShows() {
+    try {
+        const result = await helper(["/usr/bin/timeout", "20s", "/usr/bin/python3",
+            "/usr/local/libexec/cockpit-disk-usage-queue/tvshows.py"], { action: "settings" });
+        const missing = result.shows.reduce((sum, show) => sum + (show.missing || 0), 0);
+        tvshows.textContent = result.shows.length
+            ? `${plural(result.shows.length, "show", "shows")} watched${missing ? `, ${missing} missing` : ""}`
+            : "No shows watched";
+    } catch {
+        tvshows.textContent = "Watch list unavailable";
+    }
+}
+
 void loadFolders();
 void loadQueue();
 void loadConnections();
+void loadTvShows();
