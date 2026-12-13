@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.select_option("#min-size", "1")  # the sample files are tiny
         page.click("#start")
         page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
-        version = page.locator("text=2.0.0").count()
+        version = page.locator(f"text={(root / 'VERSION').read_text().strip()}").count()
         assert version, "the version from the release is not shown"
         browser.close()
     server.shutdown()
