@@ -4,7 +4,6 @@ against a release built from this repository. Nothing outside the folder is chan
 nothing is downloaded and no service is started."""
 import importlib.machinery
 import importlib.util
-import json
 import os
 import shutil
 import subprocess

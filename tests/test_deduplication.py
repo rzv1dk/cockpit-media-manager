@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """Simulated deduplication tests on temporary files: nothing outside a temporary folder is read or changed."""
 import io
-import json
 import os
 import sys
 import tempfile

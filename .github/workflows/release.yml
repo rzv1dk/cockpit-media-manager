@@ -1,7 +1,10 @@
 name: Media Manager release
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: write
   id-token: write      # signs the attestation (Sigstore)
@@ -13,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and validate
         run: |
-          test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"; fi
           python3 tests/test_site_config.py
           python3 tests/test_deduplication.py
           python3 tests/test_library_rules.py
@@ -36,11 +39,13 @@ jobs:
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
       - name: Sign release files (GitHub artifact attestation)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*
       - name: Publish stable release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
