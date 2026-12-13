@@ -5,6 +5,7 @@ const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: "base
 const queueRefreshMs = 8000;
 let torrents = [];
 let selectedHash;
+const selected = new Set(); // torrents ticked for bulk actions
 let queueRequest = 0;
 let queueRequestsPending = 0;
 let detailsRequest = 0;
@@ -35,10 +36,12 @@ function node(tag, text, className) {
     return item;
 }
 
-function status(id, text, error = false) {
+/* state: true or "error" shows red, "ok" shows green (connected / working). */
+function status(id, text, state = false) {
     const element = get(id);
     if (element.textContent !== text) element.textContent = text;
-    element.classList.toggle("error", error);
+    element.classList.toggle("error", state === true || state === "error");
+    element.classList.toggle("ok", state === "ok");
 }
 
 function button(text, action, label) {
@@ -164,11 +167,26 @@ function renderQueue(focus) {
         return sort.direction * (typeof left === "number" && typeof right === "number"
             ? left - right : compare.compare(left, right));
     });
+    for (const hash of [...selected]) if (!torrents.some(row => row.hash === hash)) selected.delete(hash);
+    updateBulk();
     get("count").textContent = `Showing ${visible.length} of ${torrents.length} torrents`;
     if (!visible.length) {
         queue.textContent = torrents.length ? "No torrents match these filters." : "The queue is empty.";
         return;
     }
+    const visibleHashes = visible.map(row => row.hash);
+    const ticked = visibleHashes.filter(hash => selected.has(hash)).length;
+    const all = node("input");
+    all.type = "checkbox";
+    all.checked = ticked > 0 && ticked === visible.length;
+    all.indeterminate = ticked > 0 && ticked < visible.length;
+    all.disabled = working;
+    all.dataset.action = "select-all";
+    all.setAttribute("aria-label", "Select all shown torrents");
+    all.addEventListener("change", () => {
+        for (const hash of visibleHashes) all.checked ? selected.add(hash) : selected.delete(hash);
+        renderQueue();
+    });
     const headers = columns.map(([label, key]) => {
         const arrow = sort.key === key ? (sort.direction > 0 ? " ↑" : " ↓") : "";
         const control = button(`${label}${arrow}`, () => {
@@ -180,6 +198,17 @@ function renderQueue(focus) {
         return control;
     });
     const rows = visible.map(row => {
+        const pick = node("input");
+        pick.type = "checkbox";
+        pick.checked = selected.has(row.hash);
+        pick.disabled = working;
+        pick.dataset.hash = row.hash;
+        pick.dataset.action = "select";
+        pick.setAttribute("aria-label", `Select ${row.name}`);
+        pick.addEventListener("change", () => {
+            pick.checked ? selected.add(row.hash) : selected.delete(row.hash);
+            renderQueue();
+        });
         const actions = node("div", null, "row-actions");
         const verb = isStopped(row.state) ? "Start" : "Stop";
         const toggle = button(verb, () => mutate({ action: verb.toLowerCase(), hash: row.hash },
@@ -194,12 +223,15 @@ function renderQueue(focus) {
             control.dataset.action = action;
         }
         actions.append(details, toggle, remove);
-        return [...columns.map(([, , render]) => render(row)), actions];
+        return [pick, ...columns.map(([, , render]) => render(row)), actions];
     });
-    const wrapper = table([...headers, "Actions"], rows);
+    const wrapper = table([all, ...headers, "Actions"], rows);
+    for (const line of wrapper.querySelectorAll("tbody tr")) {
+        line.classList.toggle("selected", selected.has(line.querySelector("input[type=checkbox]")?.dataset.hash));
+    }
     queue.replaceChildren(wrapper);
     wrapper.scrollLeft = scrollLeft;
-    const next = activeKey ? headers.find(header => header.dataset.key === activeKey) :
+    const next = activeAction === "select-all" ? all : activeKey ? headers.find(header => header.dataset.key === activeKey) :
         activeHash && queue.querySelector(`[data-hash="${CSS.escape(activeHash)}"][data-action="${activeAction}"]`);
     next?.focus({ preventScroll: true });
 }
@@ -220,7 +252,7 @@ async function refresh(announce = true, automatic = false) {
         updateOptions("category", torrents.map(row => row.category), "All categories");
         updateOptions("tag", torrents.flatMap(tags), "All tags");
         renderQueue();
-        status("connection-status", "Connected");
+        status("connection-status", "Connected", "ok");
         if (get("queue-refresh-status")) {
             get("queue-refresh-status").textContent = `Updated ${new Date().toLocaleTimeString()} · Refreshes automatically while visible`;
         }
@@ -251,7 +283,7 @@ async function mutate(payload, success, followup) {
     status("status", "Applying change…");
     try {
         const data = await request(payload);
-        status("status", success);
+        status("status", success, "ok");
         if (followup) await followup(data);
     } catch (error) {
         status("status", error.message, true);
@@ -261,14 +293,44 @@ async function mutate(payload, success, followup) {
     }
 }
 
+function updateBulk() {
+    const count = selected.size;
+    get("bulk-count").textContent = count ? `${count} selected` : "Tick torrents to act on several at once.";
+    for (const id of ["bulk-start", "bulk-stop", "bulk-remove", "bulk-delete", "bulk-clear"]) {
+        get(id).disabled = working || !connection?.configured || count === 0;
+    }
+}
+
+function bulk(action, deleteFiles = false) {
+    if (working || !connection) return;
+    const chosen = torrents.filter(row => selected.has(row.hash));
+    if (!chosen.length) return;
+    const count = chosen.length;
+    const noun = count === 1 ? "torrent" : "torrents";
+    const names = chosen.slice(0, 12).map(row => `• ${row.name}`).join("\n") +
+        (count > 12 ? `\n…and ${count - 12} more` : "");
+    if (action === "remove") {
+        const question = deleteFiles
+            ? `Delete ${count} ${noun} AND their downloaded files from disk?\n\nThe files are deleted permanently. This can't be undone.`
+            : `Remove ${count} ${noun} from qBittorrent?\n\nDownloaded files stay on disk. Downloading and seeding stop.`;
+        if (!window.confirm(`${question}\n\n${names}`)) return;
+    }
+    const done = { start: `Started ${count} ${noun}.`, stop: `Stopped ${count} ${noun}.`,
+        remove: deleteFiles ? `Deleted ${count} ${noun} and their files.` : `Removed ${count} ${noun} from the queue. Files kept.` }[action];
+    void mutate({ action, hashes: chosen.map(row => row.hash), deleteFiles }, done, () => {
+        if (action !== "remove") return;
+        if (selectedHash && selected.has(selectedHash)) get("close-details").click();
+        selected.clear();
+    });
+}
+
 function removeTorrent(torrent) {
     if (working || !connection) return;
     const stateNote = isStopped(torrent.state) ? "" : " Any downloading or seeding for this torrent will stop.";
     if (!window.confirm(`Remove this torrent from qBittorrent?\n\n${torrent.name}\n\nFiles on disk will be kept.${stateNote}`)) return;
     void mutate({ action: "remove", hash: torrent.hash }, `Removed ${torrent.name} from the queue. Files kept.`, () => {
         if (selectedHash === torrent.hash) get("close-details").click();
-        get("cleanup-panel").hidden = true;
-        get("cleanup").replaceChildren();
+        selected.delete(torrent.hash);
     });
 }
 
@@ -357,125 +419,48 @@ async function addTorrent(event) {
     });
 }
 
-async function previewCleanup() {
-    if (working || !connection || connection.custom || get("preview").disabled) return;
-    const target = get("cleanup");
-    target.replaceChildren();
-    get("cleanup-panel").hidden = false;
-    get("preview").disabled = true;
-    get("include-seeding").disabled = true;
-    status("cleanup-status", "Checking completed torrents and their saved files…");
-    get("cleanup-status").focus();
-    try {
-        const includeSeeding = get("include-seeding").checked;
-        const { entries, seedingCount } = await request({ action: "cleanup-preview", includeSeeding });
-        if (!entries.length) return status("cleanup-status", !includeSeeding && seedingCount
-            ? `No stopped torrents are 100% complete. ${seedingCount} completed torrents are still seeding or available to seed. Check the box above to review them.`
-            : "No eligible torrents are 100% complete.");
-        const checks = entries.map(entry => {
-            const check = node("input");
-            check.type = "checkbox";
-            check.disabled = !entry.token;
-            check.setAttribute("aria-label", `Remove from queue: ${entry.name}`);
-            return check;
-        });
-        target.append(table(["Torrent", "Select", "State", "Saved files", "Verification"],
-            entries.map((entry, index) => [entry.name, checks[index], entry.seeding ? "Seeding or available to seed" : "Stopped",
-                entry.files, entry.reason ?? "Verified"])));
-        const selectAll = node("input");
-        selectAll.type = "checkbox";
-        const verified = checks.filter(check => !check.disabled);
-        const allLabel = node("label");
-        allLabel.append(selectAll, " Select all verified");
-        const actions = node("div", null, "actions");
-        const remove = button("Remove from queue (keep files)", () => {
-            const selection = entries.filter((_, index) => checks[index].checked);
-            if (!selection.length) return status("cleanup-status", "Select at least one verified torrent.", true);
-            const names = selection.map(entry => entry.name).join("\n");
-            const seeding = selection.some(entry => entry.seeding) ? " Selected torrents will stop seeding." : "";
-            if (!window.confirm(`Remove ${selection.length} torrent entries from qBittorrent? Downloaded files will stay on disk.${seeding}\n\n${names}`)) return;
-            void mutate({ action: "cleanup", selection: selection.map(({ hash, expiry, token, seeding }) => ({ hash, expiry, token, seeding })) },
-                "Cleanup finished. See results below.", data => {
-                    target.replaceChildren(table(["Torrent", "Outcome"], data.results.map(result => [
-                        selection.find(entry => entry.hash === result.hash)?.name,
-                        result.warning ?? (result.removed ? "Removed from queue · files verified" : result.error),
-                    ])));
-                    status("cleanup-status", `${data.results.filter(row => row.removed).length} removed from the queue. See verification results above.`);
-                });
-        });
-        remove.classList.add("remove-torrent");
-        const updateSelection = () => {
-            const count = verified.filter(check => check.checked).length;
-            remove.disabled = count === 0;
-            selectAll.checked = verified.length > 0 && count === verified.length;
-            selectAll.indeterminate = count > 0 && count < verified.length;
-        };
-        selectAll.disabled = verified.length === 0;
-        selectAll.addEventListener("change", () => {
-            for (const check of verified) check.checked = selectAll.checked;
-            updateSelection();
-        });
-        for (const check of verified) check.addEventListener("change", updateSelection);
-        for (const check of verified) check.checked = true;
-        updateSelection();
-        actions.append(allLabel, remove);
-        target.append(actions);
-        status("cleanup-status", verified.length
-            ? `${verified.length} verified torrent entries selected. Review the selection and confirm removal within five minutes.`
-            : "None of these torrents passed file verification. See the reasons below.");
-    } catch (error) {
-        status("cleanup-status", error.message, true);
-    } finally {
-        get("preview").disabled = false;
-        get("include-seeding").disabled = false;
-    }
-}
-
 get("refresh").addEventListener("click", () => {
     void refresh();
     if (selectedHash) void showDetails(selectedHash);
 });
 function showConnection(settings) {
     connection = settings;
-    get("open-server").href = `${settings.server}/`;
-    get("server-url").value = settings.server;
+    get("open-server").hidden = !settings.configured;
+    if (settings.configured) get("open-server").href = `${settings.server}/`;
+    get("server-url").value = settings.server || "";
     get("api-key").value = "";
-    get("api-key").placeholder = settings.custom ? "Saved key · enter a replacement" : "";
-    get("connection-mode").textContent = settings.custom
-        ? `Using the saved ${new URL(settings.server).protocol === "https:" ? "HTTPS" : "HTTP"} Web API connection. The API key is stored on this server.`
-        : "Using the built-in connection over restricted SSH. Its API key stays on the qBittorrent host.";
-    get("restore-connection").hidden = !settings.custom;
-    get("preview").hidden = settings.custom;
-    get("cleanup-unavailable").hidden = !settings.custom;
+    get("api-key").placeholder = settings.configured ? "Saved key · enter a replacement" : "";
+    get("connection-mode").textContent = settings.configured
+        ? `Saved ${new URL(settings.server).protocol === "https:" ? "HTTPS" : "HTTP"} Web API connection. The API key is stored on this server for your account.`
+        : "No connection is saved yet. Enter qBittorrent's Web UI URL and API key below.";
+    updateBulk();
 }
 
 async function connectionAction(action) {
     if (working) return;
-    const controls = ["test-connection", "save-connection", "restore-connection", "server-url", "api-key"];
+    const controls = ["test-connection", "save-connection", "server-url", "api-key"];
     const payload = { action, server: get("server-url").value.trim(), key: get("api-key").value.trim() };
     const testing = action === "test-connection";
-    const testingDefault = testing && connection && !connection.custom && payload.server === connection.server && !payload.key;
-    if (action !== "restore-connection" && !testingDefault && /^http:\/\//i.test(payload.server)
+    if (payload.key && /^http:\/\//i.test(payload.server)
             && !window.confirm("HTTP sends your qBittorrent API key unencrypted. Continue with this HTTP connection?")) return;
     working = true;
     for (const id of controls) get(id).disabled = true;
     status("connection-result", testing ? "Testing connection…" : "Saving connection…");
     try {
         if (testing) {
-            const data = await request(testingDefault ? { action: "overview" } : payload);
-            status("connection-result", `Connected to qBittorrent ${data.version}. No settings changed.`);
+            const data = await request(payload);
+            status("connection-result", `Connected to qBittorrent ${data.version}. No settings changed.`, "ok");
         } else {
             const settings = await request(payload);
             detailsRequest += 1;
             selectedHash = undefined;
             torrents = [];
             get("details-panel").hidden = true;
-            get("cleanup-panel").hidden = true;
-            get("cleanup").replaceChildren();
+            selected.clear();
             showConnection(settings);
             renderQueue();
             await refresh();
-            status("connection-result", "Connection saved.");
+            status("connection-result", "Connection saved and working.", "ok");
         }
     } catch (error) {
         status("connection-result", error.message, true);
@@ -491,7 +476,11 @@ get("connection-form").addEventListener("submit", event => {
     event.preventDefault();
     void connectionAction("save-connection");
 });
-get("restore-connection").addEventListener("click", () => void connectionAction("restore-connection"));
+get("bulk-start").addEventListener("click", () => bulk("start"));
+get("bulk-stop").addEventListener("click", () => bulk("stop"));
+get("bulk-remove").addEventListener("click", () => bulk("remove"));
+get("bulk-delete").addEventListener("click", () => bulk("remove", true));
+get("bulk-clear").addEventListener("click", () => { selected.clear(); renderQueue() });
 get("filter").addEventListener("input", () => renderQueue());
 for (const id of ["state", "category", "tag"]) get(id).addEventListener("change", () => renderQueue());
 get("close-details").addEventListener("click", () => {
@@ -500,8 +489,6 @@ get("close-details").addEventListener("click", () => {
     get("details-panel").hidden = true;
 });
 get("add").addEventListener("submit", addTorrent);
-get("preview").addEventListener("click", previewCleanup);
-get("include-seeding").addEventListener("change", previewCleanup);
 
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 function theme(style = localStorage.getItem("shell:style") || "auto") {
@@ -516,7 +503,14 @@ systemTheme.addEventListener("change", () => theme());
 theme();
 async function init() {
     try {
-        showConnection(await request({ action: "connection" }));
+        const settings = await request({ action: "connection" });
+        showConnection(settings);
+        if (!settings.configured) {
+            status("connection-status", "Not connected", true);
+            get("connection-form").closest("details").open = true;
+            get("queue").textContent = "Save a qBittorrent connection to see the queue.";
+            return;
+        }
         await refresh();
     } catch (error) {
         status("connection-status", "Disconnected", true);

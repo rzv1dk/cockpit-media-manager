@@ -69,7 +69,7 @@ function ytChanged() {
     ytDirty = true;
     ytResetPreview();
     ytCount();
-    ytField("message").textContent = "Save settings to use them for an import.";
+    ytField("message").textContent = "Save to use these settings for an import.";
 }
 
 function ytCount() {
@@ -114,7 +114,7 @@ ytField("lookup").addEventListener("submit", async event => {
                 const row = [name, handle, channel.id].filter(Boolean).join(" | ");
                 ytChannels.value = [ytChannels.value.trim(), row].filter(Boolean).join("\n");
                 ytChanged();
-                message.textContent = `Added ${channel.title} to the list. Save settings to keep it.`;
+                message.textContent = `Added ${channel.title} to the list. Select Save to keep it.`;
             });
             item.append(label, add);
             matches.append(item);

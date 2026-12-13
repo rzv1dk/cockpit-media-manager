@@ -44,12 +44,10 @@
           <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="https://host:port">
           <label for="qbittorrent-key">API key</label>
           <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password">
-          <span class="help" data-role="mode"></span>
           <span class="help">qBittorrent 5.2 or newer: Options, Web UI, API key.</span>
           <div class="actions">
             <button type="button" data-action="test">Test</button>
             <button class="primary" type="submit">Save</button>
-            <button type="button" data-action="restore" hidden>Use built-in</button>
           </div>
           <span class="mm-status" role="status"></span>
         </form>
@@ -142,7 +140,7 @@
     </section>
 
     <div class="mm-savebar">
-      <button id="save-library" class="primary" type="button" data-needs-admin>Save library folders</button>
+      <button id="save-library" class="primary" type="button" data-needs-admin>Save</button>
       <button id="revert-library" type="button">Discard changes</button>
       <span id="library-status" class="mm-status" role="status"></span>
     </div>

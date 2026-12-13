@@ -22,7 +22,7 @@ The script:
 
 Then open Cockpit, turn on administrative access, and go to **Media Manager → Settings** to add your libraries and the Emby, qBittorrent and Prowlarr connections. Running the script again is safe. `sudo sh install.sh --uninstall --user yourname` stops the services and removes the links; releases, settings and media are kept.
 
-qBittorrent connects through its Web API with an API key set in Settings. The optional built-in connection, which reaches a qBittorrent host over restricted SSH, needs a launcher at `/usr/local/libexec/cockpit-qbittorrent` that you provide; it is not part of this repository.
+Emby, qBittorrent and Prowlarr are reached only with the server URL and API key you save in Settings; no server address or key is built in.
 
 ## Updates
 
@@ -38,18 +38,19 @@ Media Manager uses the same layout as Storage Console. It opens on an **Overview
 
 - **Deduplication** finds duplicate media in the libraries you choose, and in downloads folders when you select them. *Identical files* compares sizes and then SHA-256 hashes, reporting hard links to the same file only once. *Same title* groups video files that look like the same movie (`Title (Year)`) or TV episode (`Show SxxEyy`), for example two qualities. One file per group is suggested to keep: the oldest copy outside downloads for identical files, or the largest file for the same title. You select the copies to delete and confirm. Each group always keeps at least one file, and a file that changed since the scan or has a queued encode is not deleted. Scans only read files.
 - **Tree Size** shows what uses the space in a library or downloads folder: a sunburst chart, with a ring per folder level, beside a list of the open folder's contents, largest first. Click a ring or a row to open a folder, the centre to go back up, or the path above the chart to jump back. Small entries are grouped. It runs as the signed-in user, counts hard links once, does not follow links or enter other filesystems, marks folders it can't read, and never changes files.
+- **qBittorrent** shows the download queue with filters. Tick torrents, or use the box in the header to select every torrent shown and untick the ones to keep, then **Start**, **Stop**, **Remove (keep files)** or **Delete with files** them together. Removing and deleting ask for confirmation first, and deleting files can't be undone.
 - **Settings** holds the Emby, qBittorrent and Prowlarr connections and the library folders (see below).
 
 ## Settings
 
 ### Connections
 
-Emby, qBittorrent and Prowlarr each have a **Server URL** and **API key**, with **Test** and **Save**. Connections need no administrative access and are saved for the signed-in Cockpit user. Saved keys are never shown again. Use HTTPS where possible: HTTP sends API keys unencrypted, and the page asks before using it.
+Emby, qBittorrent and Prowlarr each have a **Server URL** and **API key**, with **Test** and **Save**. Connections need no administrative access and are saved for the signed-in Cockpit user. Saved keys are never shown again. Use HTTPS where possible: HTTP sends API keys unencrypted, and the page asks before using it. A working connection shows in green with the service's version (for example *Connected to Emby 4.9.1*), and a failure shows in red with the reason. Save tests the connection first and only saves one that works, and the page checks each saved connection when it opens.
 
 | Connection | Saved in | Used by |
 |---|---|---|
 | Emby | `~/.local/state/cockpit-media-rename/formats.json` | Importing libraries; Rename, to match titles and episodes |
-| qBittorrent (or the built-in connection) | `~/.config/cockpit-qbittorrent/connection.json` | qBittorrent page |
+| qBittorrent | `~/.config/cockpit-qbittorrent/connection.json` | qBittorrent page |
 | Prowlarr | `~/.config/cockpit-prowlarr/connection.json` | Prowlarr page |
 
 ### Library folders
@@ -85,7 +86,7 @@ The Cockpit package directories keep their original names (`disk-usage` and `coc
 
 ## Tests
 
-The tests in `tests/` run without touching real media, services or the network: `test_site_config.py`, `test_library_rules.py`, `test_deduplication.py`, `test_emby_import.py`, `test_tree_size.py`, `test_install.py` (which runs the update helper and `install.sh` inside a temporary folder), and `ui/ui.test.py`, which opens every page in headless Chrome against the real helpers using a sample configuration runs a deduplication scan, and opens and leaves a folder in Tree Size (needs `pip install playwright` and Google Chrome). The release workflow runs them all.
+The tests in `tests/` run without touching real media, services or the network: `test_site_config.py`, `test_library_rules.py`, `test_deduplication.py`, `test_emby_import.py`, `test_qbittorrent.py`, `test_tree_size.py`, `test_install.py` (which runs the update helper and `install.sh` inside a temporary folder), and `ui/ui.test.py`, which opens every page in headless Chrome against the real helpers using a sample configuration runs a deduplication scan, and opens and leaves a folder in Tree Size (needs `pip install playwright` and Google Chrome). The release workflow runs them all.
 
 ## Build
 
@@ -93,7 +94,7 @@ Run `sh package-release dist`. To publish from this repository, update `payload/
 
 ## Installation layout
 
-`install.sh` sets this up. To do it by hand, install the standalone `cockpit-media-manager-update` release asset at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755) after checking it with `sha256sum -c cockpit-media-manager-update.sha256`, then run it as an administrator with `install X.Y.Z`, or `install-local FOLDER` for release files you have already downloaded. Releases are installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link `/usr/local/share/cockpit/disk-usage` and `/usr/local/share/cockpit/cockpit-plugins` to the folders of the same name under `current`, and each entry of `current/libexec` to the same name under `/usr/local/libexec`. The background services run `queue.py worker` and `audio-languages.py --worker` from `cockpit-disk-usage-queue`, and `youtube.py scheduled` from `cockpit-youtube` at least daily, as the Cockpit user. `qbittorrent-cockpit` reads the optional local Web UI URL from `/etc/cockpit-qbittorrent/local-web-url`.
+`install.sh` sets this up. To do it by hand, install the standalone `cockpit-media-manager-update` release asset at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755) after checking it with `sha256sum -c cockpit-media-manager-update.sha256`, then run it as an administrator with `install X.Y.Z`, or `install-local FOLDER` for release files you have already downloaded. Releases are installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link `/usr/local/share/cockpit/disk-usage` and `/usr/local/share/cockpit/cockpit-plugins` to the folders of the same name under `current`, and each entry of `current/libexec` to the same name under `/usr/local/libexec`. The background services run `queue.py worker` and `audio-languages.py --worker` from `cockpit-disk-usage-queue`, and `youtube.py scheduled` from `cockpit-youtube` at least daily, as the Cockpit user.
 
 ## Verifying a release
 

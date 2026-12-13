@@ -18,6 +18,7 @@ jobs:
           python3 tests/test_deduplication.py
           python3 tests/test_library_rules.py
           python3 tests/test_emby_import.py
+          python3 tests/test_qbittorrent.py
           python3 tests/test_tree_size.py
           python3 tests/test_install.py
           pip install --quiet playwright

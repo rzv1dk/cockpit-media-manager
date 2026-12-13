@@ -164,14 +164,23 @@ def downloads(item, config=None):
 
 
 def torrent_paths():
+    """Files in qBittorrent's queue, read with the connection saved in Settings."""
+    helper = Path(__file__).resolve().parents[1] / "qbittorrent-cockpit"
+    revision = None
+
     def request(payload):
-        response = subprocess.run(["/usr/local/libexec/cockpit-qbittorrent"],
-                                  input=json.dumps(payload) + "\n", text=True,
+        response = subprocess.run([sys.executable, "-I", str(helper), "--cockpit"],
+                                  input=json.dumps({**payload, "revision": revision}) + "\n", text=True,
                                   capture_output=True, check=True, timeout=76)
         result = json.loads(response.stdout)
         if "error" in result:
             raise ValueError("qBittorrent did not return a complete queue.")
         return result
+
+    connection = request({"action": "connection"})
+    if not connection.get("configured"):
+        raise ValueError("No qBittorrent connection is saved.")
+    revision = connection["revision"]
 
     def snapshot():
         return {row["hash"]: row["save_path"] for row in request({"action": "overview"})["torrents"]}

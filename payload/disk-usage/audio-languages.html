@@ -36,7 +36,7 @@
             <textarea name="torrent" rows="3" placeholder="/absolute/path"></textarea>
           </label>
           <p class="note" data-own-config>One absolute path per line. Torrent-checked folders require a working local Cockpit qBittorrent connector with matching media paths. If unavailable, those files cannot be changed.</p>
-          <button type="submit">Save library configuration</button>
+          <button type="submit">Save</button>
         </form>
         <p id="audio-config-status" role="status"></p>
       </details>
@@ -46,7 +46,7 @@
       <form id="audio-scan">
         <div class="actions">
           <button id="audio-browse" type="button">Browse folders</button>
-          <button id="audio-save" type="button">Save folders</button>
+          <button id="audio-save" type="button">Save</button>
         </div>
         <p id="audio-folders-empty" class="note">Choose the folders you want to scan.</p>
         <ul id="audio-folder-list" aria-label="Selected search folders" hidden></ul>
@@ -128,7 +128,7 @@
       </div>
       <form method="dialog" class="actions audio-picker-footer">
         <button value="cancel">Cancel</button>
-        <button value="save">Save and use folders</button>
+        <button value="save">Save and use</button>
         <button value="apply" class="primary">Use selected folders</button>
       </form>
     </dialog>

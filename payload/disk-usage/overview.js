@@ -161,7 +161,7 @@ async function loadConnections() {
         helper(["/usr/bin/timeout", "20s", "/usr/local/libexec/prowlarr-cockpit-reader"], { action: "settings" }),
     ]);
     qbittorrent.textContent = qb.status === "fulfilled"
-        ? (qb.value.custom ? `Server: ${host(qb.value.server)}` : "Built-in connection")
+        ? (qb.value.configured ? `Server: ${host(qb.value.server)}` : "Not set up")
         : "Connection unavailable";
     prowlarr.textContent = pr.status === "fulfilled"
         ? (pr.value.server ? `Server: ${host(pr.value.server)}` : "Not set up")

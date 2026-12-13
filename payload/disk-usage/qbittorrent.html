@@ -36,11 +36,10 @@
                     <label for="api-key">API key</label>
                     <input id="api-key" type="password" maxlength="32" autocomplete="new-password">
                 </div>
-                <p class="muted">Direct connections use the Web API and require an API key from qBittorrent 5.2 or newer. Use HTTPS to encrypt the key in transit; HTTP sends it unencrypted. Testing does not save changes.</p>
+                <p class="muted">Media Manager uses qBittorrent's Web API with an API key from qBittorrent 5.2 or newer (Options, Web UI, API key). Nothing is built in. Use HTTPS to encrypt the key in transit; HTTP sends it unencrypted. Testing does not save changes.</p>
                 <div class="actions">
                     <button id="test-connection" type="button">Test connection</button>
-                    <button id="save-connection" type="submit">Save connection</button>
-                    <button id="restore-connection" type="button" hidden>Use built-in connection</button>
+                    <button id="save-connection" type="submit">Save</button>
                 </div>
             </form>
             <p id="connection-result" role="status"></p>
@@ -50,7 +49,6 @@
     <section id="queue-panel" aria-labelledby="queue-heading">
         <div class="section-heading">
             <h2 id="queue-heading">Download queue</h2>
-            <button id="preview" type="button" aria-controls="cleanup-panel">Remove 100% complete torrents (keep files)</button>
         </div>
         <div class="actions queue-filters">
             <label>Name <input id="filter" type="search" placeholder="Filter by name"></label>
@@ -63,6 +61,14 @@
             <label>Tag <select id="tag"><option value="">All tags</option></select></label>
         </div>
         <p id="count" class="muted"></p>
+        <div id="bulk" class="actions bulk-bar" role="group" aria-label="Selected torrents">
+            <span id="bulk-count" class="muted">Tick torrents to act on several at once.</span>
+            <button id="bulk-start" type="button" disabled>Start</button>
+            <button id="bulk-stop" type="button" disabled>Stop</button>
+            <button id="bulk-remove" type="button" class="remove-torrent" disabled>Remove (keep files)</button>
+            <button id="bulk-delete" type="button" class="danger-torrent" disabled>Delete with files…</button>
+            <button id="bulk-clear" type="button" disabled>Clear selection</button>
+        </div>
         <p id="queue-refresh-status" class="muted">Refreshes automatically while visible</p>
         <div id="queue"></div>
     </section>
@@ -87,14 +93,6 @@
         </form>
     </section>
 
-    <section id="cleanup-panel" aria-labelledby="cleanup-heading" hidden>
-        <h2 id="cleanup-heading">Remove completed torrents from the queue</h2>
-        <p class="muted">Downloaded files stay on disk. Up to 30 torrents at 100% are checked per preview.</p>
-        <label><input id="include-seeding" type="checkbox" checked> Include completed torrents that are still seeding or available to seed</label>
-        <p id="cleanup-status" role="status" tabindex="-1"></p>
-        <div id="cleanup"></div>
-    </section>
-    <p id="cleanup-unavailable" class="muted" hidden>Verified cleanup is available only with the built-in connection, where Cockpit can check downloaded files.</p>
 </main>
 </body>
 </html>

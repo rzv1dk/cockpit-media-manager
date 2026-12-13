@@ -16,6 +16,8 @@
     --storage-selected: #e5f0fc;
     --storage-top: linear-gradient(90deg, #18355c, #1f4f86);
     --storage-danger: #ab283a;
+    --storage-ok-text: #145c2a; --storage-ok-bg: #e7f6ec; --storage-ok-line: #a9dcb8; --storage-ok-dot: #1f8a43;
+    --storage-bad-text: #8f1d2e; --storage-bad-bg: #fcebee; --storage-bad-line: #f0b8c1; --storage-bad-dot: #c62f45;
     --storage-button: #0f5fb5;
     --storage-remove: #ab283a;
     --storage-warning: #795600;
@@ -38,6 +40,8 @@
     --storage-selected: #1d3550;
     --storage-top: linear-gradient(90deg, #0f1c2e, #17314f);
     --storage-danger: #ff9ba9;
+    --storage-ok-text: #8ee6a8; --storage-ok-bg: #12301d; --storage-ok-line: #24603a; --storage-ok-dot: #2fa457;
+    --storage-bad-text: #ffb3be; --storage-bad-bg: #3a161d; --storage-bad-line: #74303c; --storage-bad-dot: #d9485e;
     --storage-warning: #ffd671;
 }
 .media-manager.media-library {
@@ -141,6 +145,14 @@
 }
 .media-connection-status.error { background: #fde8e8; color: var(--storage-danger); }
 .media-dark .media-connection-status.error { background: #3c1d1f; }
+.media-connection-status.ok, .media-manager main > header .header-health > summary.ok {
+    background: var(--storage-ok-bg); border-color: var(--storage-ok-line); color: var(--storage-ok-text);
+}
+.media-connection-status.ok::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--storage-ok-dot); margin-right: 6px; }
+.media-connection-status.error::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--storage-bad-dot); margin-right: 6px; }
+.media-connection-status.error, .media-manager main > header .header-health > summary.error {
+    background: var(--storage-bad-bg); border-color: var(--storage-bad-line); color: var(--storage-bad-text);
+}
 .media-service main > #status:empty { display: none; }
 .media-manager main h2 { font-size: 15px; font-weight: 600; line-height: 1.3; }
 .media-manager main > section, .media-manager .overview-grid > section,
@@ -357,6 +369,21 @@
 .mm-stack input { width: 100%; box-sizing: border-box; }
 .mm-stack .help, .mm-stack .mm-status { font-size: 12px; color: var(--storage-muted); }
 .mm-stack .mm-status.error { color: var(--storage-danger); }
+/* Connection results: green when the service answered, red when it didn't. */
+.mm-stack .mm-status.ok, .mm-stack .mm-status.error,
+#connection-result.ok, #connection-result.error, #settings-status.ok, #settings-status.error {
+    display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid; border-radius: 6px;
+    font-size: 13px; line-height: 1.4; overflow-wrap: anywhere;
+}
+.mm-stack .mm-status.ok, #connection-result.ok, #settings-status.ok { color: var(--storage-ok-text); background: var(--storage-ok-bg); border-color: var(--storage-ok-line); }
+.mm-stack .mm-status.error, #connection-result.error, #settings-status.error { color: var(--storage-bad-text); background: var(--storage-bad-bg); border-color: var(--storage-bad-line); }
+.mm-stack .mm-status.ok::before, .mm-stack .mm-status.error::before,
+#connection-result.ok::before, #connection-result.error::before, #settings-status.ok::before, #settings-status.error::before {
+    flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+    font-size: 11px; font-weight: 700; color: #fff; margin-top: 1px;
+}
+.mm-stack .mm-status.ok::before, #connection-result.ok::before, #settings-status.ok::before { content: "\2713"; background: var(--storage-ok-dot); }
+.mm-stack .mm-status.error::before, #connection-result.error::before, #settings-status.error::before { content: "\2715"; background: var(--storage-bad-dot); }
 .mm-stack .actions { margin-top: 6px; }
 .media-manager main > section > header.mm-panel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .media-manager main > section > header.mm-panel-head h2 { margin: 0; font-size: 13px; }
@@ -419,3 +446,12 @@
     display: inline-flex; align-items: center; min-height: 30px; padding: 0 12px; border: 1px solid var(--storage-line);
     border-radius: 4px; color: var(--storage-text); background: var(--storage-panel);
 }
+
+/* qBittorrent bulk selection */
+.bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 10px; padding: 8px 10px;
+    border: 1px solid var(--storage-line-subtle); border-radius: 6px; background: var(--storage-subtle); }
+.bulk-bar #bulk-count { margin-right: auto; font-size: 13px; }
+.media-manager .danger-torrent:not(:disabled) { color: #fff; background: var(--storage-bad-dot); border-color: var(--storage-bad-dot); }
+.media-manager #queue tbody tr.selected td { background: var(--storage-selected); }
+.media-manager #queue th:first-child, .media-manager #queue td:first-child { width: 1%; min-width: 0; padding-inline: 12px 4px; text-align: left; white-space: nowrap; }
+.media-manager #queue td:nth-child(2) { min-width: 12rem; max-width: 28rem; overflow-wrap: anywhere; }

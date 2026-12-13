@@ -501,7 +501,7 @@ async function loadSettings() {
             presets = Array.isArray(saved.presets) ? saved.presets : [];
             renderPresets();
         }
-        status.textContent = "Edit the folders or select Save settings and scan.";
+        status.textContent = "Edit the folders or select Save and scan.";
     } catch (error) {
         status.textContent = `Could not load scan settings: ${error.message || error}`;
     }

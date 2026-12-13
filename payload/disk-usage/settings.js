@@ -42,9 +42,11 @@ function el(tag, attrs = {}, ...children) {
     return node;
 }
 
-function setStatus(node, text, error = false) {
+/* state: true or "error" shows a red failure, "ok" a green success, anything else plain text. */
+function setStatus(node, text, state = false) {
     node.textContent = text || "";
-    node.classList.toggle("error", Boolean(error));
+    node.classList.toggle("error", state === true || state === "error");
+    node.classList.toggle("ok", state === "ok");
 }
 
 const lines = value => value.split("\n").map(line => line.trim()).filter(Boolean);
@@ -402,21 +404,22 @@ const services = {
             const result = await services.emby.run({ action: "emby-settings" });
             return { server: result.server, hasKey: result.key };
         },
-        test: (server, key) => services.emby.run({ action: "emby-test", server, key }).then(() => "Emby answered with this API key. Nothing was saved."),
-        save: (server, key) => services.emby.run({ action: "emby-save", server, key }).then(result => ({ server: result.server, hasKey: true })),
+        test: (server, key) => services.emby.run({ action: "emby-test", server, key })
+            .then(data => `Connected to Emby ${data.version}${data.name ? ` (${data.name})` : ""}`),
+        save: (server, key) => services.emby.run({ action: "emby-save", server, key }).then(result => ({
+            server: result.server, hasKey: true,
+            message: `Connected to Emby ${result.version}${result.name ? ` (${result.name})` : ""}` })),
     },
     qbittorrent: {
         run: payload => helper(["/usr/bin/timeout", "82s", "/usr/local/libexec/qbittorrent-cockpit", "--cockpit"], payload),
         load: async () => {
             const result = await services.qbittorrent.run({ action: "connection" });
-            return { server: result.server, hasKey: result.custom, custom: result.custom };
+            return { server: result.server, hasKey: result.configured };
         },
         test: (server, key) => services.qbittorrent.run({ action: "test-connection", server, key })
-            .then(data => `Connected to qBittorrent ${data.version}. Nothing was saved.`),
+            .then(data => `Connected to qBittorrent ${data.version}`),
         save: (server, key) => services.qbittorrent.run({ action: "save-connection", server, key })
-            .then(result => ({ server: result.server, hasKey: result.custom, custom: result.custom })),
-        restore: () => services.qbittorrent.run({ action: "restore-connection" })
-            .then(result => ({ server: result.server, hasKey: false, custom: false })),
+            .then(result => ({ server: result.server, hasKey: result.configured })),
     },
     prowlarr: {
         run: payload => helper(["/usr/bin/timeout", "87s", "/usr/local/libexec/prowlarr-cockpit-reader"], payload),
@@ -425,7 +428,7 @@ const services = {
             return { server: result.server || "", hasKey: Boolean(result.server) };
         },
         test: (server, key) => services.prowlarr.run({ action: "test", server, key })
-            .then(data => `Connected to Prowlarr ${data.version}. Nothing was saved.`),
+            .then(data => `Connected to Prowlarr ${data.version}`),
         save: (server, key) => services.prowlarr.run({ action: "save", server, key })
             .then(result => ({ server: result.server, hasKey: true })),
     },
@@ -436,12 +439,6 @@ function showConnection(form, connection) {
     const key = form.querySelector("input[type=password]");
     key.value = "";
     key.placeholder = connection.hasKey ? "Saved · enter a new key to replace it" : "";
-    const mode = form.querySelector("[data-role=mode]");
-    if (mode) mode.textContent = connection.custom
-        ? "Using a saved Web API connection."
-        : "Using the built-in connection over restricted SSH. Its API key stays on the qBittorrent host.";
-    const restore = form.querySelector("[data-action=restore]");
-    if (restore) restore.hidden = !connection.custom;
 }
 
 for (const form of document.querySelectorAll("form[data-service]")) {
@@ -451,27 +448,37 @@ for (const form of document.querySelectorAll("form[data-service]")) {
     async function act(kind) {
         const server = form.querySelector("input[type=url]").value.trim();
         const key = form.querySelector("input[type=password]").value.trim();
-        if (kind !== "restore" && /^http:\/\//i.test(server) && key
+        if (/^http:\/\//i.test(server) && key
                 && !window.confirm(`HTTP sends your ${label} API key unencrypted. Continue?`)) return;
         for (const control of form.querySelectorAll("button, input")) control.disabled = true;
         setStatus(status, kind === "test" ? "Testing…" : "Saving…");
         try {
-            if (kind === "test") setStatus(status, await service.test(server, key));
+            if (kind === "test") setStatus(status, `${await service.test(server, key)}. Nothing was saved.`, "ok");
             else {
-                showConnection(form, kind === "restore" ? await service.restore() : await service.save(server, key));
-                setStatus(status, "Saved.");
+                // Each helper tests the connection before saving it, so a save means it works.
+                const saved = await service.save(server, key);
+                showConnection(form, saved);
+                setStatus(status, saved.message ? `Saved. ${saved.message}.` : "Saved and connected.", "ok");
             }
         } catch (error) {
-            setStatus(status, error.message, true);
+            setStatus(status, error.message, "error");
         } finally {
             for (const control of form.querySelectorAll("button, input")) control.disabled = false;
         }
     }
     form.addEventListener("submit", event => { event.preventDefault(); void act("save") });
     form.querySelector("[data-action=test]").addEventListener("click", () => void act("test"));
-    form.querySelector("[data-action=restore]")?.addEventListener("click", () => void act("restore"));
-    service.load().then(connection => showConnection(form, connection),
-        error => setStatus(status, `Could not read the saved connection: ${error.message}`, true));
+    // Check a saved connection when the page opens, so it shows green or red straight away.
+    service.load().then(async connection => {
+        showConnection(form, connection);
+        if (!connection.server || !connection.hasKey) return;
+        setStatus(status, "Checking the saved connection…");
+        try {
+            setStatus(status, `${await service.test(connection.server, "")}.`, "ok");
+        } catch (error) {
+            setStatus(status, `Not working: ${error.message}`, "error");
+        }
+    }, error => setStatus(status, `Could not read the saved connection: ${error.message}`, "error"));
 }
 
 /* ---------- administrative access ---------- */

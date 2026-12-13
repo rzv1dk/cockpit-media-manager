@@ -27,6 +27,16 @@ class Emby(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/emby/System/Info":
+            ok = self.headers.get("X-Emby-Token") == "k" * 32
+            self.send_response(200 if ok else 401)
+            self.end_headers()
+            if ok:
+                self.wfile.write(json.dumps({"Version": "4.9.1.80", "ServerName": "media-box"}).encode())
+        elif self.path == "/notemby/emby/System/Info":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"hello": "world"}')
         else:
             self.send_response(302)
             self.send_header("Location", "http://example.invalid/")
@@ -57,5 +67,29 @@ for bad in ("ftp://host", "http://user:pass@host", "http://host/?q", "http://hos
         raise AssertionError(f"accepted {bad}")
     except ValueError:
         pass
+
+# Test and Save report Emby's version; a wrong key or a non-Emby server is refused.
+assert rename.emby_info(url, "k" * 32) == ("4.9.1.80", "media-box")
+for args, message in (((url, "x" * 32), "did not answer"), ((f"{url}/notemby", "k" * 32), "not like an Emby server")):
+    try:
+        rename.emby_info(*args)
+        raise AssertionError(f"accepted {args}")
+    except ValueError as error:
+        assert message in str(error), error
+import tempfile  # noqa: E402
+with tempfile.TemporaryDirectory() as folder:
+    rename.SETTINGS = Path(folder) / "settings.json"
+    assert rename.emby_connection("emby-settings", {}) == {"server": "", "key": False}, "no Emby server is built in"
+    tested = rename.emby_connection("emby-test", {"server": url, "key": "k" * 32})
+    assert tested == {"server": url, "key": True, "version": "4.9.1.80", "name": "media-box"}
+    assert not rename.SETTINGS.exists(), "testing saves nothing"
+    saved = rename.emby_connection("emby-save", {"server": url, "key": "k" * 32})
+    assert saved["version"] == "4.9.1.80" and rename.emby_connection("emby-settings", {}) == {"server": url, "key": True}
+    assert rename.emby_connection("emby-test", {"server": url})["version"] == "4.9.1.80", "the saved key is reused"
+    try:
+        rename.emby_connection("emby-save", {"server": url, "key": "x" * 32})
+        raise AssertionError("saved a key Emby rejected")
+    except ValueError:
+        pass
 server.shutdown()
-print("Emby library import, URL validation and redirect refusal tests passed.")
+print("Emby version check, library import, URL validation and redirect refusal tests passed.")

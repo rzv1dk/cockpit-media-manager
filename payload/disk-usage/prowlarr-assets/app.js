@@ -93,9 +93,11 @@ function age(minutes) {
     return `${Math.floor(minutes / 1440).toLocaleString()} days`;
 }
 
-function message(target, text, isError = false) {
+/* state: true or "error" shows red, "ok" shows green (connected / working). */
+function message(target, text, state = false) {
     target.textContent = text;
-    target.classList.toggle("error", isError);
+    target.classList.toggle("error", state === true || state === "error");
+    target.classList.toggle("ok", state === "ok");
 }
 
 function table(target, headings, records, empty, sort) {
@@ -195,13 +197,14 @@ function renderOverview(data) {
     const { system, health, indexers, indexerStatus, apps, activity } = data;
     const connected = !system.error;
     const now = new Date();
-    message(get("connection-status"), connected ? `Connected · updated ${now.toLocaleTimeString()}` : "Disconnected", !connected);
+    message(get("connection-status"), connected ? `Connected · updated ${now.toLocaleTimeString()}` : "Disconnected", connected ? "ok" : "error");
     get("service-version").textContent = connected && system.data.version
         ? `Prowlarr ${system.data.version}` : "Prowlarr version unavailable";
     const warnings = health.data?.length ?? 0;
     const healthLabel = health.error ? "Health unavailable"
         : warnings ? `${warnings} health ${warnings === 1 ? "alert" : "alerts"}` : "Healthy";
-    message(get("connection"), connected ? healthLabel : "Disconnected", !connected || Boolean(health.error));
+    message(get("connection"), connected ? healthLabel : "Disconnected",
+        !connected || health.error ? "error" : warnings ? false : "ok");
     get("connection").classList.toggle("warning", connected && warnings > 0);
     get("refreshed").textContent = `Last refresh attempt: ${now.toLocaleString()}`;
     renderHealth(connected ? health : system);
@@ -397,7 +400,7 @@ function showSettings(connection) {
     else get("connection-settings").open = true;
     get("server-url").value = server ?? "";
     get("api-key").placeholder = server ? "Saved key · enter a new key to replace it" : "";
-    message(get("settings-status"), server ? `Connected server: ${server}` : "No server configured.");
+    message(get("settings-status"), server ? `Saved server: ${server}` : "No server configured.");
 }
 
 async function changeConnection(action) {
@@ -411,11 +414,12 @@ async function changeConnection(action) {
     try {
         const result = await request(payload);
         if (action === "test") {
-            message(status, `Connected to Prowlarr ${result.version}. No settings changed.`);
+            message(status, `Connected to Prowlarr ${result.version}. No settings changed.`, "ok");
             return;
         }
         key.value = "";
         showSettings(result);
+        message(status, `Saved and connected: ${result.server}`, "ok");  // the helper tests before saving
         selected.clear();
         allIndexers.checked = true;
         releases = [];

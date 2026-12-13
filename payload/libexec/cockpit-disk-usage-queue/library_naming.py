@@ -813,7 +813,7 @@ def rename_downloaded_tv(root, report, qb_url, apply, command, journal_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="?", help="local directory to scan recursively")
-    parser.add_argument("--emby-url", default=os.getenv("EMBY_URL", "http://127.0.0.1:8096"))
+    parser.add_argument("--emby-url", default=os.getenv("EMBY_URL"), help="Emby server URL (or set EMBY_URL)")
     parser.add_argument("--map-path", nargs=2, action="append", metavar=("EMBY_ROOT", "LOCAL_ROOT"),
                         help="override the configured path mappings; repeat as needed")
     parser.add_argument("--ffprobe", help="override the ffprobe executable")
@@ -824,9 +824,7 @@ def main():
                         help="rename the supplied folder itself to this name without changing its contents")
     parser.add_argument("--finished-tv", type=Path, metavar="CATALOGUE_LOG",
                         help="name completed TV downloads using TVmaze; read qBittorrent API key from stdin")
-    qb_url_file = Path("/etc/cockpit-qbittorrent/local-web-url")
-    parser.add_argument("--qb-url", default=qb_url_file.read_text().strip()
-                        if qb_url_file.is_file() else "http://127.0.0.1:8080")
+    parser.add_argument("--qb-url", help="qBittorrent Web UI URL, required with --finished-tv")
     parser.add_argument("--reviewed-preview", type=Path,
                         help="limit renames to source/destination pairs listed in this dry-run log")
     parser.add_argument("--journal", type=Path, help="write the apply journal to a new file at this path")
@@ -853,6 +851,8 @@ def main():
         if args.finished_tv:
             if args.folder_name is not None or args.flatten_tv or args.reviewed_preview:
                 parser.error("--finished-tv cannot be combined with other naming modes")
+            if not args.qb_url:
+                parser.error("--finished-tv needs --qb-url, the qBittorrent Web UI URL")
             return rename_downloaded_tv(root, args.finished_tv, args.qb_url, args.apply,
                                         ffprobe_command(args.ffprobe), args.journal)
         if args.folder_name is not None:
@@ -879,6 +879,8 @@ def main():
                    and canonical_episode(path))}
         names = {}
         if wanted:
+            if not args.emby_url:
+                parser.error("set --emby-url or EMBY_URL to the Emby server")
             token = os.getenv("EMBY_API_KEY")
             if not token and sys.stdin.isatty():
                 token = getpass.getpass("Emby API key: ")

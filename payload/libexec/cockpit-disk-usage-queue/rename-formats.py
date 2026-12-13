@@ -32,7 +32,6 @@ FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
 }
-EMBY_URL = "http://127.0.0.1:8096"
 TITLE_YEAR = re.compile(r"(.+) \((\d{4})\)")
 EPISODE = re.compile(r"(.+) \((\d{4})\) - (S(\d+)E(\d+)(?:-E\d+)?) - (.+)", re.I)
 
@@ -214,12 +213,12 @@ def scan(request):
     names = {}
     config = read(SETTINGS, {})
     token = config.get("embyKey")
-    if token:
+    if token and config.get("embyUrl"):
         wanted = {source for _, _, videos, _ in inventories for source in videos}
         emit({"progress": "Loading matching titles and episode details from Emby…"})
         mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
         try:
-            names = naming.emby_names(naming.emby_items(config.get("embyUrl") or EMBY_URL, token), wanted, mappings)
+            names = naming.emby_names(naming.emby_items(config["embyUrl"], token), wanted, mappings)
         except (OSError, RuntimeError, ValueError):
             raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
     candidates = []
@@ -306,21 +305,37 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def emby_libraries(server, key):
-    """Read Emby's libraries (name, type and folders as Emby sees them). Read-only."""
+def emby_get(server, key, endpoint, limit, error):
+    """GET a JSON document from Emby with the API key, without redirects or proxies."""
     base = server.rstrip("/")
     if not base.endswith("/emby"):
         base += "/emby"
-    request = Request(f"{base}/Library/VirtualFolders", headers={"X-Emby-Token": key, "Accept": "application/json"})
+    request = Request(f"{base}/{endpoint}", headers={"X-Emby-Token": key, "Accept": "application/json"})
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(request, timeout=20) as response:
-            body = response.read(4 * 1024 * 1024 + 1)
+            body = response.read(limit + 1)
+        if len(body) > limit:
+            raise ValueError("Emby returned too much data.")
+        return json.loads(body)
     except (OSError, ValueError):
-        raise ValueError("Emby did not return its libraries. Check the Emby connection.") from None
-    if len(body) > 4 * 1024 * 1024:
-        raise ValueError("Emby returned too much data.")
-    data = json.loads(body)
+        raise ValueError(error) from None
+
+
+def emby_info(server, key):
+    """Emby's version and server name; proves the URL and API key work. Read-only."""
+    data = emby_get(server, key, "System/Info", 256 * 1024, "Emby did not answer at this URL with this API key.")
+    version = data.get("Version") if isinstance(data, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
+        raise ValueError("The URL answered, but not like an Emby server.")
+    name = data.get("ServerName")
+    return version, name[:80] if isinstance(name, str) else ""
+
+
+def emby_libraries(server, key):
+    """Read Emby's libraries (name, type and folders as Emby sees them). Read-only."""
+    data = emby_get(server, key, "Library/VirtualFolders", 4 * 1024 * 1024,
+                    "Emby did not return its libraries. Check the Emby connection.")
     if not isinstance(data, list):
         raise ValueError("Emby returned an unexpected library list.")
     libraries = []
@@ -338,23 +353,20 @@ def emby_libraries(server, key):
 def emby_connection(action, request):
     saved = read(SETTINGS, {})
     if action == "emby-settings":
-        return {"server": saved.get("embyUrl") or EMBY_URL, "key": bool(saved.get("embyKey"))}
+        return {"server": saved.get("embyUrl") or "", "key": bool(saved.get("embyKey") and saved.get("embyUrl"))}
     if action == "emby-libraries":
-        if not saved.get("embyKey"):
+        if not saved.get("embyKey") or not saved.get("embyUrl"):
             raise ValueError("Save an Emby connection first.")
-        return {"libraries": emby_libraries(saved.get("embyUrl") or EMBY_URL, saved["embyKey"])}
+        return {"libraries": emby_libraries(saved["embyUrl"], saved["embyKey"])}
     server = emby_url(request.get("server"))
-    key = request.get("key") or (saved.get("embyKey") if server == (saved.get("embyUrl") or EMBY_URL) else None)
+    key = request.get("key") or (saved.get("embyKey") if server == saved.get("embyUrl") else None)
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", key):
         raise ValueError("Enter the Emby API key (Emby Dashboard, Advanced, API Keys).")
-    try:
-        next(iter(naming.emby_items(server, key)), None)
-    except (OSError, RuntimeError, ValueError):
-        raise ValueError("Emby did not answer at this URL with this API key.") from None
+    version, name = emby_info(server, key)
     if action == "emby-save":
         saved.update(embyUrl=server, embyKey=key)
         write(SETTINGS, saved)
-    return {"server": server, "key": True}
+    return {"server": server, "key": True, "version": version, "name": name}
 
 
 def main(request):
