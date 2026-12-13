@@ -3,23 +3,33 @@
 Example /etc/cockpit-media-manager/config.json:
 
     {
-      "mediaRoots": ["/srv/media"],
-      "folders": {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads"},
+      "libraries": [
+        {"name": "Movies", "type": "movies", "path": "/srv/media/movies"},
+        {"name": "TV Shows", "type": "tvshows", "path": "/srv/media/tvshows"}
+      ],
+      "downloads": ["/srv/media/downloads"],
+      "encodedFolder": "/srv/media/.cockpit-encoded",
       "pathMap": [{"local": "/srv/media", "library": "/media"}],
       "embyInstallDirs": ["/opt/emby-server"]
     }
 
-mediaRoots lists the mounted media filesystems that Media Manager may change. The
-first root also holds re-encoded outputs in .cockpit-encoded. folders names the
-movie, TV and download folders inside each root. pathMap pairs each local path
-with the path that Emby or another host reports for the same files.
-embyInstallDirs lists Emby Server install directories whose bundled ffmpeg and
-ffprobe may be used. Without the file, no media roots are configured and the
-media features refuse to change anything.
+libraries are the movie and TV folders Media Manager may change. downloads are
+folders treated as downloads: files there are never renamed or replaced, and a
+"working" folder inside them is never changed. encodedFolder receives separate
+re-encoded copies; it defaults to .cockpit-encoded beside the first library.
+pathMap pairs a local path with the path Emby reports for the same files, so
+Emby libraries can be imported and Emby titles matched. embyInstallDirs lists
+Emby Server folders whose bundled ffmpeg and ffprobe may be used.
 
-Run as root with --write to validate a configuration read from standard input
-and save it; the Media Manager Settings page does this. --show prints the
-current configuration with defaults filled in.
+The earlier format, mediaRoots plus one movies/tvshows/downloads folder name for
+every root, is still read and converted. Without the file, nothing is
+configured and the media features refuse to change anything.
+
+Command line (used by the Settings page; each prints one JSON line):
+  --show            current configuration and the state of each folder
+  --write           validate a configuration from standard input and save it (root)
+  --list PATH       subfolders of PATH, for the folder browser
+  --exists          which of the paths in a JSON list from standard input are folders
 """
 
 import json
@@ -31,9 +41,9 @@ import tempfile
 
 CONFIG = Path("/etc/cockpit-media-manager/config.json")
 DEFAULT_EMBY = ("/opt/emby-server",)
-DEFAULT_FOLDERS = {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads"}
-FOLDER_NAME = re.compile(r"[^/\x00-\x1f]{1,100}")
-MAX_ENTRIES = 32
+TYPES = ("movies", "tvshows")
+MAX_ENTRIES = 64
+ENCODED_NAME = ".cockpit-encoded"
 
 
 def _absolute(value, field, path=CONFIG):
@@ -50,36 +60,74 @@ def _list(raw, field, default, path):
     return values
 
 
+def _legacy(raw, path):
+    """Convert mediaRoots plus shared folder names into explicit libraries."""
+    folders = {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads", **(raw.get("folders") or {})}
+    for kind, name in folders.items():
+        if kind not in ("movies", "tvshows", "downloads") or not isinstance(name, str) or not name \
+                or "/" in name or name in {".", ".."}:
+            raise ValueError(f"{path}: the {kind} folder must be a single folder name.")
+    roots = [_absolute(item, "mediaRoots", path) for item in _list(raw, "mediaRoots", (), path)]
+    labels = {"movies": "Movies", "tvshows": "TV Shows"}
+    libraries = [{"name": labels[kind] if len(roots) == 1 else f"{labels[kind]} ({root.name or root})",
+                  "type": kind, "path": str(root / folders[kind])} for root in roots for kind in TYPES]
+    converted = {"libraries": libraries, "downloads": [str(root / folders["downloads"]) for root in roots]}
+    if roots:
+        converted["encodedFolder"] = str(roots[0] / ENCODED_NAME)
+    for key in ("pathMap", "embyInstallDirs"):
+        if key in raw:
+            converted[key] = raw[key]
+    return converted
+
+
 def parse(raw, path=CONFIG):
     """Validate a configuration object and return it in normalised form."""
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a JSON object.")
-    unknown = set(raw) - {"mediaRoots", "folders", "pathMap", "embyInstallDirs"}
+    if "libraries" not in raw and ("mediaRoots" in raw or "folders" in raw):
+        unknown = set(raw) - {"mediaRoots", "folders", "pathMap", "embyInstallDirs"}
+        if unknown:
+            raise ValueError(f"{path}: unknown setting {sorted(unknown)[0]}.")
+        raw = _legacy(raw, path)
+    unknown = set(raw) - {"libraries", "downloads", "encodedFolder", "pathMap", "embyInstallDirs"}
     if unknown:
         raise ValueError(f"{path}: unknown setting {sorted(unknown)[0]}.")
-    roots = [_absolute(item, "mediaRoots", path) for item in _list(raw, "mediaRoots", (), path)]
-    if len(set(roots)) != len(roots):
-        raise ValueError(f"{path}: mediaRoots contains a duplicate.")
-    folders = raw.get("folders", {})
-    if not isinstance(folders, dict) or set(folders) - set(DEFAULT_FOLDERS):
-        raise ValueError(f"{path}: folders may set movies, tvshows and downloads only.")
-    folders = {**DEFAULT_FOLDERS, **folders}
-    for kind, name in folders.items():
-        if not isinstance(name, str) or not FOLDER_NAME.fullmatch(name) or name in {".", ".."}:
-            raise ValueError(f"{path}: the {kind} folder must be a single folder name.")
-    if len({name.casefold() for name in folders.values()}) != len(folders):
-        raise ValueError(f"{path}: the movies, tvshows and downloads folders must differ.")
+    libraries = []
+    for item in _list(raw, "libraries", (), path):
+        if not isinstance(item, dict) or set(item) != {"name", "type", "path"}:
+            raise ValueError(f"{path}: each library needs a name, type and path.")
+        name = item["name"].strip() if isinstance(item["name"], str) else ""
+        if not 0 < len(name) <= 60 or re.search(r"[\x00-\x1f]", name):
+            raise ValueError(f"{path}: library names must be 1 to 60 characters.")
+        if item["type"] not in TYPES:
+            raise ValueError(f"{path}: library {name} must be a movies or tvshows library.")
+        libraries.append({"name": name, "type": item["type"], "path": str(_absolute(item["path"], "libraries", path))})
+    downloads = [str(_absolute(item, "downloads", path)) for item in _list(raw, "downloads", (), path)]
+    folders = [Path(item["path"]) for item in libraries] + [Path(p) for p in downloads]
+    for i, a in enumerate(folders):
+        if a == Path("/"):
+            raise ValueError(f"{path}: / cannot be a library or downloads folder.")
+        for b in folders[i + 1:]:
+            if a == b or a.is_relative_to(b) or b.is_relative_to(a):
+                raise ValueError(f"{path}: {a} and {b} overlap. Each library and downloads folder must be separate.")
+    if len({item["name"].casefold() for item in libraries}) != len(libraries):
+        raise ValueError(f"{path}: library names must be unique.")
+    encoded = raw.get("encodedFolder")
+    if encoded in (None, ""):
+        encoded = str(Path(libraries[0]["path"]).parent / ENCODED_NAME) if libraries else None
+    else:
+        encoded = str(_absolute(encoded, "encodedFolder", path))
+        if any(Path(encoded) == f or Path(encoded).is_relative_to(f) for f in map(Path, downloads)):
+            raise ValueError(f"{path}: the re-encoded copies folder cannot be inside a downloads folder.")
     pairs = []
     for item in _list(raw, "pathMap", (), path):
         if not isinstance(item, dict) or set(item) != {"local", "library"}:
             raise ValueError(f"{path}: pathMap entries need local and library paths.")
-        pairs.append((str(_absolute(item["local"], "pathMap", path)),
-                      str(_absolute(item["library"], "pathMap", path))))
-    emby = [_absolute(item, "embyInstallDirs", path)
-            for item in _list(raw, "embyInstallDirs", DEFAULT_EMBY, path)]
-    return {"mediaRoots": [str(p) for p in roots], "folders": folders,
-            "pathMap": [{"local": a, "library": b} for a, b in pairs],
-            "embyInstallDirs": [str(p) for p in emby]}
+        pairs.append({"local": str(_absolute(item["local"], "pathMap", path)),
+                      "library": str(_absolute(item["library"], "pathMap", path))})
+    emby = [str(_absolute(item, "embyInstallDirs", path)) for item in _list(raw, "embyInstallDirs", DEFAULT_EMBY, path)]
+    return {"libraries": libraries, "downloads": downloads, "encodedFolder": encoded,
+            "pathMap": pairs, "embyInstallDirs": emby}
 
 
 def read(path=CONFIG):
@@ -88,14 +136,6 @@ def read(path=CONFIG):
     except FileNotFoundError:
         raw = {}
     return parse(raw, path)
-
-
-def load(path=CONFIG):
-    config = read(path)
-    return (tuple(Path(p) for p in config["mediaRoots"]),
-            [(item["local"], item["library"]) for item in config["pathMap"]],
-            tuple(Path(p) for p in config["embyInstallDirs"]),
-            config["folders"])
 
 
 def write(raw, path=CONFIG):
@@ -116,36 +156,108 @@ def write(raw, path=CONFIG):
 
 
 def describe(config):
-    """Report which roots are usable so the Settings page can warn about them."""
-    roots = []
-    for root in config["mediaRoots"]:
-        p = Path(root)
-        roots.append({"path": root, "mounted": p.is_mount(),
-                      "folders": {kind: (p / name).is_dir() for kind, name in config["folders"].items()}})
-    return {"config": config, "roots": roots}
+    """Report which folders exist so the Settings page can warn about them."""
+    def state(folder):
+        p = Path(folder)
+        return {"path": folder, "exists": p.is_dir() and not p.is_symlink(), "available": available(p)}
+    return {"config": config,
+            "libraries": [state(item["path"]) for item in config["libraries"]],
+            "downloads": [state(item) for item in config["downloads"]],
+            "encoded": state(config["encodedFolder"]) if config["encodedFolder"] else None}
+
+
+def list_folders(value):
+    folder = _absolute(value, "folder", "browser")
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is not a folder.")
+    entries = []
+    try:
+        with os.scandir(folder) as items:
+            for item in items:
+                if not item.name.startswith(".") and item.is_dir(follow_symlinks=False):
+                    entries.append(item.name)
+    except PermissionError:
+        raise ValueError(f"{folder} cannot be read by this account.") from None
+    return {"path": str(folder), "parent": str(folder.parent) if folder != folder.parent else None,
+            "folders": sorted(entries, key=str.casefold)[:2000], "truncated": len(entries) > 2000}
+
+
+# Values used by the other helpers, in the shapes they need.
+def _apply(config):
+    global CONFIG_DATA, LIBRARIES, DOWNLOADS, ENCODED, PATH_MAP, EMBY_BUNDLES
+    CONFIG_DATA = config
+    LIBRARIES = tuple((Path(item["path"]), item["type"], item["name"]) for item in config["libraries"])
+    DOWNLOADS = tuple(Path(p) for p in config["downloads"])
+    ENCODED = Path(config["encodedFolder"]) if config["encodedFolder"] else None
+    PATH_MAP = [(item["local"], item["library"]) for item in config["pathMap"]]
+    EMBY_BUNDLES = tuple(Path(p) for p in config["embyInstallDirs"])
+
+
+def library_of(path):
+    """The deepest configured library containing path, as (folder, type, name), or None."""
+    path = Path(path)
+    matches = [lib for lib in LIBRARIES if path == lib[0] or path.is_relative_to(lib[0])]
+    return max(matches, key=lambda lib: len(lib[0].parts)) if matches else None
+
+
+def in_downloads(path):
+    path = Path(path)
+    return any(path == d or path.is_relative_to(d) for d in DOWNLOADS)
+
+
+def in_working(path):
+    """True for anything inside a "working" folder directly within a downloads folder."""
+    return any(parent.name == "working" and parent.parent in DOWNLOADS for parent in (Path(path), *Path(path).parents))
+
+
+def available(folder):
+    """A configured folder is usable when it is a real, non-empty folder. An empty
+    folder usually means its filesystem is not mounted, so nothing is written there."""
+    folder = Path(folder)
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return False
+        with os.scandir(folder) as items:
+            return any(True for _ in items)
+    except OSError:
+        return False
+
+
+def managed(path):
+    """True when path is inside a library or downloads folder that is available."""
+    path = Path(path)
+    return any((path == f or path.is_relative_to(f)) and available(f)
+               for f in (*(lib[0] for lib in LIBRARIES), *DOWNLOADS))
 
 
 try:
-    MEDIA_ROOTS, PATH_MAP, EMBY_BUNDLES, FOLDERS = load()
+    _apply(read())
     LOAD_ERROR = None
 except ValueError as error:
     # An invalid file disables media changes but must not stop it being repaired.
-    MEDIA_ROOTS, PATH_MAP, FOLDERS = (), [], dict(DEFAULT_FOLDERS)
-    EMBY_BUNDLES = tuple(Path(p) for p in DEFAULT_EMBY)
+    _apply(parse({}))
     LOAD_ERROR = str(error)
 
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["--show"]:
-            result = describe(parse({}) if LOAD_ERROR else read())
+        args = sys.argv[1:]
+        if args == ["--show"]:
+            result = describe(CONFIG_DATA)
             result["error"] = LOAD_ERROR
-        elif sys.argv[1:] == ["--write"]:
+        elif args == ["--write"]:
             if os.geteuid() != 0:
                 raise ValueError("Saving library settings requires administrative access.")
             result = describe(write(json.loads(sys.stdin.readline(1024 * 1024))))
+        elif len(args) == 2 and args[0] == "--list":
+            result = list_folders(args[1])
+        elif args == ["--exists"]:
+            paths = json.loads(sys.stdin.readline(1024 * 1024))
+            if not isinstance(paths, list) or len(paths) > 200:
+                raise ValueError("Expected a list of paths.")
+            result = {p: isinstance(p, str) and p.startswith("/") and Path(p).is_dir() for p in paths}
         else:
-            raise ValueError("Usage: site_config.py --show | --write")
+            raise ValueError("Usage: site_config.py --show | --write | --list PATH | --exists")
         print(json.dumps({"result": result}))
     except (OSError, ValueError) as error:
         print(json.dumps({"error": str(error)}))

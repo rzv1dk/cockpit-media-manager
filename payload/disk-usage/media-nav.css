@@ -249,7 +249,7 @@
 .proposed-filename { color: var(--storage-link); font-weight: 600; }
 #rename-scope { width: min(100%, 45rem); }
 #format-skips { margin-bottom: 12px; }
-/* Shared panel pieces for Settings and Dedup, in Storage Console style. */
+/* Shared panel pieces for Settings and Deduplication, in Storage Console style. */
 .mm-form { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px 16px; align-items: start; }
 .mm-form > label { color: var(--storage-muted); text-align: right; padding-top: 6px; }
 .mm-form .ctl { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -336,3 +336,56 @@
     .mm-form { grid-template-columns: minmax(0, 1fr); }
     .mm-form .ctl :is(input:not([type=checkbox], [type=radio]), textarea, select) { max-width: none; }
 }
+
+/* ---------- Settings: connections, folder tables, dialogs ---------- */
+.mm-tiles-sec {
+    margin: 18px 0 10px; font-size: 12px; font-weight: 700; color: var(--storage-muted);
+    text-transform: uppercase; letter-spacing: .6px;
+}
+.mm-tiles-sec:first-of-type { margin-top: 0; }
+.mm-connections { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 16px; }
+.mm-connections > section { margin-bottom: 12px; }
+.media-manager .mm-connections > section {
+    min-width: 0; padding: 14px 16px; background: var(--storage-panel); border: 1px solid var(--storage-line);
+    border-radius: 6px; box-shadow: var(--storage-shadow);
+}
+.media-manager .mm-connections > section > h2:first-child {
+    margin: -14px -16px 12px; padding: 12px 16px; border-bottom: 1px solid var(--storage-line-subtle); font-size: 13px;
+}
+.mm-stack { display: flex; flex-direction: column; gap: 6px; }
+.mm-stack > label { color: var(--storage-muted); font-weight: 600; margin-top: 4px; }
+.mm-stack input { width: 100%; box-sizing: border-box; }
+.mm-stack .help, .mm-stack .mm-status { font-size: 12px; color: var(--storage-muted); }
+.mm-stack .mm-status.error { color: var(--storage-danger); }
+.mm-stack .actions { margin-top: 6px; }
+.media-manager main > section > header.mm-panel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.media-manager main > section > header.mm-panel-head h2 { margin: 0; font-size: 13px; }
+.mm-grid input:not([type=checkbox]), .mm-grid select { width: 100%; min-width: 8rem; box-sizing: border-box; }
+.mm-grid td.empty { color: var(--storage-muted); text-align: center; padding: 18px; }
+.mm-inline { display: flex; gap: 8px; align-items: center; max-width: 560px; }
+.mm-inline input { flex: 1; min-width: 0; }
+.mm-savebar {
+    position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+    margin: 0 0 16px; padding: 12px 16px; background: var(--storage-panel);
+    border: 1px solid var(--storage-line); border-radius: 6px; box-shadow: var(--storage-shadow);
+}
+.mm-savebar .mm-status:not(.error) { color: var(--storage-muted); }
+.media-manager dialog {
+    border: 1px solid var(--storage-line); border-radius: 8px; padding: 0; background: var(--storage-panel);
+    color: var(--storage-text); box-shadow: 0 12px 40px #0003; width: min(560px, calc(100vw - 32px));
+}
+.media-manager dialog:has(.mm-dialog.wide) { width: min(980px, calc(100vw - 32px)); }
+.media-manager dialog::backdrop { background: #0f172a66; }
+.mm-dialog { display: flex; flex-direction: column; gap: 10px; padding: 16px; max-height: calc(100vh - 80px); }
+.mm-dialog h2 { margin: 0; font-size: 15px; }
+.mm-dialog .actions { justify-content: flex-end; }
+.mm-dialog .mm-scroll { overflow: auto; max-height: 50vh; }
+.mm-folders {
+    list-style: none; margin: 0; padding: 4px; overflow-y: auto; height: 320px;
+    border: 1px solid var(--storage-line); border-radius: 4px; background: var(--storage-subtle);
+}
+.media-manager main .mm-folder {
+    display: block; width: 100%; text-align: left; padding: 6px 10px; border: 0; background: transparent;
+    color: var(--storage-text); border-radius: 4px; cursor: pointer; min-height: 0;
+}
+.media-manager main .mm-folder:hover { background: var(--storage-selected); color: var(--storage-link); }

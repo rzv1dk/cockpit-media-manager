@@ -1,10 +1,10 @@
-"""Find duplicate media for the Cockpit Dedup page. Reads only; never changes files.
+"""Find duplicate media for the Cockpit Deduplication page. Reads only; never changes files.
 
 Reads one JSON request from standard input and writes JSON lines: progress updates
 as {"progress": ...} and a final {"result": ...} or {"error": ...}.
 
-Request: {"mode": "exact" | "title", "roots": [absolute paths] (optional, defaults
-to the configured media roots), "includeDownloads": bool, "minSize": bytes}
+Request: {"mode": "exact" | "title", "roots": [configured library or downloads
+folders] (optional, defaults to every library), "includeDownloads": bool, "minSize": bytes}
 
 exact: files with identical contents (same size, then SHA-256). Hard links to the
 same file are reported once, because deleting one frees no space.
@@ -46,25 +46,26 @@ def normal(text):
 
 
 def scan_roots(request):
-    configured = [str(p) for p in site_config.MEDIA_ROOTS]
-    roots = request.get("roots") or configured
+    libraries = [str(lib[0]) for lib in site_config.LIBRARIES]
+    configured = libraries + [str(p) for p in site_config.DOWNLOADS]
+    roots = request.get("roots") or libraries + ([str(p) for p in site_config.DOWNLOADS]
+                                                 if request.get("includeDownloads") else [])
     if not isinstance(roots, list) or any(not isinstance(r, str) for r in roots):
         raise ValueError("Choose one or more folders to scan.")
     checked = []
     for value in roots:
+        if value not in configured:
+            raise ValueError(f"{value} is not a configured library or downloads folder. Add it in Settings.")
         root = Path(value)
-        if not root.is_absolute() or root.resolve(strict=True) != root or not root.is_dir():
-            raise ValueError(f"Not a folder without symbolic links: {value}")
-        if not any(root == c or root.is_relative_to(c) for c in map(Path, configured)):
-            raise ValueError(f"{value} is not inside a configured media root. Add the root in Settings.")
+        if root.resolve(strict=True) != root or not site_config.available(root):
+            raise ValueError(f"{value} is missing, empty or a symbolic link.")
         checked.append(root)
     if not checked:
-        raise ValueError("No media roots are configured. Add them in Settings.")
+        raise ValueError("No libraries are configured. Add them in Settings.")
     return checked
 
 
 def walk(roots, include_downloads, min_size, videos_only):
-    downloads = site_config.FOLDERS["downloads"].casefold()
     seen_inodes = set()
     count, last = 0, time.monotonic()
     for root in roots:
@@ -72,8 +73,8 @@ def walk(roots, include_downloads, min_size, videos_only):
         for directory, folders, files in os.walk(root, onerror=None):
             folders[:] = sorted(f for f in folders
                                 if not f.startswith(".") and f not in SKIP_DIRS
-                                and (include_downloads or f.casefold() != downloads))
-            if Path(directory).name == "working" and Path(directory).parent.name.casefold() == downloads:
+                                and (include_downloads or not site_config.in_downloads(Path(directory, f))))
+            if site_config.in_working(directory):
                 folders[:] = []
                 continue
             for name in files:
@@ -101,7 +102,7 @@ def walk(roots, include_downloads, min_size, videos_only):
 def entry(path, info, root_of):
     return {"path": str(path), "size": info.st_size, "mtime": info.st_mtime_ns // 1_000_000_000,
             "fingerprint": fingerprint(info), "root": str(root_of(path)),
-            "inDownloads": site_config.FOLDERS["downloads"].casefold() in (p.casefold() for p in path.parts)}
+            "inDownloads": site_config.in_downloads(path)}
 
 
 def digest(path, limit=None):
@@ -165,16 +166,14 @@ def exact(files, root_of):
 
 def identity(path):
     """Return a movie or episode identity for a video path, or None."""
-    parts = path.parts
-    folders = site_config.FOLDERS
     episode = EPISODE.search(path.stem)
-    lowered = [p.casefold() for p in parts]
     if episode:
         show = None
-        if folders["tvshows"].casefold() in lowered:
-            index = len(lowered) - 1 - lowered[::-1].index(folders["tvshows"].casefold())
-            if index + 1 < len(parts) - 1:
-                show = parts[index + 1]
+        library = site_config.library_of(path)
+        if library and library[1] == "tvshows":
+            relative = path.relative_to(library[0]).parts
+            if len(relative) > 1:
+                show = relative[0]
         show = show or path.stem[:episode.start()]
         match = TITLE_YEAR.match(show)
         name = normal(match[1] if match else show)
@@ -224,7 +223,8 @@ def main(request):
         raise ValueError("Minimum size must be a positive number of bytes.")
     def root_of(path):
         return max((r for r in roots if path.is_relative_to(r)), key=lambda r: len(r.parts))
-    files = list(walk(roots, bool(request.get("includeDownloads")), min_size, mode == "title"))
+    include = bool(request.get("includeDownloads")) or any(root in site_config.DOWNLOADS for root in roots)
+    files = list(walk(roots, include, min_size, mode == "title"))
     emit({"progress": f"Listed {len(files):,} files. Looking for duplicates…"})
     groups = exact(files, root_of) if mode == "exact" else titles(files, root_of)
     groups = sorted((suggest(g, mode) for g in groups), key=lambda g: -g["reclaimable"])

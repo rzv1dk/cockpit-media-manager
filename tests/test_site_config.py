@@ -11,42 +11,88 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 import site_config  # noqa: E402
 
-DEFAULT = {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads"}
+EMPTY = {"libraries": [], "downloads": [], "encodedFolder": None, "pathMap": [], "embyInstallDirs": ["/opt/emby-server"]}
+
 with tempfile.TemporaryDirectory() as folder:
-    config = Path(folder) / "config.json"
-    assert site_config.load(config) == ((), [], (Path("/opt/emby-server"),), DEFAULT)
-    config.write_text(json.dumps({"mediaRoots": ["/srv/media", "/srv/media2"],
-                                  "folders": {"downloads": "Incoming"},
-                                  "pathMap": [{"local": "/srv/media", "library": "/media"}],
-                                  "embyInstallDirs": []}))
-    assert site_config.load(config) == ((Path("/srv/media"), Path("/srv/media2")), [("/srv/media", "/media")], (),
-                                        {**DEFAULT, "downloads": "Incoming"})
-    for bad in ([], {"mediaRoots": ["relative"]}, {"mediaRoots": ["/ok\n/bad"]}, {"mediaRoots": ["/a/../b"]},
-                {"mediaRoots": ["/a", "/a"]}, {"pathMap": [{"local": "/srv"}]}, {"pathMap": ["/srv"]},
-                {"folders": {"movies": "a/b"}}, {"folders": {"movies": ".."}}, {"folders": {"other": "x"}},
-                {"folders": {"movies": "Media", "tvshows": "media"}}, {"unknown": 1}):
+    base = Path(folder).resolve()
+    config = base / "config.json"
+    assert site_config.read(config) == EMPTY
+
+    # Explicit libraries, with the re-encoded folder defaulting beside the first library.
+    config.write_text(json.dumps({
+        "libraries": [{"name": "Movies", "type": "movies", "path": "/srv/a/movies"},
+                      {"name": "Kids", "type": "movies", "path": "/srv/b/kids"},
+                      {"name": "TV", "type": "tvshows", "path": "/srv/a/tv"}],
+        "downloads": ["/srv/a/downloads"],
+        "pathMap": [{"local": "/srv/a", "library": "/media"}], "embyInstallDirs": []}))
+    loaded = site_config.read(config)
+    assert loaded["encodedFolder"] == "/srv/a/.cockpit-encoded" and len(loaded["libraries"]) == 3
+
+    # The earlier format converts to one movies and one TV library per root.
+    config.write_text(json.dumps({"mediaRoots": ["/srv/one", "/srv/two"], "folders": {"downloads": "Incoming"},
+                                  "embyInstallDirs": ["/opt/x"]}))
+    legacy = site_config.read(config)
+    assert [lib["path"] for lib in legacy["libraries"]] == ["/srv/one/movies", "/srv/one/tvshows", "/srv/two/movies", "/srv/two/tvshows"]
+    assert [lib["type"] for lib in legacy["libraries"]] == ["movies", "tvshows", "movies", "tvshows"]
+    assert legacy["downloads"] == ["/srv/one/Incoming", "/srv/two/Incoming"]
+    assert legacy["encodedFolder"] == "/srv/one/.cockpit-encoded" and legacy["embyInstallDirs"] == ["/opt/x"]
+    assert len({lib["name"] for lib in legacy["libraries"]}) == 4
+    config.write_text(json.dumps({"mediaRoots": ["/srv/media"]}))
+    assert [lib["name"] for lib in site_config.read(config)["libraries"]] == ["Movies", "TV Shows"]
+
+    lib = lambda path, kind="movies", name=None: {"name": name or path, "type": kind, "path": path}  # noqa: E731
+    for bad in ([], {"libraries": [lib("relative")]}, {"libraries": [lib("/ok\n/bad")]}, {"libraries": [lib("/a/../b")]},
+                {"libraries": [lib("/a"), lib("/a", name="x")]}, {"libraries": [lib("/a"), lib("/a/b")]},
+                {"libraries": [lib("/a")], "downloads": ["/a/dl"]}, {"libraries": [lib("/")]},
+                {"libraries": [lib("/a", "music")]}, {"libraries": [lib("/a", name="Same"), lib("/b", name="same")]},
+                {"libraries": [{"name": "x", "type": "movies"}]}, {"libraries": [{"name": "  ", "type": "movies", "path": "/a"}]},
+                {"downloads": ["/d"], "encodedFolder": "/d/out"}, {"pathMap": [{"local": "/srv"}]},
+                {"mediaRoots": ["/a"], "folders": {"movies": "a/b"}}, {"unknown": 1}):
         config.write_text(json.dumps(bad))
         try:
-            site_config.load(config)
+            site_config.read(config)
             raise AssertionError(f"accepted {bad}")
         except ValueError:
             pass
-    target = Path(folder) / "etc" / "config.json"
-    saved = site_config.write({"mediaRoots": ["/srv/media"], "folders": {"movies": "Films"}}, target)
-    assert saved["folders"] == {**DEFAULT, "movies": "Films"} and saved["embyInstallDirs"] == ["/opt/emby-server"]
-    assert target.stat().st_mode & 0o777 == 0o644
-    assert json.loads(target.read_text()) == saved
+
+    # Saving validates, writes normalised JSON with mode 0644, and leaves the file alone on error.
+    target = base / "etc" / "config.json"
+    saved = site_config.write({"libraries": [lib("/srv/media/movies", name="Movies")]}, target)
+    assert saved["downloads"] == [] and saved["embyInstallDirs"] == ["/opt/emby-server"]
+    assert target.stat().st_mode & 0o777 == 0o644 and json.loads(target.read_text()) == saved
     before = target.read_text()
     try:
-        site_config.write({"mediaRoots": ["relative"]}, target)
+        site_config.write({"libraries": [lib("relative")]}, target)
         raise AssertionError("wrote an invalid configuration")
     except ValueError:
         assert target.read_text() == before, "an invalid save changed the file"
-    described = site_config.describe(saved)
-    assert described["roots"][0]["path"] == "/srv/media" and set(described["roots"][0]["folders"]) == set(DEFAULT)
+
+    # Folder state, library lookup, downloads and the working folder.
+    movies, tv, downloads = base / "m", base / "t", base / "dl"
+    for d in (movies / "Film (2020)", tv / "Show" / "Season 1", downloads / "working", base / "empty"):
+        d.mkdir(parents=True)
+    site_config._apply(site_config.parse({"libraries": [lib(str(movies), name="M"), lib(str(tv), "tvshows", "T"),
+                                                         lib(str(base / "empty"), name="E")],
+                                          "downloads": [str(downloads)]}))
+    assert site_config.available(movies) and not site_config.available(base / "empty")
+    assert not site_config.available(base / "missing")
+    assert site_config.library_of(tv / "Show" / "Season 1" / "x.mkv")[1] == "tvshows"
+    assert site_config.library_of(base / "elsewhere.mkv") is None
+    assert site_config.in_downloads(downloads / "a.mkv") and not site_config.in_downloads(movies / "a.mkv")
+    assert site_config.in_working(downloads / "working" / "part.mkv") and not site_config.in_working(downloads / "x.mkv")
+    assert site_config.managed(movies / "Film (2020)") and not site_config.managed(base / "empty" / "x")
+    described = site_config.describe(site_config.CONFIG_DATA)
+    assert [s["available"] for s in described["libraries"]] == [True, True, False]
+    listing = site_config.list_folders(str(base))
+    assert {"m", "t", "dl", "empty"} <= set(listing["folders"]) and listing["parent"] == str(base.parent)
+    try:
+        site_config.list_folders(str(base / "missing"))
+        raise AssertionError("listed a missing folder")
+    except ValueError:
+        pass
 
 site = re.compile(r"local-zfs|subvol-\d+|media-hot|Data1|LXC ?\d+|stored on Emby", re.I)
 for path in root.rglob("*"):
     if path.is_file() and not {".git", "tests"} & set(path.relative_to(root).parts) and path.suffix != ".pyc":
         assert not site.search(path.read_text(errors="ignore")), f"site-specific path in {path}"
-print("Site configuration and payload hygiene tests passed.")
+print("Site configuration, earlier-format conversion, folder checks and payload hygiene tests passed.")

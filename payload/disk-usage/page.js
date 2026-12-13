@@ -32,8 +32,10 @@ const confirmAction = document.getElementById("confirm-action");
 const videoTypes = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|mpg|mpeg|wmv|flv|vob|ogv|3gp)$/i;
 const mib = 1024 * 1024;
 const renamePage = document.body.dataset.libraryView === "rename";
-let mediaRoots = [];
-let downloadsFolder = "downloads";
+let libraryFolders = [];
+let downloadFolders = [];
+let encodedFolder = null;
+const insideFolder = (path, folder) => path.startsWith(`${folder.replace(/\/+$/, "")}/`);
 let running = null;
 let settingsFile;
 let pendingAction = null;
@@ -128,9 +130,10 @@ function fileActions(controls, file, row) {
     controls.append(remove);
     if (!videoTypes.test(file.path)) return;
     if (renamePage) {
-        if (mediaRoots.some(root => file.path.startsWith(`${root.replace(/\/+$/, "")}/`)) &&
-            !file.path.split("/").some(part => [downloadsFolder, "_scripts", ".cockpit-originals", ".cockpit-encoded"]
-                .some(name => name.toLowerCase() === part.toLowerCase()))) {
+        if (libraryFolders.some(folder => insideFolder(file.path, folder)) &&
+            !downloadFolders.some(folder => insideFolder(file.path, folder)) &&
+            !file.path.split("/").some(part => ["_scripts", ".cockpit-originals", ".cockpit-encoded"]
+                .includes(part.toLowerCase()))) {
             const rename = text("button", "Rename…");
             rename.type = "button";
             rename.addEventListener("click", () => openRename(file, row));
@@ -462,21 +465,25 @@ dialog.addEventListener("close", async () => {
 
 async function loadMediaRoots() {
     try {
-        const config = await cockpit.file("/etc/cockpit-media-manager/config.json", { syntax: JSON }).read();
-        mediaRoots = Array.isArray(config?.mediaRoots)
-            ? config.mediaRoots.filter(root => typeof root === "string" && root.startsWith("/"))
-            : [];
-        const name = config?.folders?.downloads;
-        downloadsFolder = typeof name === "string" && name && !name.includes("/") ? name : "downloads";
+        const output = await cockpit.spawn(["/usr/bin/python3", "-I",
+            "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py", "--show"], { err: "message" });
+        const reply = JSON.parse(output.trim().split("\n").at(-1));
+        if (reply.error) throw new Error(reply.error);
+        const config = reply.result.config;
+        libraryFolders = config.libraries.map(library => library.path);
+        downloadFolders = config.downloads;
+        encodedFolder = config.encodedFolder;
     } catch (error) {
-        mediaRoots = [];
+        libraryFolders = [];
+        downloadFolders = [];
+        encodedFolder = null;
         console.warn("Media Manager configuration unavailable", error);
     }
 }
 
 async function loadSettings() {
     await loadMediaRoots();
-    paths.value = [...mediaRoots, "/"].join("\n");
+    paths.value = (libraryFolders.length ? [...libraryFolders, ...downloadFolders] : ["/"]).join("\n");
     try {
         const user = await cockpit.user();
         settingsFile = cockpit.file(`${user.home}/.local/share/cockpit-disk-usage-settings.json`,
@@ -553,9 +560,9 @@ async function openEncode(file) {
     document.getElementById("encode-path").textContent = file.path;
     const note = document.getElementById("replace-note");
     note.hidden = false;
-    note.textContent = mediaRoots.length
-        ? `A separate output will be saved in ${mediaRoots[0].replace(/\/+$/, "")}/.cockpit-encoded.`
-        : "No media roots are configured, so a separate output cannot be saved.";
+    note.textContent = encodedFolder
+        ? `A separate output will be saved in ${encodedFolder}.`
+        : "No libraries are configured, so a separate output cannot be saved. Add them in Settings.";
     replaceSource.checked = false;
     replaceSource.disabled = true;
     enqueueButton.disabled = true;

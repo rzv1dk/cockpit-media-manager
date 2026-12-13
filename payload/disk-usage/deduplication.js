@@ -1,6 +1,6 @@
 "use strict";
 
-const DEDUP = "/usr/local/libexec/cockpit-disk-usage-queue/dedup.py";
+const DEDUPLICATION = "/usr/local/libexec/cockpit-disk-usage-queue/deduplication.py";
 const SITE_CONFIG = "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py";
 const ACTIONS = "/usr/local/libexec/cockpit-disk-usage-actions";
 const $ = id => document.getElementById(id);
@@ -50,18 +50,21 @@ async function loadRoots() {
         const process = cockpit.spawn(["/usr/bin/python3", "-I", SITE_CONFIG, "--show"], { err: "message" });
         const reply = JSON.parse((await process).trim().split("\n").at(-1));
         if (reply.error) throw new Error(reply.error);
-        const roots = reply.result.config.mediaRoots;
+        const { libraries, downloads } = reply.result.config;
         box.replaceChildren();
-        if (!roots.length) {
-            box.append(el("span", { class: "help", text: "No media roots are configured. Add them under Settings, Library folders." }));
+        if (!libraries.length && !downloads.length) {
+            box.append(el("span", { class: "help", text: "No libraries are configured. Add them under Settings, Library folders." }));
             $("start").disabled = true;
             return;
         }
-        for (const root of roots) {
-            box.append(el("label", { class: "check" },
-                el("input", { type: "checkbox", name: "root", value: root, checked: true }),
-                el("span", { class: "mono", text: root })));
+        const option = (path, label, checked) => el("label", { class: "check" },
+            el("input", { type: "checkbox", name: "root", value: path, checked }),
+            el("span", { text: label }), el("span", { class: "help mono", text: path }));
+        for (const library of libraries) {
+            const kind = library.type === "tvshows" ? "TV shows" : "Movies";
+            box.append(option(library.path, library.name.toLowerCase() === kind.toLowerCase() ? library.name : `${library.name} · ${kind}`, true));
         }
+        for (const folder of downloads) box.append(option(folder, "Downloads", false));
     } catch (error) {
         box.replaceChildren(el("span", { class: "help", text: `Could not read media roots: ${error.message}` }));
     }
@@ -127,7 +130,6 @@ $("dedup-form").addEventListener("submit", async event => {
     const request = {
         mode: document.querySelector("input[name=mode]:checked").value,
         roots,
-        includeDownloads: $("include-downloads").checked,
         minSize: Number($("min-size").value),
     };
     busy = true;
@@ -135,7 +137,7 @@ $("dedup-form").addEventListener("submit", async event => {
     selected.clear();
     setStatus("action-status", "");
     setStatus("scan-status", "Starting scan…");
-    scanProcess = cockpit.spawn(["/usr/bin/python3", DEDUP], { err: "message" });
+    scanProcess = cockpit.spawn(["/usr/bin/python3", DEDUPLICATION], { err: "message" });
     controls();
     let pending = "", reply = null;
     scanProcess.stream(chunk => {
@@ -148,14 +150,14 @@ $("dedup-form").addEventListener("submit", async event => {
                 if (data.progress) setStatus("scan-status", data.progress);
                 else reply = data;
             } catch {
-                reply = { error: "The dedup helper returned an invalid response." };
+                reply = { error: "The deduplication helper returned an invalid response." };
             }
         }
     });
     scanProcess.input(`${JSON.stringify(request)}\n`);
     try {
         await scanProcess;
-        if (!reply || reply.error) throw new Error(reply?.error || "No response from the dedup helper.");
+        if (!reply || reply.error) throw new Error(reply?.error || "No response from the deduplication helper.");
         groups = reply.result.groups;
         scanned = reply.result.scanned;
         setStatus("scan-status", `Scan finished: ${groups.length.toLocaleString()} duplicate groups.`);

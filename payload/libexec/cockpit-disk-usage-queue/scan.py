@@ -105,7 +105,7 @@ def scan(paths, limit, ranking, filters, progress=None):
                 if info.st_dev != device or not stat.S_ISREG(info.st_mode):
                     continue
                 scanned += 1
-                if view == "downloads" and (site_config.FOLDERS["downloads"] not in Path(path).parts or "working" in Path(path).parts):
+                if view == "downloads" and (not site_config.in_downloads(path) or site_config.in_working(path)):
                     continue
                 if contains and contains not in path.casefold():
                     continue

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import library_naming as naming
 import queue
@@ -31,7 +32,7 @@ FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
 }
-EXCLUDED = {site_config.FOLDERS["downloads"], "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+EXCLUDED = {"_scripts", ".cockpit-encoded", ".cockpit-originals"}
 EMBY_URL = "http://127.0.0.1:8096"
 TITLE_YEAR = re.compile(r"(.+) \((\d{4})\)")
 EPISODE = re.compile(r"(.+) \((\d{4})\) - (S(\d+)E(\d+)(?:-E\d+)?) - (.+)", re.I)
@@ -89,7 +90,7 @@ def formats(request):
 
 
 def validate_source(source, root):
-    if (not root.parent.is_mount() or not source.is_relative_to(root)
+    if (not site_config.available(root) or not source.is_relative_to(root) or site_config.in_downloads(source)
             or source.resolve(strict=True) != source or naming.ignored(source.parent)
             or EXCLUDED.intersection(part.casefold() for part in source.relative_to(root).parts)
             or source.suffix.lower() not in naming.VIDEO_EXTENSIONS
@@ -183,8 +184,7 @@ def records(moves):
 def scan(request):
     templates = formats(request)
     selection = request.get("libraries")
-    roots = {str(mount / site_config.FOLDERS[kind]): (mount / site_config.FOLDERS[kind], kind)
-             for mount in queue.MEDIA for kind in DEFAULTS}
+    roots = {str(folder): (folder, kind) for folder, kind, _ in site_config.LIBRARIES if site_config.available(folder)}
     if (not isinstance(selection, list) or not selection
             or any(not isinstance(item, str) or item not in roots for item in selection)):
         raise ValueError("Select at least one movie or TV library.")
@@ -193,7 +193,7 @@ def scan(request):
         scope = Path(scope)
         if (not scope.is_absolute() or scope.resolve(strict=True) != scope or not scope.is_dir()
                 or not any(scope.is_relative_to(roots[selected][0]) for selected in selection)
-                or EXCLUDED.intersection(part.casefold() for part in scope.parts)):
+                or EXCLUDED.intersection(part.casefold() for part in scope.parts) or site_config.in_downloads(scope)):
             raise ValueError("Choose a real folder inside one of the selected libraries.")
     inventories = []
     skipped = Counter()
@@ -201,7 +201,7 @@ def scan(request):
         root, kind = roots[selected]
         if scope and not scope.is_relative_to(root):
             continue
-        if not root.parent.is_mount() or not root.is_dir() or naming.ignored(root):
+        if not site_config.available(root) or naming.ignored(root):
             skipped[f"Unavailable or excluded library: {root}"] += 1
             continue
         # The maintained inventory reports ignored subtrees to stdout; keep the
@@ -269,7 +269,7 @@ def apply(request):
         item = preview["entries"][identity]
         try:
             source, root, kind = Path(item["source"]), Path(item["root"]), item["kind"]
-            if kind not in DEFAULTS or root not in {mount / site_config.FOLDERS[kind] for mount in queue.MEDIA}:
+            if kind not in DEFAULTS or (root, kind) not in {(folder, k) for folder, k, _ in site_config.LIBRARIES}:
                 raise ValueError("Invalid library scope.")
             with closing(queue.connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
@@ -302,10 +302,48 @@ def emby_url(value):
     return value.rstrip("/")
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def emby_libraries(server, key):
+    """Read Emby's libraries (name, type and folders as Emby sees them). Read-only."""
+    base = server.rstrip("/")
+    if not base.endswith("/emby"):
+        base += "/emby"
+    request = Request(f"{base}/Library/VirtualFolders", headers={"X-Emby-Token": key, "Accept": "application/json"})
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(request, timeout=20) as response:
+            body = response.read(4 * 1024 * 1024 + 1)
+    except (OSError, ValueError):
+        raise ValueError("Emby did not return its libraries. Check the Emby connection.") from None
+    if len(body) > 4 * 1024 * 1024:
+        raise ValueError("Emby returned too much data.")
+    data = json.loads(body)
+    if not isinstance(data, list):
+        raise ValueError("Emby returned an unexpected library list.")
+    libraries = []
+    for item in data[:200]:
+        if not isinstance(item, dict):
+            continue
+        locations = [loc for loc in item.get("Locations") or [] if isinstance(loc, str) and loc.startswith("/")][:50]
+        kind = item.get("CollectionType")
+        libraries.append({"name": str(item.get("Name") or "Library")[:60],
+                          "type": kind if kind in ("movies", "tvshows") else (kind or "mixed"),
+                          "locations": locations})
+    return libraries
+
+
 def emby_connection(action, request):
     saved = read(SETTINGS, {})
     if action == "emby-settings":
         return {"server": saved.get("embyUrl") or EMBY_URL, "key": bool(saved.get("embyKey"))}
+    if action == "emby-libraries":
+        if not saved.get("embyKey"):
+            raise ValueError("Save an Emby connection first.")
+        return {"libraries": emby_libraries(saved.get("embyUrl") or EMBY_URL, saved["embyKey"])}
     server = emby_url(request.get("server"))
     key = request.get("key") or (saved.get("embyKey") if server == (saved.get("embyUrl") or EMBY_URL) else None)
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", key):
@@ -325,9 +363,9 @@ def main(request):
     if action == "settings":
         saved = read(SETTINGS, {})
         return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey")),
-                "libraries": [{"path": str(mount / site_config.FOLDERS[kind]), "kind": kind, "root": str(mount)}
-                              for mount in queue.MEDIA for kind in DEFAULTS]}
-    if action in {"emby-settings", "emby-test", "emby-save"}:
+                "libraries": [{"path": str(folder), "kind": kind, "name": name, "available": site_config.available(folder)}
+                              for folder, kind, name in site_config.LIBRARIES]}
+    if action in {"emby-settings", "emby-test", "emby-save", "emby-libraries"}:
         return emby_connection(action, request)
     if action == "save":
         saved = read(SETTINGS, {})

@@ -15,113 +15,157 @@
     <header>
       <div>
         <h1>Settings</h1>
-        <p>Library folders and connections to Emby, qBittorrent and Prowlarr.</p>
+        <p>Connections to Emby, qBittorrent and Prowlarr, and the library folders Media Manager works in.</p>
       </div>
     </header>
 
-    <p id="admin-banner" class="mm-banner warn" hidden>Turn on administrative access in Cockpit's top bar to change library folders. Connections are saved for your account and need no administrative access.</p>
+    <div class="mm-tiles-sec">Connections</div>
+    <div class="mm-connections">
+      <section id="emby-panel" aria-labelledby="emby-heading">
+        <h2 id="emby-heading">Emby</h2>
+        <form id="emby-form" class="mm-stack" autocomplete="off" data-service="emby">
+          <label for="emby-url">Server URL</label>
+          <input id="emby-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:8096">
+          <label for="emby-key">API key</label>
+          <input id="emby-key" type="password" maxlength="128" autocomplete="new-password">
+          <span class="help">Emby Dashboard, Advanced, API Keys. Used to import libraries and by Rename to match titles.</span>
+          <div class="actions">
+            <button type="button" data-action="test">Test</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+          <span class="mm-status" role="status"></span>
+        </form>
+      </section>
 
-    <section id="library-panel" aria-labelledby="library-heading">
-      <h2 id="library-heading">Library folders</h2>
-      <p id="library-error" class="mm-banner bad" hidden></p>
-      <form id="library-form" class="mm-form" autocomplete="off">
-        <label for="media-roots">Media roots</label>
+      <section id="qbittorrent-panel" aria-labelledby="qbittorrent-heading">
+        <h2 id="qbittorrent-heading">qBittorrent</h2>
+        <form id="qbittorrent-form" class="mm-stack" autocomplete="off" data-service="qbittorrent">
+          <label for="qbittorrent-url">Server URL</label>
+          <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:8080">
+          <label for="qbittorrent-key">API key</label>
+          <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password">
+          <span class="help" data-role="mode"></span>
+          <span class="help">qBittorrent 5.2 or newer: Options, Web UI, API key.</span>
+          <div class="actions">
+            <button type="button" data-action="test">Test</button>
+            <button class="primary" type="submit">Save</button>
+            <button type="button" data-action="restore" hidden>Use built-in</button>
+          </div>
+          <span class="mm-status" role="status"></span>
+        </form>
+      </section>
+
+      <section id="prowlarr-panel" aria-labelledby="prowlarr-heading">
+        <h2 id="prowlarr-heading">Prowlarr</h2>
+        <form id="prowlarr-form" class="mm-stack" autocomplete="off" data-service="prowlarr">
+          <label for="prowlarr-url">Server URL</label>
+          <input id="prowlarr-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:9696">
+          <label for="prowlarr-key">API key</label>
+          <input id="prowlarr-key" type="password" maxlength="32" autocomplete="new-password">
+          <span class="help">Prowlarr Settings, General, Security: the 32-character key.</span>
+          <div class="actions">
+            <button type="button" data-action="test">Test</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+          <span class="mm-status" role="status"></span>
+        </form>
+      </section>
+    </div>
+    <p class="note">Connections are saved for your Cockpit account. Saved keys are never shown again. Use HTTPS where you can: HTTP sends API keys unencrypted.</p>
+
+    <div class="mm-tiles-sec">Library folders</div>
+    <p id="admin-banner" class="mm-banner warn" hidden>Turn on administrative access in Cockpit's top bar to change library folders.</p>
+    <p id="library-error" class="mm-banner bad" hidden></p>
+
+    <section id="libraries-panel" aria-labelledby="libraries-heading">
+      <header class="mm-panel-head">
+        <h2 id="libraries-heading">Libraries</h2>
+        <span class="mm-spacer"></span>
+        <button type="button" id="import-emby" data-needs-admin>Import from Emby…</button>
+        <button type="button" id="add-library" data-needs-admin>Add folder…</button>
+      </header>
+      <p class="note">Movie and TV folders that Media Manager may scan, rename, re-encode and deduplicate. A folder that is missing or empty, for example because its disk is not mounted, is left alone.</p>
+      <table class="mm-grid">
+        <thead><tr><th>Name</th><th>Type</th><th>Folder</th><th>Status</th><th></th></tr></thead>
+        <tbody id="library-rows"></tbody>
+      </table>
+    </section>
+
+    <section id="downloads-panel" aria-labelledby="downloads-heading">
+      <header class="mm-panel-head">
+        <h2 id="downloads-heading">Downloads folders</h2>
+        <span class="mm-spacer"></span>
+        <button type="button" id="add-download" data-needs-admin>Add folder…</button>
+      </header>
+      <p class="note">Files here are never renamed or replaced, and a <code>working</code> folder directly inside is never changed. Deduplication includes them only when you select them.</p>
+      <table class="mm-grid">
+        <thead><tr><th>Folder</th><th>Status</th><th></th></tr></thead>
+        <tbody id="download-rows"></tbody>
+      </table>
+    </section>
+
+    <section id="advanced-panel" aria-labelledby="advanced-heading">
+      <h2 id="advanced-heading">Advanced</h2>
+      <div class="mm-form">
+        <label for="encoded-folder">Re-encoded copies</label>
         <div class="ctl">
-          <textarea id="media-roots" rows="3" spellcheck="false" placeholder="/srv/media"></textarea>
-          <span class="help">One mounted filesystem per line. Media Manager only changes files inside these roots. Re-encoded copies are saved in <code>.cockpit-encoded</code> in the first root.</span>
-        </div>
-        <label for="folder-movies">Movies folder</label>
-        <div class="ctl">
-          <input id="folder-movies" required maxlength="100" spellcheck="false">
-          <span class="help">Folder name inside each media root.</span>
-        </div>
-        <label for="folder-tvshows">TV shows folder</label>
-        <div class="ctl"><input id="folder-tvshows" required maxlength="100" spellcheck="false"></div>
-        <label for="folder-downloads">Downloads folder</label>
-        <div class="ctl">
-          <input id="folder-downloads" required maxlength="100" spellcheck="false">
-          <span class="help">Files here are treated as downloads: they are not renamed or replaced, and <code>working</code> inside it is never changed.</span>
+          <div class="mm-inline">
+            <input id="encoded-folder" spellcheck="false" data-needs-admin>
+            <button type="button" id="browse-encoded" data-needs-admin>Browse…</button>
+          </div>
+          <span class="help">Where Encode saves separate copies. Leave empty for <code>.cockpit-encoded</code> beside the first library.</span>
         </div>
         <label for="path-map">Emby path mappings</label>
         <div class="ctl">
-          <textarea id="path-map" rows="3" spellcheck="false" placeholder="/srv/media | /media"></textarea>
-          <span class="help">Optional. One <code>local path | path in Emby</code> pair per line, for when Emby sees the same files under a different path.</span>
+          <textarea id="path-map" rows="3" spellcheck="false" placeholder="/srv/media | /media" data-needs-admin></textarea>
+          <span class="help">One <code>local path | path in Emby</code> pair per line, when Emby sees the same files under another path, for example in a container. Used when importing libraries and matching titles.</span>
         </div>
         <label for="emby-dirs">Emby install folders</label>
         <div class="ctl">
-          <textarea id="emby-dirs" rows="2" spellcheck="false" placeholder="/opt/emby-server"></textarea>
-          <span class="help">Optional. Emby Server folders whose bundled ffmpeg and ffprobe may be used when they are not installed separately.</span>
+          <textarea id="emby-dirs" rows="2" spellcheck="false" placeholder="/opt/emby-server" data-needs-admin></textarea>
+          <span class="help">Emby Server folders whose bundled ffmpeg and ffprobe may be used when they are not installed separately.</span>
         </div>
-        <div class="full">
-          <table class="mm-grid" id="root-status" hidden>
-            <thead><tr><th>Media root</th><th>Mounted</th><th>Movies</th><th>TV shows</th><th>Downloads</th></tr></thead>
-            <tbody></tbody>
-          </table>
-        </div>
-        <div class="full actions">
-          <button id="save-library" class="primary" type="submit">Save library folders</button>
-          <span id="library-status" class="mm-status" role="status"></span>
-        </div>
-      </form>
+      </div>
     </section>
 
-    <section id="emby-panel" aria-labelledby="emby-heading">
-      <h2 id="emby-heading">Emby</h2>
-      <form id="emby-form" class="mm-form" autocomplete="off" data-service="emby">
-        <label for="emby-url">Server URL</label>
-        <div class="ctl"><input id="emby-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:8096"></div>
-        <label for="emby-key">API key</label>
-        <div class="ctl">
-          <input id="emby-key" type="password" maxlength="128" autocomplete="new-password">
-          <span class="help">Create one in Emby under Dashboard, Advanced, API Keys. Used by Rename to match titles and episodes.</span>
-        </div>
-        <div class="full actions">
-          <button type="button" data-action="test">Test connection</button>
-          <button class="primary" type="submit">Save connection</button>
-          <span class="mm-status" role="status"></span>
-        </div>
-      </form>
-    </section>
+    <div class="mm-savebar">
+      <button id="save-library" class="primary" type="button" data-needs-admin>Save library folders</button>
+      <button id="revert-library" type="button">Discard changes</button>
+      <span id="library-status" class="mm-status" role="status"></span>
+    </div>
 
-    <section id="qbittorrent-panel" aria-labelledby="qbittorrent-heading">
-      <h2 id="qbittorrent-heading">qBittorrent</h2>
-      <form id="qbittorrent-form" class="mm-form" autocomplete="off" data-service="qbittorrent">
-        <label for="qbittorrent-url">Server URL</label>
-        <div class="ctl">
-          <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:8080">
-          <span class="help" data-role="mode"></span>
+    <dialog id="browser" aria-labelledby="browser-heading">
+      <form method="dialog" class="mm-dialog">
+        <h2 id="browser-heading">Choose a folder</h2>
+        <div class="mm-inline">
+          <button type="button" id="browser-up" aria-label="Parent folder">↑</button>
+          <input id="browser-path" spellcheck="false" aria-label="Folder path">
+          <button type="button" id="browser-go">Go</button>
         </div>
-        <label for="qbittorrent-key">API key</label>
-        <div class="ctl">
-          <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password">
-          <span class="help">Requires qBittorrent 5.2 or newer (Options, Web UI, API key). Use HTTPS to encrypt the key in transit.</span>
-        </div>
-        <div class="full actions">
-          <button type="button" data-action="test">Test connection</button>
-          <button class="primary" type="submit">Save connection</button>
-          <button type="button" data-action="restore" hidden>Use built-in connection</button>
-          <span class="mm-status" role="status"></span>
+        <ul id="browser-list" class="mm-folders"></ul>
+        <p id="browser-status" class="mm-status" role="status"></p>
+        <div class="actions">
+          <button value="cancel" type="submit">Cancel</button>
+          <button value="choose" class="primary" type="submit" id="browser-choose">Use this folder</button>
         </div>
       </form>
-    </section>
+    </dialog>
 
-    <section id="prowlarr-panel" aria-labelledby="prowlarr-heading">
-      <h2 id="prowlarr-heading">Prowlarr</h2>
-      <form id="prowlarr-form" class="mm-form" autocomplete="off" data-service="prowlarr">
-        <label for="prowlarr-url">Server URL</label>
-        <div class="ctl"><input id="prowlarr-url" type="url" maxlength="1000" required placeholder="http://127.0.0.1:9696"></div>
-        <label for="prowlarr-key">API key</label>
-        <div class="ctl">
-          <input id="prowlarr-key" type="password" maxlength="32" autocomplete="new-password">
-          <span class="help">The 32-character key from Prowlarr under Settings, General, Security.</span>
-        </div>
-        <div class="full actions">
-          <button type="button" data-action="test">Test connection</button>
-          <button class="primary" type="submit">Save connection</button>
-          <span class="mm-status" role="status"></span>
+    <dialog id="emby-import" aria-labelledby="emby-import-heading">
+      <form method="dialog" class="mm-dialog wide">
+        <h2 id="emby-import-heading">Import libraries from Emby</h2>
+        <p class="note">Emby's folders are translated to local paths with the Emby path mappings in Advanced. Only movie and TV folders found on this server can be added.</p>
+        <div class="mm-scroll"><table class="mm-grid">
+          <thead><tr><th></th><th>Emby library</th><th>Type</th><th>Folder on this server</th><th>Status</th></tr></thead>
+          <tbody id="emby-rows"></tbody>
+        </table></div>
+        <p id="emby-import-status" class="mm-status" role="status"></p>
+        <div class="actions">
+          <button value="cancel" type="submit">Cancel</button>
+          <button value="add" class="primary" type="submit" id="emby-add">Add selected</button>
         </div>
       </form>
-    </section>
+    </dialog>
   </main>
 </body>
 </html>

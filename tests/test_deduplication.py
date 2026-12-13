@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Simulated Dedup tests on temporary files: nothing outside a temporary folder is read or changed."""
+"""Simulated deduplication tests on temporary files: nothing outside a temporary folder is read or changed."""
 import io
 import json
 import os
@@ -12,7 +12,7 @@ root = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 import site_config  # noqa: E402
-import dedup  # noqa: E402
+import deduplication as dedup  # noqa: E402
 
 with tempfile.TemporaryDirectory() as folder:
     media = Path(folder).resolve() / "media"
@@ -33,7 +33,10 @@ with tempfile.TemporaryDirectory() as folder:
     (media / "tvshows/Severance/Season 1/severance.s01e01.720p.mkv").write_bytes(b"b" * 4096)
     (media / "tvshows/Severance/Season 1/Severance - S01E02.mkv").write_bytes(b"c" * 2048)
 
-    site_config.MEDIA_ROOTS = (media,)
+    site_config._apply(site_config.parse({
+        "libraries": [{"name": "Movies", "type": "movies", "path": str(media / "movies")},
+                      {"name": "TV", "type": "tvshows", "path": str(media / "tvshows")}],
+        "downloads": [str(media / "downloads")]}))
     def run(request):
         with redirect_stdout(io.StringIO()):
             return dedup.main(request)
@@ -45,7 +48,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert result["reclaimable"] == len(big)
     assert sum(f["keep"] for f in result["groups"][0]["files"]) == 1
 
-    result = run({"mode": "exact", "minSize": 1, "includeDownloads": True})
+    result = run({"mode": "exact", "minSize": 1, "roots": [str(media / "movies"), str(media / "downloads")]})
     files = {Path(f["path"]).relative_to(media).as_posix(): f for f in result["groups"][0]["files"]}
     assert "downloads/Arrival (2016).mkv" in files and "downloads/working/partial.mkv" not in files
     assert not files["downloads/Arrival (2016).mkv"]["keep"], "a library copy should be kept over a download"
@@ -59,17 +62,20 @@ with tempfile.TemporaryDirectory() as folder:
     result = run({"mode": "exact", "minSize": 10 * 1024 * 1024})
     assert result["groups"] == []
 
+    result = run({"mode": "exact", "minSize": 1, "includeDownloads": True})
+    assert any(f["inDownloads"] for g in result["groups"] for f in g["files"])
+
     for bad in ({"mode": "nope"}, {"mode": "exact", "roots": ["/etc"]}, {"mode": "exact", "roots": ["relative"]},
-                {"mode": "exact", "minSize": 0}):
+                {"mode": "exact", "roots": [str(media)]}, {"mode": "exact", "minSize": 0}):
         try:
             run(bad)
             raise AssertionError(f"accepted {bad}")
         except (ValueError, OSError):
             pass
-    site_config.MEDIA_ROOTS = ()
+    site_config._apply(site_config.parse({}))
     try:
         run({"mode": "exact"})
         raise AssertionError("scanned with no roots")
     except ValueError:
         pass
-print("Dedup identical-file, hard link, downloads, same-title, size and folder validation tests passed.")
+print("Deduplication identical-file, hard link, downloads, same-title, size and folder validation tests passed.")

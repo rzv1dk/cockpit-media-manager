@@ -14,10 +14,7 @@ import sys
 import tempfile
 
 
-try:
-    from site_config import EMBY_BUNDLES as BUNDLES, FOLDERS
-except ImportError:
-    BUNDLES, FOLDERS = (Path("/opt/emby-server"),), {"downloads": "downloads"}
+from site_config import EMBY_BUNDLES as BUNDLES, in_working
 KNOWN = {None, "", "unknown", "unspecified", "reserved", "N/A", "0:1"}
 COLOR = {"color_range": "-color_range", "color_space": "-colorspace",
          "color_primaries": "-color_primaries", "color_transfer": "-color_trc"}
@@ -62,8 +59,8 @@ def check_path(path):
     for parent in (path, *path.parents):
         if parent.is_symlink() or (parent.is_dir() and (parent / ".ignore").exists()):
             raise ValueError(f"excluded path: {parent}")
-        if parent.name == "working" and parent.parent.name == FOLDERS["downloads"]:
-            raise ValueError(f"excluded path: {parent}")
+    if in_working(path):
+        raise ValueError(f"excluded path: {path}")
 
 
 def supported_video(info):

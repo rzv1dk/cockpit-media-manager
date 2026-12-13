@@ -8,48 +8,53 @@ The updater downloads stable releases from this repository, verifies the archive
 
 ## Pages
 
-Media Manager uses the same layout as Storage Console: a sidebar grouped into **Library** (Encode, Rename, Audio Languages, Dedup), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
+Media Manager uses the same layout as Storage Console: a sidebar grouped into **Library** (Encode, Rename, Audio Languages, Deduplication), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
 
-- **Dedup** finds duplicate media in the configured media roots. *Identical files* compares sizes and then SHA-256 hashes, reporting hard links to the same file only once. *Same title* groups video files that look like the same movie (`Title (Year)`) or TV episode (`Show SxxEyy`), for example two qualities. One file per group is suggested to keep: the oldest copy outside downloads for identical files, or the largest file for the same title. You select the copies to delete and confirm. Each group always keeps at least one file, and a file that changed since the scan or has a queued encode is not deleted. Scans only read files.
-- **Settings** holds the library folders and the Emby, qBittorrent and Prowlarr connections in one place (see below).
+- **Deduplication** finds duplicate media in the libraries you choose, and in downloads folders when you select them. *Identical files* compares sizes and then SHA-256 hashes, reporting hard links to the same file only once. *Same title* groups video files that look like the same movie (`Title (Year)`) or TV episode (`Show SxxEyy`), for example two qualities. One file per group is suggested to keep: the oldest copy outside downloads for identical files, or the largest file for the same title. You select the copies to delete and confirm. Each group always keeps at least one file, and a file that changed since the scan or has a queued encode is not deleted. Scans only read files.
+- **Settings** holds the Emby, qBittorrent and Prowlarr connections and the library folders (see below).
 
 ## Settings
 
-**Library folders** are saved to `/etc/cockpit-media-manager/config.json` and need Cockpit administrative access. Connections need no administrative access and are saved for the signed-in Cockpit user:
+### Connections
+
+Emby, qBittorrent and Prowlarr each have a **Server URL** and **API key**, with **Test** and **Save**. Connections need no administrative access and are saved for the signed-in Cockpit user. Saved keys are never shown again. Use HTTPS where possible: HTTP sends API keys unencrypted, and the page asks before using it.
 
 | Connection | Saved in | Used by |
 |---|---|---|
-| Emby (URL and API key) | `~/.local/state/cockpit-media-rename/formats.json` | Rename, to match titles and episodes |
-| qBittorrent (URL and API key, or the built-in connection) | `~/.config/cockpit-qbittorrent/connection.json` | qBittorrent page |
-| Prowlarr (URL and API key) | `~/.config/cockpit-prowlarr/connection.json` | Prowlarr page |
+| Emby | `~/.local/state/cockpit-media-rename/formats.json` | Importing libraries; Rename, to match titles and episodes |
+| qBittorrent (or the built-in connection) | `~/.config/cockpit-qbittorrent/connection.json` | qBittorrent page |
+| Prowlarr | `~/.config/cockpit-prowlarr/connection.json` | Prowlarr page |
 
-Each connection can be tested before it is saved, and saved keys are never shown again. Use HTTPS where possible; HTTP sends API keys unencrypted, and the page asks before using it.
+### Library folders
 
-The library settings file looks like this:
+Saving library folders needs Cockpit administrative access. They are stored in `/etc/cockpit-media-manager/config.json`.
+
+- **Libraries** are the movie and TV folders Media Manager may scan, rename, re-encode and deduplicate. Each has a name, a type (Movies or TV shows) and its own folder, so libraries can live anywhere: for example Movies, Kids Movies and 4K Movies on different disks. Add them with **Add folder…**, which opens a folder browser, or **Import from Emby…**, which reads Emby's libraries, translates Emby's folders to local paths using the Emby path mappings, and offers the movie and TV folders found on this server. Mixed-content libraries need a type before they are added; other library types such as music are not offered.
+- **Downloads folders** are never renamed or replaced, and a `working` folder directly inside one is never changed.
+- **Advanced:** where Encode saves separate re-encoded copies (default `.cockpit-encoded` beside the first library), Emby path mappings (`local path | path in Emby`, for when Emby sees the same files under another path, such as in a container), and Emby install folders whose bundled `ffmpeg` and `ffprobe` may be used.
+
+Folders must not overlap. A library or downloads folder that is missing or empty is shown as such and left alone, because an empty folder usually means its disk is not mounted.
 
 ```json
 {
-  "mediaRoots": ["/srv/media"],
-  "folders": {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads"},
+  "libraries": [
+    {"name": "Movies", "type": "movies", "path": "/srv/media/movies"},
+    {"name": "TV Shows", "type": "tvshows", "path": "/srv/media/tvshows"}
+  ],
+  "downloads": ["/srv/media/downloads"],
+  "encodedFolder": "/srv/media/.cockpit-encoded",
   "pathMap": [{"local": "/srv/media", "library": "/media"}],
   "embyInstallDirs": ["/opt/emby-server"]
 }
 ```
 
-| Key | Meaning |
-|---|---|
-| `mediaRoots` | Mounted media filesystems that Media Manager may change. Each must be a mount point. The first root also holds separate re-encoded outputs in `.cockpit-encoded`. |
-| `folders` | Optional. Names of the movie, TV and download folders inside each root. Defaults to `movies`, `tvshows` and `downloads`. Files in the downloads folder are not renamed or replaced, and its `working` subfolder is never changed. |
-| `pathMap` | Optional. Pairs a local path with the path Emby (or another host) reports for the same files, so Emby titles can be matched to local files. |
-| `embyInstallDirs` | Optional. Emby Server install directories whose bundled `ffmpeg` and `ffprobe` may be used. Defaults to `/opt/emby-server`. |
-
-Without this file, no media roots are configured: rename, replacement, torrent clean-up and Dedup refuse to act, and the Encode scan defaults to `/`. If the file is invalid, media changes are switched off until valid settings are saved from the Settings page.
+The earlier format (`mediaRoots` with one shared `folders` name for movies, TV shows and downloads) is still read: each root becomes a Movies and a TV Shows library plus a downloads folder, and saving from Settings writes the new format. Without the file nothing is configured, so rename, replacement, torrent clean-up and deduplication refuse to act. If the file is invalid, media changes are switched off until valid settings are saved from Settings.
 
 The Cockpit package directories keep their original names (`disk-usage` and `cockpit-plugins`) so existing installations and bookmarks keep working.
 
 ## Tests
 
-`python3 tests/test_site_config.py` and `python3 tests/test_dedup.py` run without touching real media. The release workflow runs both.
+The tests in `tests/` run without touching real media, services or the network: `test_site_config.py`, `test_library_rules.py`, `test_deduplication.py` and `test_emby_import.py`. The release workflow runs them all.
 
 ## Build
 

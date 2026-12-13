@@ -29,7 +29,8 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg",
 SIDECAR_EXTENSIONS = {".nfo", ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx",
                       ".smi", ".sup", ".sami", ".lrc", ".png", ".jpg", ".jpeg",
                       ".webp", ".bif", ".edl", ".chapters", ".xml"}
-from site_config import EMBY_BUNDLES, FOLDERS, PATH_MAP
+import site_config
+from site_config import EMBY_BUNDLES, PATH_MAP, library_of
 EPISODE_NUMBER = re.compile(r"(?<!\w)S(\d+)E(\d+)(?:-?E(\d+))?(?!\d)", re.I)
 EPISODE_TITLE = re.compile(r"^(.+ \(\d{4}\)) - S(\d+)E(\d+)(?:-E(\d+))? - ")
 TITLE_FOLDER = re.compile(r"^.+ \(\d{4}\)$")
@@ -55,7 +56,7 @@ def ignored(directory):
     for parent in (directory, *directory.parents):
         if parent.is_symlink():
             return parent
-        if parent.name == "working" and parent.parent.name == FOLDERS["downloads"]:
+        if parent.name == "working" and parent.parent in site_config.DOWNLOADS:
             return parent
         try:
             (parent / ".ignore").lstat()
@@ -141,7 +142,8 @@ def title_words(text):
 def organized_movie_title(path):
     """Recognize a flat movies/Title (Year) folder corroborated by the filename."""
     folder = path.parent.name
-    if (path.parent.parent.name.casefold() != FOLDERS["movies"].casefold() or not TITLE_FOLDER.fullmatch(folder)
+    library = library_of(path)
+    if (library is None or library[1] != "movies" or path.parent.parent != library[0] or not TITLE_FOLDER.fullmatch(folder)
             or EPISODE_NUMBER.search(path.stem)):
         return None
     words = title_words(folder)
@@ -160,10 +162,10 @@ def naming_title(path, emby_title):
     episode = EPISODE_TITLE.match(emby_title)
     existing = EPISODE_NUMBER.search(path.stem)
     if not episode:
-        if existing or any(p.name.casefold() == FOLDERS["tvshows"].casefold() for p in path.parents):
+        if existing or (library_of(path) or (None, None))[1] == "tvshows":
             raise ValueError("Emby matched a TV file as a movie")
         return emby_title
-    if any(p.name.casefold() == FOLDERS["movies"].casefold() for p in path.parents):
+    if (library_of(path) or (None, None))[1] == "movies":
         raise ValueError("Emby matched a movie file as an episode")
     if not existing or tuple(int(n) if n else None for n in existing.groups()) != tuple(
             int(n) if n else None for n in episode.groups()[1:]):
@@ -638,9 +640,8 @@ DOWNLOAD_EPISODE = re.compile(r"(?i)(?<![a-z0-9])S(\d{2})[ ._-]*E(\d{2})(?!\d|[ 
 
 
 def rename_downloaded_tv(root, report, qb_url, apply, command, journal_path):
-    if (root.name.casefold() != FOLDERS["tvshows"].casefold()
-            or root.parent.name.casefold() != FOLDERS["downloads"].casefold()):
-        raise ValueError(f"--finished-tv requires the {FOLDERS['downloads']}/{FOLDERS['tvshows']} root")
+    if root.parent not in site_config.DOWNLOADS or root.name.casefold() not in {"tv", "tvshows", "tv shows"}:
+        raise ValueError("--finished-tv requires a TV folder (tv or tvshows) directly inside a configured downloads folder")
     token = sys.stdin.readline().strip()
     if not token:
         raise ValueError("provide the qBittorrent API key on stdin")

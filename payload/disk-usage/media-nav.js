@@ -8,7 +8,7 @@ const mediaSections = [
         { route: "/disk-usage", file: "index.html", label: "Encode", icon: "film" },
         { route: "/disk-usage/rename", file: "rename.html", label: "Rename", icon: "edit" },
         { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
-        { route: "/disk-usage/dedup", file: "dedup.html", label: "Dedup", icon: "copy" },
+        { route: "/disk-usage/deduplication", file: "deduplication.html", label: "Deduplication", icon: "copy" },
     ]],
     ["Downloads", [
         { route: "/disk-usage/prowlarr", file: "prowlarr.html", label: "Prowlarr", icon: "search" },
@@ -45,7 +45,7 @@ const mediaRoot = document.documentElement;
 const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
 const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "rename.html", "audio-languages.html", "youtube.html", "dedup.html", "settings.html"]
+    ["index.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "settings.html"]
         .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
 
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");

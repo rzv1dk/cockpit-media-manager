@@ -16,10 +16,11 @@ import site_config
 
 def plan(source, title):
     if not (
-        any(root.is_mount() and source.is_relative_to(root) for root in queue.MEDIA)
+        (library := site_config.library_of(source)) is not None and site_config.available(library[0])
+        and not site_config.in_downloads(source)
         and source.suffix.lower() in naming.VIDEO_EXTENSIONS
         and os.access(source.parent, os.W_OK | os.X_OK)
-        and not {site_config.FOLDERS["downloads"].casefold(), "_scripts", ".cockpit-encoded", ".cockpit-originals"}
+        and not {"_scripts", ".cockpit-encoded", ".cockpit-originals"}
         .intersection(part.casefold() for part in source.parts)
     ):
         raise ValueError("Rename is available for writable library videos outside Downloads.")

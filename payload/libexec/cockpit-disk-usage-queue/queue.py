@@ -17,8 +17,7 @@ import media
 import site_config
 
 
-MEDIA = site_config.MEDIA_ROOTS
-OUTPUT = MEDIA[0] / ".cockpit-encoded" if MEDIA else None
+OUTPUT = site_config.ENCODED
 STATE = Path.home() / ".local/state/cockpit-disk-usage"
 PRESETS = ("fast", "medium", "slow")
 ACTIVE = ("queued", "running", "cancelling")
@@ -53,12 +52,11 @@ def checked_source(path, expected):
 
 
 def replacement_allowed(source):
+    library = site_config.library_of(source)
     return (source.suffix.lower() == ".mkv"
-            and any(root.is_mount() and source.is_relative_to(root) and
-                    source.relative_to(root).parts[0] not in {
-                        site_config.FOLDERS["downloads"], ".cockpit-encoded", "_scripts",
-                    } for root in MEDIA)
-            and ".cockpit-originals" not in source.parts
+            and library is not None and site_config.available(library[0])
+            and not site_config.in_downloads(source)
+            and not {".cockpit-encoded", "_scripts", ".cockpit-originals"}.intersection(source.relative_to(library[0]).parts)
             and os.access(source.parent, os.W_OK | os.X_OK))
 
 
@@ -107,7 +105,7 @@ def enqueue(db, args):
     if args.replace and not replacement_allowed(source):
         raise ValueError("Replacement is available only for writable library MKVs outside Downloads.")
     if not args.replace and OUTPUT is None:
-        raise ValueError("No media roots are configured in /etc/cockpit-media-manager/config.json.")
+        raise ValueError("No libraries are configured. Add them in Media Manager Settings.")
 
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -216,7 +214,7 @@ def run_worker(db):
             location = source.parent if job["replace_source"] else OUTPUT
             if job["replace_source"] and not replacement_allowed(source):
                 raise ValueError("Replacement is no longer available for this file.")
-            if not job["replace_source"] and (not OUTPUT.parent.is_mount() or OUTPUT.resolve(strict=True) != OUTPUT):
+            if not job["replace_source"] and (OUTPUT is None or not site_config.available(OUTPUT.parent) or OUTPUT.resolve(strict=True) != OUTPUT):
                 raise ValueError("The Media output folder is not available.")
             with tempfile.TemporaryDirectory(prefix=".cockpit-encode-", dir=location) as staging:
                 with tempfile.TemporaryFile(mode="w+t") as log:

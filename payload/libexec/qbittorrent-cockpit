@@ -35,25 +35,9 @@ TORRENT_FIELDS = ("hash", "name", "state", "progress", "size", "total_size", "dl
 FILE_FIELDS = ("index", "name", "size", "progress", "priority")
 
 
-def _media_config():
-    """Read site locations from /etc/cockpit-media-manager/config.json (see site_config.py)."""
-    try:
-        raw = json.loads(Path("/etc/cockpit-media-manager/config.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raw = {}
-    if not isinstance(raw, dict):
-        raise SystemExit("/etc/cockpit-media-manager/config.json must contain a JSON object.")
-    return raw
+sys.path.insert(0, str(Path(__file__).resolve().parent / "cockpit-disk-usage-queue"))
+import site_config  # noqa: E402  (the shared, root-owned configuration reader)
 
-
-def _config_paths(raw, field, default=()):
-    values = raw.get(field, list(default))
-    if not isinstance(values, list) or any(not isinstance(v, str) or not v.startswith("/") for v in values):
-        raise SystemExit(f"/etc/cockpit-media-manager/config.json: {field} must list absolute paths.")
-    return tuple(Path(v) for v in values)
-
-
-ROOTS = _config_paths(_media_config(), "mediaRoots")
 
 
 class UserError(Exception):
@@ -186,9 +170,10 @@ def fingerprint(key, row, include_seeding=False):
     if not eligible(row, include_seeding):
         raise UserError("Torrent is no longer eligible for this removal preview.")
     save = Path(row["save_path"]).resolve(strict=True)
-    roots = [root for root in ROOTS if root.is_mount() and save.is_relative_to(root)]
+    roots = [folder for folder in (*(lib[0] for lib in site_config.LIBRARIES), *site_config.DOWNLOADS)
+             if (save == folder or save.is_relative_to(folder)) and site_config.available(folder)]
     if not roots:
-        raise UserError("Save path is not on a verified shared media mount.")
+        raise UserError("Save path is not inside a configured library or downloads folder.")
     entries = [entry for entry in files(key, row["hash"]) if entry["priority"] != 0]
     if not entries:
         raise UserError("No selected payload files were reported.")

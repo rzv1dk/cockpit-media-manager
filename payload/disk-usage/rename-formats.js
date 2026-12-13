@@ -194,21 +194,20 @@ function renderLibraries(libraries) {
     box.replaceChildren();
     if (!libraries.length) {
         const note = document.createElement("p");
-        note.textContent = "No media roots are configured. Add them under Settings, Library folders.";
+        note.textContent = "No libraries are configured. Add them under Settings, Library folders.";
         box.append(note);
         return;
     }
-    const first = libraries[0].root;
-    const several = new Set(libraries.map(item => item.root)).size > 1;
     for (const item of libraries) {
         const label = document.createElement("label");
         const input = document.createElement("input");
         input.type = "checkbox";
         input.name = "rename-library";
         input.value = item.path;
-        input.checked = item.root === first;
-        const kind = item.kind === "tvshows" ? "TV Shows" : "Movies";
-        label.append(input, ` ${several ? `${item.root.split("/").filter(Boolean).pop() || item.root} ` : ""}${kind}`);
+        input.checked = item.available !== false;
+        input.disabled = item.available === false;
+        const kind = item.kind === "tvshows" ? "TV shows" : "Movies";
+        label.append(input, ` ${item.name || kind} (${kind})${item.available === false ? " · not available" : ""}`);
         box.append(label);
     }
 }

@@ -4,6 +4,9 @@ const SITE_CONFIG = "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py"
 const RENAME = "/usr/local/libexec/cockpit-disk-usage-queue/rename-formats.py";
 const byId = id => document.getElementById(id);
 let admin = null;
+let saved = null;       // the configuration as last loaded or saved
+let draft = null;       // the configuration being edited
+let folderState = {};   // path -> {exists, available}
 
 /* Runs a helper that reads one JSON request and prints JSON lines. Returns the final
    result, unwrapping {"result": …}; throws on {"error": …}. */
@@ -24,95 +27,171 @@ async function helper(argv, payload, { superuser = false } = {}) {
     if (reply?.error) throw new Error(reply.error);
     return reply && "result" in reply ? reply.result : reply;
 }
+const siteConfig = (args, payload, options) => helper(["/usr/bin/python3", "-I", SITE_CONFIG, ...args], payload, options);
+
+function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+        if (key === "class") node.className = value;
+        else if (key === "text") node.textContent = value;
+        else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+        else if (key in node) node[key] = value;
+        else node.setAttribute(key, value);
+    }
+    node.append(...children.filter(child => child !== null && child !== undefined && child !== false));
+    return node;
+}
 
 function setStatus(node, text, error = false) {
     node.textContent = text || "";
     node.classList.toggle("error", Boolean(error));
 }
 
-function lines(value) {
-    return value.split("\n").map(line => line.trim()).filter(Boolean);
-}
+const lines = value => value.split("\n").map(line => line.trim()).filter(Boolean);
 
 /* ---------- library folders ---------- */
 
-function badge(ok, yes = "Yes", no = "Missing") {
-    const span = document.createElement("span");
-    span.className = `mm-badge ${ok ? "ok" : "warn"}`;
-    span.textContent = ok ? yes : no;
-    return span;
+function normalise(config) {
+    return config && {
+        libraries: config.libraries.map(({ name, type, path }) => ({ name, type, path })),
+        downloads: [...config.downloads],
+        encodedFolder: config.encodedFolder || "",
+        pathMap: config.pathMap.map(({ local, library }) => ({ local, library })),
+        embyInstallDirs: [...config.embyInstallDirs],
+    };
 }
 
-function showLibrary(described) {
-    const config = described.config;
-    byId("media-roots").value = config.mediaRoots.join("\n");
-    byId("folder-movies").value = config.folders.movies;
-    byId("folder-tvshows").value = config.folders.tvshows;
-    byId("folder-downloads").value = config.folders.downloads;
-    byId("path-map").value = config.pathMap.map(pair => `${pair.local} | ${pair.library}`).join("\n");
-    byId("emby-dirs").value = config.embyInstallDirs.join("\n");
-    const error = byId("library-error");
-    error.hidden = !described.error;
-    error.textContent = described.error
-        ? `The saved configuration could not be read, so media changes are switched off: ${described.error} Save valid settings to fix it.`
-        : "";
-    const table = byId("root-status");
-    const body = table.querySelector("tbody");
+function statusBadge(path) {
+    const state = folderState[path];
+    if (!state) return el("span", { class: "mm-badge", text: "Not checked" });
+    if (state.available) return el("span", { class: "mm-badge ok", text: "Available" });
+    if (state.exists) return el("span", { class: "mm-badge warn", text: "Empty", title: "An empty folder is left alone, in case its disk is not mounted." });
+    return el("span", { class: "mm-badge bad", text: "Not found" });
+}
+
+function renderLibraries() {
+    const body = byId("library-rows");
     body.replaceChildren();
-    for (const root of described.roots) {
-        const row = document.createElement("tr");
-        const name = document.createElement("td");
-        name.className = "mono";
-        name.textContent = root.path;
-        const cells = [name, badge(root.mounted, "Mounted", "Not a mount point"),
-            badge(root.folders.movies, "Found"), badge(root.folders.tvshows, "Found"), badge(root.folders.downloads, "Found")];
-        for (const cell of cells) {
-            const td = cell.tagName === "TD" ? cell : document.createElement("td");
-            if (td !== cell) td.append(cell);
-            row.append(td);
-        }
-        body.append(row);
+    if (!draft.libraries.length) {
+        body.append(el("tr", {}, el("td", { colSpan: 5, class: "empty",
+            text: "No libraries yet. Add a folder, or import your libraries from Emby." })));
     }
-    table.hidden = described.roots.length === 0;
+    draft.libraries.forEach((library, index) => {
+        const name = el("input", { value: library.name, maxLength: 60, "aria-label": "Library name", "data-needs-admin": "",
+            oninput: e => { library.name = e.target.value; dirty() } });
+        const type = el("select", { "aria-label": "Library type", "data-needs-admin": "",
+            onchange: e => { library.type = e.target.value; dirty() } },
+            el("option", { value: "movies", text: "Movies" }), el("option", { value: "tvshows", text: "TV shows" }));
+        type.value = library.type;
+        body.append(el("tr", {},
+            el("td", {}, name), el("td", {}, type),
+            el("td", { class: "mono", text: library.path }),
+            el("td", {}, statusBadge(library.path)),
+            el("td", { class: "act" }, el("button", { type: "button", class: "danger", text: "Remove", "data-needs-admin": "",
+                onclick: () => { draft.libraries.splice(index, 1); renderAll(); dirty() } }))));
+    });
 }
 
-function libraryDraft() {
-    const pathMap = [];
-    for (const [number, line] of lines(byId("path-map").value).entries()) {
+function renderDownloads() {
+    const body = byId("download-rows");
+    body.replaceChildren();
+    if (!draft.downloads.length) {
+        body.append(el("tr", {}, el("td", { colSpan: 3, class: "empty", text: "No downloads folders." })));
+    }
+    draft.downloads.forEach((folder, index) => {
+        body.append(el("tr", {},
+            el("td", { class: "mono", text: folder }),
+            el("td", {}, statusBadge(folder)),
+            el("td", { class: "act" }, el("button", { type: "button", class: "danger", text: "Remove", "data-needs-admin": "",
+                onclick: () => { draft.downloads.splice(index, 1); renderAll(); dirty() } }))));
+    });
+}
+
+function renderAdvanced() {
+    byId("encoded-folder").value = draft.encodedFolder;
+    byId("path-map").value = draft.pathMap.map(pair => `${pair.local} | ${pair.library}`).join("\n");
+    byId("emby-dirs").value = draft.embyInstallDirs.join("\n");
+}
+
+function renderAll() {
+    renderLibraries();
+    renderDownloads();
+    applyAdmin();
+}
+
+function parsePathMap(text) {
+    return lines(text).map((line, number) => {
         const parts = line.split("|").map(part => part.trim());
         if (parts.length !== 2 || !parts[0] || !parts[1])
             throw new Error(`Emby path mapping line ${number + 1}: use "local path | path in Emby".`);
-        pathMap.push({ local: parts[0], library: parts[1] });
-    }
+        return { local: parts[0], library: parts[1] };
+    });
+}
+
+/* Reads the advanced fields into a configuration. With strict = false, a malformed
+   path mapping is kept as typed so the unsaved-changes check still works. */
+function collect(strict = true) {
+    let pathMap;
+    try { pathMap = parsePathMap(byId("path-map").value) } catch (error) { if (strict) throw error; pathMap = byId("path-map").value }
     return {
-        mediaRoots: lines(byId("media-roots").value),
-        folders: {
-            movies: byId("folder-movies").value.trim(),
-            tvshows: byId("folder-tvshows").value.trim(),
-            downloads: byId("folder-downloads").value.trim(),
-        },
+        libraries: draft.libraries.map(({ name, type, path }) => ({ name: name.trim(), type, path })),
+        downloads: [...draft.downloads],
+        encodedFolder: byId("encoded-folder").value.trim(),
         pathMap,
         embyInstallDirs: lines(byId("emby-dirs").value),
     };
 }
 
+function dirty() {
+    if (!saved) return;
+    const changed = JSON.stringify(collect(false)) !== JSON.stringify(normalise(saved));
+    setStatus(byId("library-status"), changed ? "Unsaved changes." : "");
+}
+
+async function checkFolders(paths) {
+    const wanted = [...new Set(paths)].filter(path => !(path in folderState));
+    if (!wanted.length) return;
+    try {
+        const exists = await siteConfig(["--exists"], wanted);
+        for (const path of wanted) folderState[path] = { exists: Boolean(exists[path]), available: Boolean(exists[path]) };
+    } catch {
+        /* Status stays "Not checked". */
+    }
+}
+
+function showConfig(described) {
+    saved = described.config;
+    draft = normalise(saved);
+    folderState = {};
+    for (const item of [...described.libraries, ...described.downloads])
+        folderState[item.path] = { exists: item.exists, available: item.available };
+    const error = byId("library-error");
+    error.hidden = !described.error;
+    error.textContent = described.error
+        ? `The saved configuration could not be read, so media changes are switched off: ${described.error} Save valid settings to fix it.`
+        : "";
+    renderAdvanced();
+    renderAll();
+    dirty();
+}
+
 async function loadLibrary() {
     try {
-        showLibrary(await helper(["/usr/bin/python3", "-I", SITE_CONFIG, "--show"]));
+        showConfig(await siteConfig(["--show"]));
     } catch (error) {
         setStatus(byId("library-status"), `Could not read library settings: ${error.message}`, true);
     }
 }
 
-byId("library-form").addEventListener("submit", async event => {
-    event.preventDefault();
+byId("save-library").addEventListener("click", async () => {
     const status = byId("library-status");
     const button = byId("save-library");
     button.disabled = true;
     setStatus(status, "Saving…");
     try {
-        const draft = libraryDraft();
-        showLibrary(await helper(["/usr/bin/python3", "-I", SITE_CONFIG, "--write"], draft, { superuser: true }));
+        const config = collect();
+        if (!config.encodedFolder) delete config.encodedFolder;
+        showConfig(await siteConfig(["--write"], config, { superuser: true }));
         setStatus(status, "Saved. Reload other Media Manager pages to use the new folders.");
     } catch (error) {
         setStatus(status, error.message, true);
@@ -121,85 +200,261 @@ byId("library-form").addEventListener("submit", async event => {
     }
 });
 
+byId("revert-library").addEventListener("click", () => {
+    if (!saved) return;
+    draft = normalise(saved);
+    renderAdvanced();
+    renderAll();
+    dirty();
+});
+
+for (const id of ["encoded-folder", "path-map", "emby-dirs"]) byId(id).addEventListener("input", dirty);
+
+/* ---------- folder browser ---------- */
+
+let browserResolve = null;
+
+async function browse(path) {
+    const status = byId("browser-status");
+    setStatus(status, "Loading…");
+    try {
+        const listing = await siteConfig(["--list", path]);
+        byId("browser-path").value = listing.path;
+        byId("browser-up").disabled = !listing.parent;
+        byId("browser-up").dataset.parent = listing.parent || "";
+        const list = byId("browser-list");
+        list.replaceChildren(...listing.folders.map(name => el("li", {},
+            el("button", { type: "button", class: "mm-folder", text: name,
+                onclick: () => void browse(`${listing.path.replace(/\/$/, "")}/${name}`) }))));
+        if (!listing.folders.length) list.append(el("li", { class: "sub", text: "No subfolders." }));
+        setStatus(status, listing.truncated ? "Showing the first 2,000 folders." : "");
+    } catch (error) {
+        setStatus(status, error.message, true);
+    }
+}
+
+function chooseFolder(start, heading) {
+    byId("browser-heading").textContent = heading;
+    const dialog = byId("browser");
+    dialog.returnValue = "";
+    dialog.showModal();
+    void browse(start || "/");
+    return new Promise(resolve => { browserResolve = resolve });
+}
+
+byId("browser").addEventListener("close", () => {
+    const dialog = byId("browser");
+    const value = dialog.returnValue === "choose" ? byId("browser-path").value.trim() : null;
+    browserResolve?.(value);
+    browserResolve = null;
+});
+byId("browser-up").addEventListener("click", event => {
+    if (event.currentTarget.dataset.parent) void browse(event.currentTarget.dataset.parent);
+});
+byId("browser-go").addEventListener("click", () => void browse(byId("browser-path").value.trim()));
+byId("browser-path").addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); void browse(byId("browser-path").value.trim()) }
+});
+
+const lastParent = () => {
+    const last = draft.libraries.at(-1)?.path || draft.downloads.at(-1);
+    return last ? last.replace(/\/[^/]+\/?$/, "") || "/" : "/";
+};
+
+function overlaps(path) {
+    const all = [...draft.libraries.map(lib => lib.path), ...draft.downloads];
+    const inside = (a, b) => a === b || a.startsWith(`${b.replace(/\/$/, "")}/`);
+    return all.find(other => inside(path, other) || inside(other, path));
+}
+
+function uniqueName(base) {
+    const taken = new Set(draft.libraries.map(lib => lib.name.toLowerCase()));
+    let name = base.slice(0, 60), n = 2;
+    while (taken.has(name.toLowerCase())) name = `${base.slice(0, 55)} ${n++}`;
+    return name;
+}
+
+async function addFolder(kind) {
+    const path = await chooseFolder(lastParent(), kind === "library" ? "Add a library folder" : "Add a downloads folder");
+    if (!path) return;
+    const clash = overlaps(path);
+    if (clash) { setStatus(byId("library-status"), `${path} overlaps ${clash}. Each folder must be separate.`, true); return }
+    if (kind === "library") {
+        const base = path.split("/").filter(Boolean).pop() || path;
+        const type = /\b(tv|shows?|series|tvshows)\b/i.test(base.replace(/[_-]/g, " ")) ? "tvshows" : "movies";
+        draft.libraries.push({ name: uniqueName(base.charAt(0).toUpperCase() + base.slice(1)), type, path });
+    } else {
+        draft.downloads.push(path);
+    }
+    await checkFolders([path]);
+    renderAll();
+    dirty();
+}
+
+byId("add-library").addEventListener("click", () => void addFolder("library"));
+byId("add-download").addEventListener("click", () => void addFolder("downloads"));
+byId("browse-encoded").addEventListener("click", async () => {
+    const path = await chooseFolder(byId("encoded-folder").value.trim() || lastParent(), "Folder for re-encoded copies");
+    if (path) { byId("encoded-folder").value = path; dirty() }
+});
+
+/* ---------- import from Emby ---------- */
+
+function toLocal(embyPath, pathMap) {
+    const match = pathMap
+        .filter(pair => embyPath === pair.library || embyPath.startsWith(`${pair.library.replace(/\/$/, "")}/`))
+        .sort((a, b) => b.library.length - a.library.length)[0];
+    return match ? `${match.local.replace(/\/$/, "")}${embyPath.slice(match.library.replace(/\/$/, "").length)}` || "/" : embyPath;
+}
+
+let embyCandidates = [];
+
+byId("import-emby").addEventListener("click", async () => {
+    const status = byId("emby-import-status");
+    const body = byId("emby-rows");
+    body.replaceChildren(el("tr", {}, el("td", { colSpan: 5, text: "Reading Emby libraries…" })));
+    setStatus(status, "");
+    byId("emby-add").disabled = true;
+    byId("emby-import").showModal();
+    try {
+        const pathMap = parsePathMap(byId("path-map").value);
+        const { libraries } = await helper(["/usr/bin/python3", RENAME], { action: "emby-libraries" });
+        embyCandidates = [];
+        for (const library of libraries) {
+            library.locations.forEach((location, index) => {
+                embyCandidates.push({
+                    name: library.locations.length > 1 ? `${library.name} ${index + 1}` : library.name,
+                    embyType: library.type, type: library.type === "tvshows" ? "tvshows" : "movies",
+                    emby: location, path: toLocal(location, pathMap),
+                });
+            });
+        }
+        const exists = embyCandidates.length ? await siteConfig(["--exists"], embyCandidates.map(c => c.path)) : {};
+        body.replaceChildren();
+        if (!embyCandidates.length) body.append(el("tr", {}, el("td", { colSpan: 5, text: "Emby has no libraries with folders." })));
+        for (const candidate of embyCandidates) {
+            const already = draft.libraries.some(lib => lib.path === candidate.path) || draft.downloads.includes(candidate.path);
+            const supported = ["movies", "tvshows", "mixed"].includes(candidate.embyType);
+            candidate.usable = Boolean(exists[candidate.path]) && supported && !already;
+            const box = el("input", { type: "checkbox", checked: candidate.usable && candidate.embyType !== "mixed",
+                disabled: !candidate.usable, "aria-label": `Add ${candidate.name}`,
+                onchange: e => { candidate.selected = e.target.checked; byId("emby-add").disabled = !embyCandidates.some(c => c.selected) } });
+            candidate.selected = box.checked;
+            const type = el("select", { disabled: !candidate.usable, onchange: e => { candidate.type = e.target.value } },
+                el("option", { value: "movies", text: "Movies" }), el("option", { value: "tvshows", text: "TV shows" }));
+            type.value = candidate.type;
+            const state = already ? el("span", { class: "mm-badge", text: "Already added" })
+                : !supported ? el("span", { class: "mm-badge", text: `${candidate.embyType} not supported` })
+                : exists[candidate.path] ? el("span", { class: "mm-badge ok", text: "Found" })
+                : el("span", { class: "mm-badge bad", text: "Not found: add a path mapping" });
+            body.append(el("tr", {},
+                el("td", { class: "chk" }, box),
+                el("td", {}, el("div", { text: candidate.name }), el("div", { class: "sub mono", text: candidate.emby })),
+                el("td", {}, type),
+                el("td", { class: "mono", text: candidate.path }),
+                el("td", {}, state)));
+        }
+        byId("emby-add").disabled = !embyCandidates.some(c => c.selected);
+        if (embyCandidates.some(c => !c.usable))
+            setStatus(status, "Folders not found here may need an Emby path mapping in Advanced. Choose a type for mixed-content libraries before adding them.");
+    } catch (error) {
+        body.replaceChildren();
+        setStatus(status, error.message, true);
+    }
+});
+
+byId("emby-import").addEventListener("close", async () => {
+    if (byId("emby-import").returnValue !== "add") return;
+    const added = [];
+    for (const candidate of embyCandidates.filter(c => c.selected && c.usable)) {
+        if (overlaps(candidate.path)) continue;
+        draft.libraries.push({ name: uniqueName(candidate.name), type: candidate.type, path: candidate.path });
+        added.push(candidate.path);
+    }
+    await checkFolders(added);
+    renderAll();
+    dirty();
+    setStatus(byId("library-status"), `Added ${added.length} ${added.length === 1 ? "library" : "libraries"} from Emby. Save to keep them.`);
+});
+
 /* ---------- connections ---------- */
 
 const services = {
     emby: {
         run: payload => helper(["/usr/bin/python3", RENAME], payload),
         load: async () => {
-            const saved = await services.emby.run({ action: "emby-settings" });
-            return { server: saved.server, hasKey: saved.key };
+            const result = await services.emby.run({ action: "emby-settings" });
+            return { server: result.server, hasKey: result.key };
         },
-        test: (server, key) => services.emby.run({ action: "emby-test", server, key }).then(() => "Emby answered with this API key. No settings changed."),
-        save: (server, key) => services.emby.run({ action: "emby-save", server, key }).then(saved => ({ server: saved.server, hasKey: true })),
+        test: (server, key) => services.emby.run({ action: "emby-test", server, key }).then(() => "Emby answered with this API key. Nothing was saved."),
+        save: (server, key) => services.emby.run({ action: "emby-save", server, key }).then(result => ({ server: result.server, hasKey: true })),
     },
     qbittorrent: {
         run: payload => helper(["/usr/bin/timeout", "82s", "/usr/local/libexec/qbittorrent-cockpit", "--cockpit"], payload),
         load: async () => {
-            const saved = await services.qbittorrent.run({ action: "connection" });
-            return { server: saved.server, hasKey: saved.custom, custom: saved.custom };
+            const result = await services.qbittorrent.run({ action: "connection" });
+            return { server: result.server, hasKey: result.custom, custom: result.custom };
         },
         test: (server, key) => services.qbittorrent.run({ action: "test-connection", server, key })
-            .then(data => `Connected to qBittorrent ${data.version}. No settings changed.`),
+            .then(data => `Connected to qBittorrent ${data.version}. Nothing was saved.`),
         save: (server, key) => services.qbittorrent.run({ action: "save-connection", server, key })
-            .then(saved => ({ server: saved.server, hasKey: saved.custom, custom: saved.custom })),
+            .then(result => ({ server: result.server, hasKey: result.custom, custom: result.custom })),
         restore: () => services.qbittorrent.run({ action: "restore-connection" })
-            .then(saved => ({ server: saved.server, hasKey: false, custom: false })),
+            .then(result => ({ server: result.server, hasKey: false, custom: false })),
     },
     prowlarr: {
         run: payload => helper(["/usr/bin/timeout", "87s", "/usr/local/libexec/prowlarr-cockpit-reader"], payload),
         load: async () => {
-            const saved = await services.prowlarr.run({ action: "settings" });
-            return { server: saved.server || "", hasKey: Boolean(saved.server) };
+            const result = await services.prowlarr.run({ action: "settings" });
+            return { server: result.server || "", hasKey: Boolean(result.server) };
         },
         test: (server, key) => services.prowlarr.run({ action: "test", server, key })
-            .then(data => `Connected to Prowlarr ${data.version}. No settings changed.`),
+            .then(data => `Connected to Prowlarr ${data.version}. Nothing was saved.`),
         save: (server, key) => services.prowlarr.run({ action: "save", server, key })
-            .then(saved => ({ server: saved.server, hasKey: true })),
+            .then(result => ({ server: result.server, hasKey: true })),
     },
 };
 
-function showConnection(form, name, saved) {
-    form.querySelector("input[type=url]").value = saved.server || "";
+function showConnection(form, connection) {
+    form.querySelector("input[type=url]").value = connection.server || "";
     const key = form.querySelector("input[type=password]");
     key.value = "";
-    key.placeholder = saved.hasKey ? "Saved key · enter a new key to replace it" : "";
+    key.placeholder = connection.hasKey ? "Saved · enter a new key to replace it" : "";
     const mode = form.querySelector("[data-role=mode]");
-    if (mode) mode.textContent = saved.custom
-        ? "Using a saved Web API connection from this server."
+    if (mode) mode.textContent = connection.custom
+        ? "Using a saved Web API connection."
         : "Using the built-in connection over restricted SSH. Its API key stays on the qBittorrent host.";
     const restore = form.querySelector("[data-action=restore]");
-    if (restore) restore.hidden = !saved.custom;
+    if (restore) restore.hidden = !connection.custom;
 }
 
 for (const form of document.querySelectorAll("form[data-service]")) {
-    const name = form.dataset.service;
-    const service = services[name];
+    const service = services[form.dataset.service];
+    const label = form.closest("section").querySelector("h2").textContent;
     const status = form.querySelector(".mm-status");
-    const controls = () => form.querySelectorAll("button, input");
     async function act(kind) {
         const server = form.querySelector("input[type=url]").value.trim();
         const key = form.querySelector("input[type=password]").value.trim();
         if (kind !== "restore" && /^http:\/\//i.test(server) && key
-                && !window.confirm(`HTTP sends your ${form.closest("section").querySelector("h2").textContent} API key unencrypted. Continue?`)) return;
-        for (const control of controls()) control.disabled = true;
-        setStatus(status, kind === "test" ? "Testing connection…" : "Saving connection…");
+                && !window.confirm(`HTTP sends your ${label} API key unencrypted. Continue?`)) return;
+        for (const control of form.querySelectorAll("button, input")) control.disabled = true;
+        setStatus(status, kind === "test" ? "Testing…" : "Saving…");
         try {
             if (kind === "test") setStatus(status, await service.test(server, key));
             else {
-                showConnection(form, name, kind === "restore" ? await service.restore() : await service.save(server, key));
-                setStatus(status, "Connection saved.");
+                showConnection(form, kind === "restore" ? await service.restore() : await service.save(server, key));
+                setStatus(status, "Saved.");
             }
         } catch (error) {
             setStatus(status, error.message, true);
         } finally {
-            for (const control of controls()) control.disabled = false;
+            for (const control of form.querySelectorAll("button, input")) control.disabled = false;
         }
     }
     form.addEventListener("submit", event => { event.preventDefault(); void act("save") });
     form.querySelector("[data-action=test]").addEventListener("click", () => void act("test"));
     form.querySelector("[data-action=restore]")?.addEventListener("click", () => void act("restore"));
-    service.load().then(saved => showConnection(form, name, saved),
+    service.load().then(connection => showConnection(form, connection),
         error => setStatus(status, `Could not read the saved connection: ${error.message}`, true));
 }
 
@@ -207,8 +462,7 @@ for (const form of document.querySelectorAll("form[data-service]")) {
 
 function applyAdmin() {
     byId("admin-banner").hidden = admin !== false;
-    for (const control of byId("library-form").querySelectorAll("input, textarea, button"))
-        control.disabled = admin === false;
+    for (const control of document.querySelectorAll("[data-needs-admin]")) control.disabled = admin === false;
 }
 
 try {

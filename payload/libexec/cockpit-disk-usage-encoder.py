@@ -12,27 +12,9 @@ import sys
 import tempfile
 
 
-def _media_config():
-    """Read site locations from /etc/cockpit-media-manager/config.json (see site_config.py)."""
-    try:
-        raw = json.loads(Path("/etc/cockpit-media-manager/config.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raw = {}
-    if not isinstance(raw, dict):
-        raise SystemExit("/etc/cockpit-media-manager/config.json must contain a JSON object.")
-    return raw
-
-
-def _config_paths(raw, field, default=()):
-    values = raw.get(field, list(default))
-    if not isinstance(values, list) or any(not isinstance(v, str) or not v.startswith("/") for v in values):
-        raise SystemExit(f"/etc/cockpit-media-manager/config.json: {field} must list absolute paths.")
-    return tuple(Path(v) for v in values)
-
-
-_CONFIG = _media_config()
-BUNDLES = _config_paths(_CONFIG, "embyInstallDirs", ("/opt/emby-server",))
-DOWNLOADS = (_CONFIG.get("folders") or {}).get("downloads") or "downloads"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "cockpit-disk-usage-queue"))
+import site_config  # noqa: E402  (the shared, root-owned configuration reader)
+BUNDLES = site_config.EMBY_BUNDLES
 KNOWN = {None, "", "unknown", "unspecified", "reserved", "N/A", "0:1"}
 COLOR = {"color_range": "-color_range", "color_space": "-colorspace",
          "color_primaries": "-color_primaries", "color_transfer": "-color_trc"}
@@ -77,8 +59,8 @@ def check_path(path):
     for parent in (path, *path.parents):
         if parent.is_symlink() or (parent.is_dir() and (parent / ".ignore").exists()):
             raise ValueError(f"excluded path: {parent}")
-        if parent.name == "working" and parent.parent.name == DOWNLOADS:
-            raise ValueError(f"excluded path: {parent}")
+    if site_config.in_working(path):
+        raise ValueError(f"excluded path: {path}")
 
 
 def encode(source, target, args, ffmpeg, ffprobe, cwd):
