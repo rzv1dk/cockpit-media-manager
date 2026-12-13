@@ -1,4 +1,4 @@
-name: Media Manager release
+name: Cockpit Plugins release
 on:
   push:
     tags: ["v*.*.*"]
@@ -18,7 +18,7 @@ jobs:
           from pathlib import Path
           updater = runpy.run_path("cockpit-media-manager-update")
           with tempfile.TemporaryDirectory() as root:
-              updater["extract"](Path("dist/cockpit-media-manager.tar.gz").read_bytes(),
+              updater["extract"](Path("dist/cockpit-plugins.tar.gz").read_bytes(),
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
       - name: Publish stable release

@@ -16,11 +16,13 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
-REPO = "rzv1dk/cockpit-media-manager"
+REPO = "rzv1dk/cockpit-plugins"
 BASE = Path("/opt/cockpit-media-manager")
-ARCHIVE = "cockpit-media-manager.tar.gz"
+ARCHIVE = "cockpit-plugins.tar.gz"
+UPDATER = "cockpit-media-manager-update"
 LIMIT = 8 * 1024 * 1024
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 HOSTS = {"api.github.com", "github.com", "release-assets.githubusercontent.com",
          "objects.githubusercontent.com"}
 HELPERS = {"cockpit-disk-usage", "cockpit-disk-usage-actions", "cockpit-disk-usage-encoder.py",
@@ -85,22 +87,27 @@ def extract(data, destination, expected):
             if member.isdir() and parts[0] in FOLDERS:
                 target.mkdir(mode=0o755, parents=True, exist_ok=True)
                 continue
-            if (not member.isfile() or (parts != ("VERSION",) and parts[0] not in FOLDERS)
+            if (not member.isfile() or (parts not in {("VERSION",), (UPDATER,)} and parts[0] not in FOLDERS)
                     or member.size > LIMIT - total):
                 raise ValueError("Unexpected entry in release archive.")
             total += member.size
             target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
             with archive.extractfile(member) as source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
-            target.chmod(0o755 if parts[-1] in {"prowlarr-cockpit-reader", "qbittorrent-cockpit"} else 0o644)
+            target.chmod(0o755 if parts[-1] in {UPDATER, "prowlarr-cockpit-reader", "qbittorrent-cockpit"} else 0o644)
     if (destination / "VERSION").read_text().strip() != expected:
         raise ValueError("The archive version does not match the release.")
     if {p.name for p in (destination / "libexec").iterdir()} != HELPERS:
         raise ValueError("The release has an unexpected helper layout.")
-    required = ("disk-usage/manifest.json", "cockpit-plugins/manifest.json", "cockpit-plugins/index.html", "disk-usage/index.html",
+    required = (UPDATER, "disk-usage/manifest.json", "cockpit-plugins/manifest.json", "cockpit-plugins/index.html", "disk-usage/index.html",
                 "libexec/cockpit-disk-usage-queue/queue.py", "libexec/cockpit-youtube/youtube.py")
     if not all((destination / name).is_file() for name in required):
         raise ValueError("The release payload is incomplete.")
+    updater = destination / UPDATER
+    updater_code = updater.read_bytes()
+    if not updater_code.startswith(b"#!/usr/bin/python3 -I\n"):
+        raise ValueError("The release updater has an unexpected interpreter.")
+    compile(updater_code, str(updater), "exec")
     for path in (destination / "libexec").rglob("*"):
         if path.is_file():
             compile(path.read_bytes(), str(path), "exec")
@@ -142,6 +149,12 @@ def install(data, target):
 
 
 def main(args):
+    if len(args) == 2 and args[0] == "lookup":
+        repository = args[1]
+        if not REPOSITORY.fullmatch(repository) or repository.split("/")[1] in {".", ".."}:
+            raise ValueError("Enter a GitHub owner and repository.")
+        release = json.loads(fetch(f"https://api.github.com/repos/{repository}/releases/latest", 512 * 1024))
+        return {"latest": release["tag_name"]}
     if args == ["status"]:
         return {"installed": installed()}
     if args == ["check"]:
@@ -157,11 +170,11 @@ def main(args):
     if latest != target:
         raise ValueError("The latest release changed; check for updates again.")
     checksum = fetch(assets["SHA256SUMS"], 4096).decode("ascii")
-    match = re.fullmatch(r"([a-f0-9]{64}) [ *]" + re.escape(ARCHIVE) + r"\n?", checksum)
-    if not match:
+    matches = re.findall(r"^([a-f0-9]{64}) [ *]" + re.escape(ARCHIVE) + r"$", checksum, re.M)
+    if len(matches) != 1:
         raise ValueError("The release checksum file is invalid.")
     data = fetch(assets[ARCHIVE], LIMIT)
-    if hashlib.sha256(data).hexdigest() != match[1]:
+    if hashlib.sha256(data).hexdigest() != matches[0]:
         raise ValueError("The release download failed SHA-256 verification.")
     install(data, target)
     return {"installed": target}
