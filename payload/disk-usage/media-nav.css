@@ -391,3 +391,30 @@
 .media-manager main .mm-folder:hover { background: var(--storage-selected); color: var(--storage-link); }
 .mm-version { font-weight: 600; }
 .mm-version:empty { display: none; }
+
+/* ---------- Overview tiles (as in Storage Console) ---------- */
+.mm-overview-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 14px; margin-bottom: 4px; }
+.media-manager main .mm-tile-link {
+    display: flex; gap: 14px; align-items: center; padding: 16px; text-align: left; text-decoration: none;
+    background: var(--storage-panel); border: 1px solid var(--storage-line); border-radius: 8px;
+    box-shadow: var(--storage-shadow); color: var(--storage-text);
+}
+.media-manager main .mm-tile-link:hover { border-color: var(--storage-accent); background: var(--storage-panel); color: var(--storage-text); }
+.mm-tile-link .mm-tic { width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; color: #fff; flex: none; }
+.mm-tile-link .mm-tic svg.ic { width: 22px; height: 22px; }
+.mm-tile-link .tt { font-weight: 600; font-size: 14px; }
+.mm-tile-link .ts { color: var(--storage-muted); font-size: 12px; }
+.c-blue { background: linear-gradient(135deg, #2f8cf0, #1660c4); }
+.c-teal { background: linear-gradient(135deg, #25b5a6, #13867c); }
+.c-amber { background: linear-gradient(135deg, #f3a83b, #d6801a); }
+.c-violet { background: linear-gradient(135deg, #8c6cf0, #5f43c7); }
+.c-green { background: linear-gradient(135deg, #47be6c, #23934a); }
+.c-slate { background: linear-gradient(135deg, #6f8296, #4a5a6c); }
+.c-red { background: linear-gradient(135deg, #ef5a5a, #c43535); }
+.media-manager main > section:has(.mm-panel-head) { margin-top: 18px; }
+.mm-panel-head a.button { text-decoration: none; }
+.media-manager main .mm-tile-link .tt { color: var(--storage-text); }
+.media-manager main .mm-panel-head a.button {
+    display: inline-flex; align-items: center; min-height: 30px; padding: 0 12px; border: 1px solid var(--storage-line);
+    border-radius: 4px; color: var(--storage-text); background: var(--storage-panel);
+}

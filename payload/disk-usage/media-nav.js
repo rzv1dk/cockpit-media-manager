@@ -4,8 +4,11 @@
    a sectioned sidebar and a content area holding the page heading and panels. */
 
 const mediaSections = [
+    [null, [
+        { route: "/disk-usage", file: "index.html", label: "Overview", icon: "grid" },
+    ]],
     ["Library", [
-        { route: "/disk-usage", file: "index.html", label: "Encode", icon: "film" },
+        { route: "/disk-usage/encode", file: "encode.html", label: "Encode", icon: "film" },
         { route: "/disk-usage/rename", file: "rename.html", label: "Rename", icon: "edit" },
         { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
         { route: "/disk-usage/deduplication", file: "deduplication.html", label: "Deduplication", icon: "copy" },
@@ -22,6 +25,7 @@ const mediaSections = [
 
 const mediaIcons = {
     logo: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/>',
+    grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>',
     audio: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
@@ -45,7 +49,7 @@ const mediaRoot = document.documentElement;
 const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
 const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "settings.html"]
+    ["index.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "settings.html"]
         .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
 
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -98,7 +102,7 @@ if (!standaloneShell) {
     const sidebar = mediaElement("nav", "mm-sidebar");
     sidebar.setAttribute("aria-label", "Media Manager");
     for (const [title, pages] of mediaSections) {
-        sidebar.append(mediaElement("div", "mm-sec", title));
+        if (title) sidebar.append(mediaElement("div", "mm-sec", title));
         for (const { route, file, label, icon } of pages) {
             const link = mediaElement("a");
             link.append(mediaIcon(icon), mediaElement("span", "", label));

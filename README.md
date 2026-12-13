@@ -8,7 +8,9 @@ The updater downloads stable releases from this repository, verifies the archive
 
 ## Pages
 
-Media Manager uses the same layout as Storage Console: a sidebar grouped into **Library** (Encode, Rename, Audio Languages, Deduplication), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
+Media Manager uses the same layout as Storage Console. It opens on an **Overview** at the top of the sidebar, followed by **Library** (Encode, Rename, Audio Languages, Deduplication), **Downloads** (Prowlarr, qBittorrent, YouTube) and **System** (Settings).
+
+- **Overview** shows a tile for each page with its current state (encode queue, available libraries, saved connections) and the status of every library and downloads folder. It reads only local settings and does not contact any service. Encode is now at `/disk-usage/encode`.
 
 - **Deduplication** finds duplicate media in the libraries you choose, and in downloads folders when you select them. *Identical files* compares sizes and then SHA-256 hashes, reporting hard links to the same file only once. *Same title* groups video files that look like the same movie (`Title (Year)`) or TV episode (`Show SxxEyy`), for example two qualities. One file per group is suggested to keep: the oldest copy outside downloads for identical files, or the largest file for the same title. You select the copies to delete and confirm. Each group always keeps at least one file, and a file that changed since the scan or has a queued encode is not deleted. Scans only read files.
 - **Settings** holds the Emby, qBittorrent and Prowlarr connections and the library folders (see below).
