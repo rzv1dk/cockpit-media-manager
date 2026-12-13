@@ -4,6 +4,8 @@ Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-la
 
 ## Install
 
+To install or update all four plugins at once (Media Manager, Storage Console, Cloud Sync and System), see [Install or update everything](https://github.com/rzv1dk/cockpit-system#install-or-update-everything). To install only this one:
+
 On Debian or Ubuntu, download `install.sh` and `install.sh.sha256` from the [latest release](https://github.com/rzv1dk/cockpit-media-manager/releases/latest), check and run it, naming the Cockpit account that will use Media Manager:
 
 ```sh
