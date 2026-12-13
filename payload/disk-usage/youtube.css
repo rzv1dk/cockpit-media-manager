@@ -33,3 +33,13 @@
 @media (max-width: 800px) {
     .youtube-layout { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Panels on this page follow the shared card layout; labels sit above their fields. */
+.youtube-layout section label { display: block; margin-top: 8px; color: var(--storage-muted); font-weight: 600; }
+.youtube-layout section label > :is(input, textarea, select) { margin-top: 4px; color: var(--storage-text); font-weight: 400; }
+.youtube-layout section label.yt-check { display: flex; align-items: center; gap: 8px; color: var(--storage-text); font-weight: 400; }
+.youtube-layout section label.yt-check input { margin: 0; }
+.youtube-layout section h3 { margin: 16px 0 0; font-size: 13px; }
+.youtube-layout section .actions { margin-top: 12px; }
+.youtube-layout section .actions label { margin-top: 0; }
+.youtube-roster #youtube-channels { height: 60vh; }

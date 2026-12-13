@@ -191,7 +191,7 @@ dialog .actions { justify-content: end; margin-top: 1rem; }
 .checkbox { display: flex; align-items: center; }
 .checkbox input { min-height: auto; }
 
-.saved-views { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; width: 100%; }
+.saved-views { display: flex; align-items: flex-end; gap: .45rem; flex-wrap: wrap; width: 100%; }
 .saved-views [aria-pressed="true"] { background: var(--primary); color: white; }
 .media-detail, .meta-line { color: var(--muted); margin: .3rem 0; font-size: .9rem; }
 .comparison { margin: 1rem 0; padding: .8rem; border: 1px solid var(--line); border-radius: .6rem; }

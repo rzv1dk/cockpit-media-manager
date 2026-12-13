@@ -83,8 +83,8 @@
         <button type="button" id="add-library" data-needs-admin>Add folder…</button>
       </header>
       <p class="note">Movie and TV folders that Media Manager may scan, rename, re-encode and deduplicate. A folder that is missing or empty, for example because its disk is not mounted, is left alone.</p>
-      <table class="mm-grid">
-        <thead><tr><th>Name</th><th>Type</th><th>Folder</th><th>Status</th><th></th></tr></thead>
+      <table class="mm-grid mm-folder-table">
+        <thead><tr><th>Name</th><th>Type</th><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
         <tbody id="library-rows"></tbody>
       </table>
     </section>
@@ -96,8 +96,8 @@
         <button type="button" id="add-download" data-needs-admin>Add folder…</button>
       </header>
       <p class="note">Files here are never renamed or replaced. Deduplication includes them only when you select them. To keep incomplete downloads out of scans entirely, add their folder under Excluded folders.</p>
-      <table class="mm-grid">
-        <thead><tr><th>Folder</th><th>Status</th><th></th></tr></thead>
+      <table class="mm-grid mm-folder-table">
+        <thead><tr><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
         <tbody id="download-rows"></tbody>
       </table>
     </section>
@@ -109,8 +109,8 @@
         <button type="button" id="add-excluded" data-needs-admin>Add folder…</button>
       </header>
       <p class="note">Folders that are never scanned or changed, together with everything inside them: for example incomplete downloads, or scripts kept beside your media.</p>
-      <table class="mm-grid">
-        <thead><tr><th>Folder</th><th>Status</th><th></th></tr></thead>
+      <table class="mm-grid mm-folder-table">
+        <thead><tr><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
         <tbody id="excluded-rows"></tbody>
       </table>
     </section>
