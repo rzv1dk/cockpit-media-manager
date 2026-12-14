@@ -7,7 +7,7 @@ const STATE_BADGES = {
     have: ["Have", "ok"], missing: ["Missing", "bad"], unaired: ["Not aired", ""],
     requested: ["Requested", "warn"], downloading: ["Downloading", "warn"], downloaded: ["Downloaded", "ok"],
 };
-let state = { shows: [], settings: null, connections: {}, open: null, status: null, filter: "missing" };
+let state = { shows: [], settings: null, connections: {}, open: null, status: null, filter: "missing", library: null, libraryAll: false };
 try { if (localStorage.getItem("media-manager.tvshows.filter") === "all") state.filter = "all" } catch { /* storage unavailable */ }
 let busy = false;
 
@@ -60,6 +60,7 @@ function controls() {
     const ready = state.connections.emby && state.connections.prowlarr && state.connections.qbittorrent;
     $("tv-fetch-all").disabled = busy || !ready || !state.shows.length;
     $("tv-show-fetch").disabled = busy || !ready;
+    $("tv-library-check").disabled = busy || !state.connections.emby;
     for (const button of document.querySelectorAll("[data-fetch]")) button.disabled = busy || !ready;
 }
 
@@ -133,8 +134,11 @@ function renderShows() {
     controls();
 }
 
+/* A show on the watch list, or one from the library check. */
+const findShow = id => state.shows.find(s => s.id === id) || state.library?.shows.find(s => s.id === id);
+
 function renderEpisodes() {
-    const show = state.shows.find(s => s.id === state.open);
+    const show = findShow(state.open);
     const section = $("tv-episodes");
     section.hidden = !show;
     if (!show || !state.status) return;
@@ -144,6 +148,15 @@ function renderEpisodes() {
         ...[["have", "on disk"], ["missing", "missing"], ["wanted", "still to fetch"], ["unaired", "not aired yet"]]
             .map(([key, label]) => el("div", { class: "mm-tile" }, el("b", { text: String(c[key]) }), el("span", { text: label }))));
     $("tv-hint").hidden = !state.status.emptyHint;
+    const source = state.status.source || {};
+    $("tv-source").replaceChildren(...(source.source === "TVmaze"
+        ? ["Episode list from ", source.url ? el("a", { href: source.url, target: "_blank", rel: "noopener noreferrer", text: "TVmaze" }) : "TVmaze",
+            source.status ? ` (${source.status})` : "", ", compared with the files Emby has."]
+        : [source.problem ? `Couldn't reach the episode guide (${source.problem}), so the list is Emby's own.`
+            : "TVmaze doesn't know this show, so the list is Emby's own."]));
+    const watched = state.status.watched !== false;
+    $("tv-show-fetch").hidden = !watched;
+    $("tv-not-watched").hidden = watched;
     const missingOnly = state.filter !== "all";
     const shown = state.status.episodes.filter(e => !missingOnly || (!e.have && e.hasAired));
     const seasons = new Map();
@@ -172,7 +185,7 @@ function renderEpisodes() {
         body.append(el("tr", { class: "tv-season-head" },
             el("th", { colSpan: 4, scope: "rowgroup" }, el("b", { text: `Season ${season}` }),
                 el("span", { class: "sub", text: ` · ${all.length} episodes · ${missing} missing` })),
-            el("th", { class: "act" }, missing ? el("button", {
+            el("th", { class: "act" }, missing && watched ? el("button", {
                 type: "button", text: "Get season", "data-fetch": "", onclick: () => fetchShow(show.id, season),
             }) : null)));
         for (const e of rows) {
@@ -183,7 +196,7 @@ function renderEpisodes() {
                 el("td", { class: "tv-title" }, e.name || "", e.release ? el("div", { class: "sub mono", text: e.release }) : null),
                 el("td", { class: "sub", text: e.aired || "" }),
                 el("td", {}, el("span", { class: `mm-badge ${kind}`.trim(), text: detail })),
-                el("td", { class: "act" }, !e.have && e.hasAired ? el("button", {
+                el("td", { class: "act" }, !e.have && e.hasAired && watched ? el("button", {
                     type: "button", text: e.state === "missing" ? "Get" : "Get again", "data-fetch": "",
                     onclick: () => fetchShow(show.id, e.season, e.episode),
                 }) : null)));
@@ -192,6 +205,43 @@ function renderEpisodes() {
     }
     container.append(table);
     controls();
+}
+
+function renderLibrary() {
+    const result = state.library;
+    $("tv-library-when").textContent = result ? `Checked ${when(result.at)}.` : "Not checked yet.";
+    const body = $("tv-library");
+    body.replaceChildren();
+    if (!result) return;
+    const watched = new Set(state.shows.map(s => s.id));
+    const rows = result.shows.filter(s => state.libraryAll || s.missing || s.error);
+    $("tv-library-empty").hidden = rows.length > 0;
+    $("tv-library-empty").textContent = result.shows.length ? "No show in Emby is missing episodes." : "Emby has no TV shows.";
+    for (const show of rows) {
+        body.append(el("tr", { class: state.open === show.id ? "keep" : "" },
+            el("td", {}, el("b", { text: show.name }), show.year ? el("span", { class: "sub", text: ` (${show.year})` }) : null),
+            el("td", { class: "sub", text: show.status || "" }),
+            el("td", { text: show.error ? "" : String(show.have) }),
+            el("td", {}, show.error ? el("span", { class: "mm-badge warn", text: "Couldn't check" })
+                : el("span", { class: `mm-badge ${show.missing ? "bad" : "ok"}`, text: show.missing ? `${show.missing} missing` : "None" })),
+            el("td", { class: "sub", text: show.error ? show.error : show.unaired ? `${show.unaired} to come` : "" }),
+            el("td", { class: "sub", text: show.source || "" }),
+            el("td", { class: "act" },
+                el("button", { type: "button", text: "Episodes", disabled: Boolean(show.error), onclick: () => openShow(show.id) }),
+                watched.has(show.id) ? el("span", { class: "mm-badge ok", text: "Watched" })
+                    : el("button", { type: "button", class: "primary", text: "Watch", onclick: () => watchFromLibrary(show) }))));
+    }
+    controls();
+}
+
+async function watchFromLibrary(show) {
+    await work("tv-library-status", async () => {
+        const qualities = state.settings.qualities;
+        state.shows = (await call("add-show", { id: show.id, name: show.name, year: show.year ?? null, qualities })).shows;
+        setStatus("tv-library-status", `${show.name} added to the watch list (${qualities.map(q => QUALITY_LABELS[q]).join(", ")}).`);
+        renderShows();
+        renderLibrary();
+    });
 }
 
 function renderLast(run) {
@@ -219,6 +269,7 @@ function outcomeList(outcomes) {
 }
 
 async function load() {
+    try { state.library = await call("library-results") } catch { state.library = null }
     const result = await call("settings");
     state.shows = result.shows;
     state.settings = result.settings;
@@ -231,6 +282,7 @@ async function load() {
     $("tv-category").value = state.settings.category;
     renderShows();
     renderLast(result.lastRun);
+    renderLibrary();
     void loadLibraries();
 }
 
@@ -271,7 +323,7 @@ async function loadLibraries() {
     }
 }
 
-async function openShow(id, quiet = false) {
+async function openShow(id, quiet = false, refresh = false) {
     if (state.open !== id) {
         state.status = null;
         $("tv-seasons").replaceChildren();
@@ -279,13 +331,13 @@ async function openShow(id, quiet = false) {
         $("tv-hint").hidden = true;
     }
     state.open = id;
-    const show = state.shows.find(s => s.id === id);
+    const show = findShow(id);
     $("tv-episodes").hidden = false;
     $("tv-episodes-heading").textContent = `Episodes: ${show ? show.name : ""}`;
     renderShows();
     await work("tv-episodes-status", async () => {
-        if (!quiet) setStatus("tv-episodes-status", "Reading episodes from Emby…");
-        state.status = await call("status", { id });
+        if (!quiet) setStatus("tv-episodes-status", "Comparing Emby's files with the episode guide…");
+        state.status = await call("status", { id, refresh });
         const show = state.shows.find(s => s.id === id);
         if (show) show.missing = state.status.counts.missing;
         if (!quiet) setStatus("tv-episodes-status", "");
@@ -318,6 +370,7 @@ async function removeShow(show) {
         if (state.open === show.id) { state.open = null; state.status = null; }
         setStatus("tv-list-status", `${show.name} is no longer watched.`);
         renderShows();
+        renderLibrary();
         renderEpisodes();
     });
 }
@@ -359,7 +412,14 @@ $("tv-fetch-all").addEventListener("click", () => work("tv-list-status", async (
 }));
 
 $("tv-show-fetch").addEventListener("click", () => state.open && fetchShow(state.open));
-$("tv-show-refresh").addEventListener("click", () => state.open && openShow(state.open));
+$("tv-library-check").addEventListener("click", () => work("tv-library-status", async () => {
+    state.library = await call("library-check", {}, text => setStatus("tv-library-status", text));
+    const missing = state.library.shows.filter(s => s.missing).length;
+    setStatus("tv-library-status", `Checked ${state.library.shows.length} shows; ${missing} ${missing === 1 ? "is" : "are"} missing episodes.`);
+    renderLibrary();
+}));
+$("tv-library-all").addEventListener("change", () => { state.libraryAll = $("tv-library-all").checked; renderLibrary(); });
+$("tv-show-refresh").addEventListener("click", () => state.open && openShow(state.open, false, true));
 $("tv-filter").value = state.filter;
 $("tv-filter").addEventListener("change", () => {
     state.filter = $("tv-filter").value;

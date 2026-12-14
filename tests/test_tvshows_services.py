@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,7 +20,7 @@ HELPER = repo / "payload/libexec/cockpit-disk-usage-queue/tvshows.py"
 EMBY_KEY, PROWLARR_KEY, QB_KEY = "e" * 32, "a" * 32, "qbt_" + "b" * 28
 TORRENT_INFO = b"d6:lengthi5e4:name3:abc12:piece lengthi16384e6:pieces20:" + b"x" * 20 + b"e"
 TORRENT = b"d8:announce3:url4:info" + TORRENT_INFO + b"e"
-seen = {"emby": [], "prowlarr": [], "qb": []}
+seen = {"emby": [], "prowlarr": [], "qb": [], "tvmaze": []}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -41,6 +42,37 @@ LIBRARIES = [
      "LibraryOptions": {"EnableRealtimeMonitor": True, "ImportMissingEpisodes": False, "PathInfos": [{"Path": "/media/tv"}]}},
     {"Name": "Kids TV", "CollectionType": "tvshows", "ItemId": "lib2", "LibraryOptions": {"ImportMissingEpisodes": True}},
     {"Name": "Movies", "CollectionType": "movies", "ItemId": "lib3", "LibraryOptions": {"ImportMissingEpisodes": False}}]
+
+
+SEVERANCE = {"Id": "abc123", "Name": "Severance", "ProductionYear": 2022, "ProviderIds": {"Tvdb": "371980", "Imdb": "tt11280740"}}
+OBSCURE = {"Id": "zzz999", "Name": "Obscure Home Videos", "ProductionYear": 2020, "ProviderIds": {}}
+
+
+class TVmaze(Handler):
+    """The episode guide: Severance by its TheTVDB id; nothing else is known."""
+    def do_GET(self):
+        url = urlsplit(self.path)
+        query = parse_qs(url.query)
+        seen["tvmaze"].append((url.path, query, time.monotonic()))
+        if url.path == "/lookup/shows" and query == {"thetvdb": ["371980"]}:
+            return self.reply(200, json.dumps({"id": 44933, "name": "Severance", "status": "Running", "premiered": "2022-02-18",
+                                               "url": "https://www.tvmaze.com/shows/44933/severance"}).encode())
+        if url.path == "/lookup/shows":
+            return self.reply(404)
+        if url.path == "/search/shows":
+            return self.reply(200, b"[]")
+        if url.path == "/shows/44933/episodes":
+            if len([c for c in seen["tvmaze"] if c[0] == url.path]) == 1:
+                return self.reply(429, headers=[("Retry-After", "1")])  # busy once: back off and retry
+            episodes = [{"season": 1, "number": n, "name": f"Guide {n}", "airdate": "2022-02-18",
+                         "airstamp": "2022-02-18T03:00:00+00:00"} for n in range(1, 10)]
+            episodes += [{"season": 2, "number": n, "name": f"Guide two {n}", "airdate": "2025-01-17",
+                          "airstamp": "2025-01-17T03:00:00+00:00"} for n in range(1, 11)]
+            episodes.append({"season": 2, "number": 11, "name": "Still to come", "airdate": "2099-01-01",
+                             "airstamp": "2099-01-01T03:00:00+00:00"})
+            episodes.append({"season": 2, "number": None, "name": "A special", "airdate": "2025-03-01"})
+            return self.reply(200, json.dumps(episodes).encode())
+        self.reply(404)
 
 
 class Emby(Handler):
@@ -67,17 +99,30 @@ class Emby(Handler):
             return self.reply(401)
         if url.path == "/emby/Library/VirtualFolders":
             return self.reply(200, json.dumps(LIBRARIES).encode())
+        query = parse_qs(url.query)
+        if url.path == "/emby/Items" and query.get("Ids") == ["abc123"]:
+            return self.reply(200, json.dumps({"Items": [SEVERANCE]}).encode())
+        if url.path == "/emby/Items" and query.get("Ids") == ["zzz999"]:
+            return self.reply(200, json.dumps({"Items": [OBSCURE]}).encode())
         if url.path == "/emby/Items":
-            assert parse_qs(url.query)["IncludeItemTypes"] == ["Series"]
+            assert query["IncludeItemTypes"] == ["Series"]
+            if "SearchTerm" not in query:  # the whole library
+                return self.reply(200, json.dumps({"Items": [SEVERANCE, OBSCURE]}).encode())
             return self.reply(200, json.dumps({"Items": [{"Id": "abc123", "Name": "Severance", "ProductionYear": 2022}]}).encode())
         if url.path == "/emby/Shows/abc123/Episodes":
-            items = [{"ParentIndexNumber": 1, "IndexNumber": n, "Name": f"Episode {n}",
-                      "PremiereDate": "2022-02-18T00:00:00.0000000Z",
-                      "LocationType": "Virtual" if n <= 7 else "FileSystem"} for n in range(1, 10)]
-            items += [{"ParentIndexNumber": 2, "IndexNumber": n, "Name": f"Two {n}",
-                       "PremiereDate": "2025-01-17T00:00:00Z",
-                       "LocationType": "Virtual" if n == 3 else "FileSystem"} for n in range(1, 11)]
+            # Only the files on disk: Emby isn't listing missing episodes. TVmaze fills them in.
+            items = [{"ParentIndexNumber": 1, "IndexNumber": n, "Name": f"Episode {n}", "LocationType": "FileSystem",
+                      "PremiereDate": "2022-02-18T00:00:00.0000000Z"} for n in (8, 9)]
+            items += [{"ParentIndexNumber": 2, "IndexNumber": n, "Name": f"Two {n}", "LocationType": "FileSystem",
+                       "PremiereDate": "2025-01-17T00:00:00Z"} for n in range(1, 11) if n != 3]
+            items[-2]["IndexNumberEnd"] = 10  # one file holds S02E09-E10
+            del items[-1]
+            items.append({"ParentIndexNumber": 0, "IndexNumber": 1, "LocationType": "FileSystem"})
             return self.reply(200, json.dumps({"Items": items}).encode())
+        if url.path == "/emby/Shows/zzz999/Episodes":
+            return self.reply(200, json.dumps({"Items": [
+                {"ParentIndexNumber": 1, "IndexNumber": 1, "LocationType": "FileSystem", "PremiereDate": "2020-01-01T00:00:00Z"},
+                {"ParentIndexNumber": 1, "IndexNumber": 2, "LocationType": "Virtual", "PremiereDate": "2020-01-08T00:00:00Z"}]}).encode())
         self.reply(404)
 
 
@@ -156,7 +201,7 @@ with tempfile.TemporaryDirectory() as folder:
                    check=True, capture_output=True)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
-    emby, prowlarr, qb = serve(Emby), serve(Prowlarr, tls), serve(QBittorrent)
+    emby, prowlarr, qb, tvmaze = serve(Emby), serve(Prowlarr, tls), serve(QBittorrent), serve(TVmaze)
     home = base / "home"
     (home / ".local/state/cockpit-media-rename").mkdir(parents=True)
     (home / ".local/state/cockpit-media-rename/formats.json").write_text(json.dumps(
@@ -167,7 +212,8 @@ with tempfile.TemporaryDirectory() as folder:
     (home / ".config/cockpit-qbittorrent").mkdir(parents=True)
     (home / ".config/cockpit-qbittorrent/connection.json").write_text(json.dumps(
         {"mode": "http", "server": f"http://127.0.0.1:{qb.server_port}", "key": QB_KEY, "revision": "r"}))
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "SSL_CERT_FILE": str(cert), "LANG": "C.UTF-8"}
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "SSL_CERT_FILE": str(cert), "LANG": "C.UTF-8",
+           "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}"}
 
     def call(request):
         done = subprocess.run([sys.executable, "-B", str(HELPER)], input=json.dumps(request) + "\n",
@@ -198,7 +244,17 @@ with tempfile.TemporaryDirectory() as folder:
     assert matches["matches"] == [{"id": "abc123", "name": "Severance", "year": 2022}]
     call({"action": "add-show", **matches["matches"][0], "qualities": ["1080", "720"]})
     status, _ = call({"action": "status", "id": "abc123"})
-    assert status["counts"] == {"have": 11, "missing": 8, "unaired": 0, "wanted": 8}, status["counts"]
+    # TVmaze lists 20 regular episodes (the special is left out); Emby has 10 files, one of them
+    # holding two episodes. Missing: S01E01-E07 and S02E03; S02E11 hasn't aired.
+    assert status["counts"] == {"have": 11, "missing": 8, "unaired": 1, "wanted": 8}, status["counts"]
+    assert status["source"]["source"] == "TVmaze" and status["source"]["url"] == "https://www.tvmaze.com/shows/44933/severance"
+    names = {(e["season"], e["episode"]): e["name"] for e in status["episodes"]}
+    assert names[(1, 1)] == "Guide 1" and (0, 1) not in names
+    calls = [c for c in seen["tvmaze"]]
+    assert [c[0] for c in calls] == ["/lookup/shows", "/shows/44933/episodes", "/shows/44933/episodes"], calls
+    assert calls[1][2] - calls[0][2] >= 0.45 and calls[2][2] - calls[1][2] >= 0.95, "spaced out, and backed off after 429"
+    call({"action": "status", "id": "abc123"})
+    assert len(seen["tvmaze"]) == 3, "the guide is kept for a while: no new TVmaze calls"
 
     outcome, steps = call({"action": "fetch", "id": "abc123"})
     # Season 1 is mostly missing: its 1080p pack (4K wasn't chosen). Season 2: one 720p episode,
@@ -223,6 +279,22 @@ with tempfile.TemporaryDirectory() as folder:
     assert run["sent"] == 0 and len(seen["prowlarr"]) == searches, run
     last, _ = call({"action": "settings"})
     assert last["lastRun"]["reason"] == "manual" and last["shows"][0]["missing"] == 8
-    for server in (emby, prowlarr, qb):
+    # Library check: every Emby show, from the guide where TVmaze knows it, else Emby's own list.
+    check, steps = call({"action": "library-check"})
+    by_id = {s["id"]: s for s in check["shows"]}
+    assert by_id["abc123"]["source"] == "TVmaze" and by_id["abc123"]["missing"] == 8 and by_id["abc123"]["watched"]
+    assert by_id["abc123"]["status"] == "Running"
+    assert by_id["zzz999"] == {"id": "zzz999", "name": "Obscure Home Videos", "year": 2020, "watched": False,
+                               "source": "Emby", "status": None, "have": 1, "missing": 1, "unaired": 0}, by_id["zzz999"]
+    assert steps[0].startswith("Checking Obscure Home Videos (1 of 2)") or steps[0].startswith("Checking Severance (1 of 2)")
+    saved, _ = call({"action": "library-results"})
+    assert saved["shows"] == check["shows"]
+    # An unwatched show's episodes can be listed, but never fetched.
+    other, _ = call({"action": "status", "id": "zzz999"})
+    assert other["watched"] is False and other["counts"]["missing"] == 1
+    refused = subprocess.run([sys.executable, "-B", str(HELPER)], input=json.dumps({"action": "fetch", "id": "zzz999"}) + "\n",
+                             capture_output=True, text=True, env=env, timeout=60)
+    assert "not on the watch list" in refused.stdout, refused.stdout
+    for server in (emby, prowlarr, qb, tvmaze):
         server.shutdown()
 print("TV Shows end to end against stand-in Emby, Prowlarr (HTTPS) and qBittorrent passed.")

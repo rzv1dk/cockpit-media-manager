@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 import threading
 from pathlib import Path
 from urllib.parse import quote
@@ -65,7 +66,35 @@ with tempfile.TemporaryDirectory() as folder:
         "downloads": [str(media / "downloads")], "excluded": [str(media / "downloads/working")],
         "encodedFolder": str(media / ".cockpit-encoded")}))
     home.mkdir()
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8"}
+    class FakeTVmaze(http.server.BaseHTTPRequestHandler):
+        """The episode guide: Severance has seasons of 4, 3 and 2 episodes, all aired."""
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/search/shows" and "Severance" not in self.path:
+                body = []
+            elif path == "/search/shows":
+                body = [{"show": {"id": 7, "name": "Severance", "premiered": "2022-02-18", "status": "Running",
+                                  "url": "https://www.tvmaze.com/shows/7/severance"}}]
+            elif path == "/shows/7/episodes":
+                body = [{"season": season, "number": n, "name": f"Guide {season}x{n}", "airdate": "2022-02-18",
+                         "airstamp": "2022-02-18T03:00:00+00:00"} for season, count in ((1, 4), (2, 3), (3, 2)) for n in range(1, count + 1)]
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    tvmaze = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTVmaze)
+    threading.Thread(target=tvmaze.serve_forever, daemon=True).start()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8",
+           "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}"}
     failures, ran = [], []
 
     def run(argv, data):
@@ -210,10 +239,18 @@ with tempfile.TemporaryDirectory() as folder:
             def do_GET(self):
                 if self.path.startswith("/emby/Library/VirtualFolders"):
                     return self.reply(json.dumps(self.libraries).encode())
+                if self.path.startswith("/emby/Items?"):
+                    series = [{"Id": "abc123", "Name": "Severance", "ProductionYear": 2022, "ProviderIds": {}},
+                              {"Id": "def456", "Name": "Unknown Show", "ProductionYear": 2019, "ProviderIds": {}}]
+                    ids = parse_qs(urlsplit(self.path).query).get("Ids")
+                    return self.reply(json.dumps({"Items": [s for s in series if not ids or s["Id"] in ids]}).encode())
+                if self.path.startswith("/emby/Shows/def456/"):
+                    return self.reply(json.dumps({"Items": [{"ParentIndexNumber": 1, "IndexNumber": 1, "LocationType": "FileSystem"}]}).encode())
                 items = [{"ParentIndexNumber": season, "IndexNumber": n, "Name": f"Episode {n} of season {season}" * (2 if n == 2 else 1),
                           "PremiereDate": "2022-02-18T00:00:00Z", "LocationType": "Virtual" if (season, n) in {(1, 2), (2, 1), (2, 3)} else "FileSystem"}
                          for season, count in ((1, 4), (2, 3), (3, 2)) for n in range(1, count + 1)]
-                self.reply(json.dumps({"Items": items}).encode())
+                # Only the files: TVmaze's guide shows what's missing.
+                self.reply(json.dumps({"Items": [i for i in items if i["LocationType"] != "Virtual"]}).encode())
         emby = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeEmby)
         threading.Thread(target=emby.serve_forever, daemon=True).start()
         rename_state = home / ".local/state/cockpit-media-rename"
@@ -244,6 +281,32 @@ with tempfile.TemporaryDirectory() as folder:
         page.screenshot(path="/tmp/tvshows-all.png", full_page=True)
         page.select_option("#tv-filter", "missing")
         assert rows.count() == 3
+        assert "Episode list from TVmaze (Running)" in page.text_content("#tv-source")
+        # Library check: every Emby show against the guide; only shows with missing episodes by default.
+        page.click("#tv-library-check")
+        try:
+            page.wait_for_selector("#tv-library-status:has-text('Checked 2 shows; 1 is missing episodes.')", timeout=20000)
+        except Exception:
+            raise AssertionError(page.text_content("#tv-library-status"))
+        assert page.locator("#tv-library tr").count() == 1
+        library_row = page.locator("#tv-library tr", has_text="Severance")
+        assert "3 missing" in library_row.inner_text() and "Watched" in library_row.inner_text()
+        page.check("#tv-library-all")
+        unknown = page.locator("#tv-library tr", has_text="Unknown Show")
+        assert "None" in unknown.inner_text() and "Emby" in unknown.inner_text()
+        unknown.locator("button", has_text="Episodes").click()
+        page.wait_for_selector("#tv-not-watched:visible", timeout=10000)
+        page.set_viewport_size({"width": 1500, "height": 2400})
+        page.locator("main").screenshot(path="/tmp/tvshows-library.png")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        assert page.locator("#tv-show-fetch").is_hidden(), "an unwatched show can't be fetched"
+        unknown.locator("button", has_text="Watch").click()
+        page.wait_for_selector("#tv-shows tr:has-text('Unknown Show')", timeout=10000)
+        assert "Watched" in unknown.inner_text()
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#tv-shows tr", has_text="Unknown Show").locator("button", has_text="Remove").click()
+        page.wait_for_selector("#tv-shows tr:has-text('Unknown Show')", state="detached", timeout=10000)
+        page.uncheck("#tv-library-all")
         page.reload()
         page.wait_for_selector("#tv-shows tr:has-text('Severance')", timeout=10000)
         assert page.input_value("#tv-filter") == "missing", "the choice is remembered"

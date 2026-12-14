@@ -16,14 +16,14 @@
     <header>
       <div>
         <h1>TV Shows</h1>
-        <p>Watch the shows you choose: see which episodes Emby is missing, and fetch them with Prowlarr and qBittorrent.</p>
+        <p>Compare your Emby library with the TVmaze episode guide to see which episodes are missing, and fetch them for the shows you watch with Prowlarr and qBittorrent.</p>
       </div>
     </header>
     <div id="tv-banner" class="mm-banner warn" role="status"></div>
 
     <section id="tv-emby" aria-labelledby="tv-emby-heading" hidden>
       <h2 id="tv-emby-heading">Emby TV libraries</h2>
-      <p class="note">TV Shows can only see missing episodes in libraries where Emby fills in missing episode information. Turning it on changes only that option in Emby, then starts an Emby library scan.</p>
+      <p class="note">Missing episodes come from the TVmaze episode guide. For a show TVmaze doesn't know, Emby's own list is used, which includes missing episodes only when this option is on for its library. Turning it on changes only that option in Emby, then starts an Emby library scan.</p>
       <table class="mm-grid tv-libraries"><tbody id="tv-libraries"></tbody></table>
       <span id="tv-emby-status" class="mm-status" role="status"></span>
     </section>
@@ -56,9 +56,27 @@
       <p id="tv-empty" class="empty" hidden>No shows yet. Find one in Emby above and add it.</p>
     </section>
 
+    <section aria-labelledby="tv-library-heading">
+      <h2 id="tv-library-heading">Library check</h2>
+      <p class="note">Checks every show in Emby against the TVmaze episode guide and lists the episodes it's missing. Nothing is downloaded from here: add a show to the watch list to fetch its episodes.</p>
+      <div class="actions">
+        <button id="tv-library-check" type="button" class="primary">Check library</button>
+        <label class="check tv-library-all"><input id="tv-library-all" type="checkbox"> Show all shows, not only those missing episodes</label>
+        <span id="tv-library-when" class="sub"></span>
+        <span id="tv-library-status" class="mm-status" role="status"></span>
+      </div>
+      <table class="mm-grid tv-library-table">
+        <thead><tr><th>Show</th><th>Status</th><th>On disk</th><th>Missing</th><th>Not aired</th><th>List from</th><th></th></tr></thead>
+        <tbody id="tv-library"></tbody>
+      </table>
+      <p id="tv-library-empty" class="empty" hidden></p>
+    </section>
+
     <section id="tv-episodes" aria-labelledby="tv-episodes-heading" hidden>
       <h2 id="tv-episodes-heading">Episodes</h2>
       <div id="tv-episodes-summary" class="mm-tiles"></div>
+      <p id="tv-source" class="note"></p>
+      <div id="tv-not-watched" class="mm-banner info" hidden>This show isn't on the watch list, so its episodes are only listed. Add it to the watch list to fetch them.</div>
       <div id="tv-hint" class="mm-banner warn" hidden>Emby lists no missing episodes for this show. Check that missing episodes are shown for its library under Emby TV libraries at the top of this page, and that Emby's library scan has finished since.</div>
       <div class="actions">
         <button id="tv-show-fetch" type="button" class="primary">Get missing episodes</button>
@@ -102,6 +120,7 @@
       <h3>Last check</h3>
       <div id="tv-last">No checks yet.</div>
     </section>
+    <p class="help tv-credit">Episode lists come from <a href="https://www.tvmaze.com" target="_blank" rel="noopener noreferrer">TVmaze</a>, used under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>. TVmaze is asked at most twice a second, and each show's list is kept for 12 hours (Refresh on a show fetches it again).</p>
   </main>
 </body>
 </html>

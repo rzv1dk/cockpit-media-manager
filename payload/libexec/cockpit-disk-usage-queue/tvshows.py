@@ -202,6 +202,19 @@ class Services:
                 for item in items or [] if isinstance(item, dict) and isinstance(item.get("Id"), str)
                 and re.fullmatch(r"[A-Za-z0-9-]{1,64}", item["Id"])]
 
+    def series(self, series_id):
+        data = self.emby_get("Items", {"Ids": series_id, "Recursive": "true",
+                                       "Fields": "ProviderIds,ProductionYear,Status"})
+        items = data.get("Items") if isinstance(data, dict) else None
+        return items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else None
+
+    def all_series(self):
+        data = self.emby_get("Items", {"IncludeItemTypes": "Series", "Recursive": "true",
+                                       "Fields": "ProductionYear,ProviderIds,Status", "SortBy": "SortName", "Limit": 2000})
+        items = data.get("Items") if isinstance(data, dict) else None
+        return [item for item in items or [] if isinstance(item, dict) and isinstance(item.get("Id"), str)
+                and re.fullmatch(r"[A-Za-z0-9-]{1,64}", item["Id"])]
+
     def episodes(self, series_id):
         data = self.emby_get(f"Shows/{series_id}/Episodes", {"Fields": "PremiereDate,Path", "EnableImages": "false"})
         items = data.get("Items") if isinstance(data, dict) else None
@@ -273,6 +286,94 @@ class Services:
             return {row["hash"]: row for row in self.qb.info(self.qbit["key"]) if isinstance(row, dict)}
         except (self.qb.UserError, ValueError):
             return {}
+
+
+# ---------- TVmaze: the episode guide ----------
+# TVmaze (https://www.tvmaze.com) is free and needs no key. Its published limit is at least 20
+# calls every 10 seconds per address; this stays well below it (2 a second), backs off when told
+# to (HTTP 429) and keeps each show's episode list for GUIDE_HOURS. Its data is CC BY-SA 4.0:
+# the page credits TVmaze.
+TVMAZE = os.environ.get("TVSHOWS_TVMAZE_URL", "https://api.tvmaze.com")
+GUIDE_HOURS = 12
+MIN_GAP = 0.5
+_last_call = [0.0]
+
+
+def tvmaze_get(path, params=None):
+    """JSON from TVmaze, or None when it has no match (HTTP 404)."""
+    from urllib.request import urlopen
+    url = f"{TVMAZE}{path}" + (f"?{urlencode(params)}" if params else "")
+    for attempt in range(4):
+        wait = _last_call[0] + MIN_GAP - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_call[0] = time.monotonic()
+        try:
+            with urlopen(Request(url, headers={"User-Agent": "cockpit-media-manager TV Shows"}), timeout=20) as response:
+                body = response.read(8 * 1024 * 1024 + 1)
+            if len(body) > 8 * 1024 * 1024:
+                raise ValueError("TVmaze sent more than expected.")
+            return json.loads(body)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            if error.code == 429 and attempt < 3:
+                retry = error.headers.get("Retry-After", "")
+                time.sleep(min(int(retry), 30) if retry.isdigit() else (2, 5, 10)[attempt])
+                continue
+            raise ValueError(f"TVmaze answered HTTP {error.code}.") from None
+        except (OSError, ValueError) as error:
+            if isinstance(error, ValueError) and "TVmaze" in str(error):
+                raise
+            raise ValueError("TVmaze did not answer. Check this server's internet access.") from None
+    raise ValueError("TVmaze is busy; try again in a minute.")
+
+
+def match_tvmaze(series):
+    """TVmaze's show for an Emby series: by TheTVDB or IMDb id, else by exact name (and year)."""
+    ids = series.get("ProviderIds") if isinstance(series.get("ProviderIds"), dict) else {}
+    for key, param in (("Tvdb", "thetvdb"), ("Imdb", "imdb")):
+        value = ids.get(key) or ids.get(key.upper()) or ids.get(key.lower())
+        if isinstance(value, str) and re.fullmatch(r"(tt)?\d{1,12}", value):
+            found = tvmaze_get("/lookup/shows", {param: value})
+            if isinstance(found, dict) and type(found.get("id")) is int:
+                return found
+    name = str(series.get("Name") or "")
+    bare = re.sub(r"\s*\((?:19|20)\d{2}\)\s*$", "", name).strip()
+    year = series.get("ProductionYear")
+    results = tvmaze_get("/search/shows", {"q": bare}) or []
+    exact = [r["show"] for r in results if isinstance(r, dict) and isinstance(r.get("show"), dict)
+             and normal(str(r["show"].get("name") or "")) == normal(bare)]
+    if type(year) is int:
+        dated = [s for s in exact if str(s.get("premiered") or "")[:4] == str(year)]
+        if dated:
+            return dated[0]
+    return exact[0] if len(exact) == 1 else None
+
+
+def guide(services, series_id, refresh=False):
+    """The episode guide for an Emby series, cached: {"tvmaze": id or None, "url", "status", "episodes"}."""
+    cache = STATE / "guide" / f"{series_id}.json"
+    try:
+        saved = json.loads(cache.read_text())
+        if not refresh and time.time() - saved["at"] < GUIDE_HOURS * 3600:
+            return saved
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    series = services.series(series_id)
+    show = match_tvmaze(series) if series else None
+    entry = {"at": int(time.time()), "tvmaze": None, "url": None, "status": None, "episodes": []}
+    if show:
+        episodes = tvmaze_get(f"/shows/{show['id']}/episodes") or []
+        entry.update(tvmaze=show["id"], status=str(show.get("status") or "")[:40] or None,
+                     url=show.get("url") if str(show.get("url") or "").startswith("https://www.tvmaze.com/") else None,
+                     episodes=[{"season": e["season"], "episode": e["number"], "name": str(e.get("name") or "")[:200],
+                                "airdate": e.get("airdate") or None, "airstamp": e.get("airstamp") or None}
+                               for e in episodes if isinstance(e, dict) and type(e.get("season")) is int
+                               and type(e.get("number")) is int and e["season"] >= 1])
+    cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cache.write_text(json.dumps(entry))
+    return entry
 
 
 # ---------- releases: names, qualities and which one to take ----------
@@ -388,29 +489,61 @@ def bencode_info_span(data):
 
 # ---------- what is missing ----------
 
-def episode_list(services, show, now=None):
-    """Emby's episodes for a show, as {season, episode, name, aired, have}; specials left out."""
+def parse_time(value, date_only=False):
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        if date_only:
+            day = datetime.date.fromisoformat(value[:10])
+            return datetime.datetime(day.year, day.month, day.day, 23, 59, tzinfo=datetime.timezone.utc)
+        moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00")[:25])
+        return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def episode_list(services, show, now=None, refresh=False):
+    """A show's episodes as {season, episode, name, aired, hasAired, have}, specials left out, and
+    where the list came from. The list is TVmaze's guide compared with the episodes Emby has on
+    disk; when TVmaze doesn't know the show, it is Emby's own list (which includes missing
+    episodes only when that option is on for the library)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    episodes, virtual = [], False
+    on_disk, emby_episodes, virtual = set(), [], False
     for item in services.episodes(show["id"]):
         season, number = item.get("ParentIndexNumber"), item.get("IndexNumber")
         if type(season) is not int or type(number) is not int or season < 1:
             continue
         missing = item.get("LocationType") == "Virtual" or item.get("IsMissing") is True
         virtual = virtual or missing
-        aired = None
-        if isinstance(item.get("PremiereDate"), str):
-            try:
-                aired = datetime.datetime.fromisoformat(item["PremiereDate"].replace("Z", "+00:00")[:25])
-                if aired.tzinfo is None:
-                    aired = aired.replace(tzinfo=datetime.timezone.utc)
-            except ValueError:
-                aired = None
-        episodes.append({"season": season, "episode": number, "name": str(item.get("Name") or "")[:200],
-                         "aired": aired.date().isoformat() if aired else None,
-                         "hasAired": bool(aired and aired <= now), "have": not missing})
+        if not missing:
+            last = item.get("IndexNumberEnd") if type(item.get("IndexNumberEnd")) is int else number
+            on_disk.update((season, n) for n in range(number, max(number, min(last, number + 20)) + 1))
+        aired = parse_time(item.get("PremiereDate"))
+        emby_episodes.append({"season": season, "episode": number, "name": str(item.get("Name") or "")[:200],
+                              "aired": aired.date().isoformat() if aired else None,
+                              "hasAired": bool(aired and aired <= now), "have": not missing})
+    problem = None
+    try:
+        entry = guide(services, show["id"], refresh) if hasattr(services, "series") else {"tvmaze": None}
+    except ValueError as error:  # TVmaze unreachable or busy: Emby's own list, and say why
+        entry, problem = {"tvmaze": None}, str(error)
+    if not entry.get("tvmaze"):
+        emby_episodes.sort(key=lambda e: (e["season"], e["episode"]))
+        return emby_episodes, {"source": "Emby", "virtual": virtual, "problem": problem}
+    episodes, listed = [], set()
+    for e in entry["episodes"]:
+        key = (e["season"], e["episode"])
+        if key in listed:
+            continue
+        listed.add(key)
+        aired = parse_time(e.get("airstamp")) or parse_time(e.get("airdate"), date_only=True)
+        episodes.append({"season": key[0], "episode": key[1], "name": e["name"],
+                         "aired": (e.get("airdate") or (aired.date().isoformat() if aired else None)),
+                         "hasAired": bool(aired and aired <= now), "have": key in on_disk})
+    # Files Emby has that the guide numbers differently still count as on disk.
+    episodes += [e for e in emby_episodes if e["have"] and (e["season"], e["episode"]) not in listed]
     episodes.sort(key=lambda e: (e["season"], e["episode"]))
-    return episodes, virtual
+    return episodes, {"source": "TVmaze", "url": entry.get("url"), "status": entry.get("status")}
 
 
 def code(season, episode=None):
@@ -433,10 +566,10 @@ def request_state(show_id, season, episode, made, torrents, now):
     return None
 
 
-def show_status(services, show, made=None, torrents=None):
+def show_status(services, show, made=None, torrents=None, refresh=False):
     made = requests_made() if made is None else made
     torrents = services.torrents() if torrents is None else torrents
-    episodes, virtual = episode_list(services, show)
+    episodes, source = episode_list(services, show, refresh=refresh)
     now = time.time()
     for e in episodes:
         e["state"] = "have" if e["have"] else ("missing" if e["hasAired"] else "unaired")
@@ -448,7 +581,8 @@ def show_status(services, show, made=None, torrents=None):
               "missing": sum(not e["have"] and e["hasAired"] for e in episodes),
               "unaired": sum(not e["have"] and not e["hasAired"] for e in episodes),
               "wanted": sum(e["state"] == "missing" for e in episodes)}
-    return {"episodes": episodes, "counts": counts, "emptyHint": not virtual and counts["have"] > 0}
+    return {"episodes": episodes, "counts": counts, "source": source,
+            "emptyHint": source["source"] == "Emby" and not source.get("virtual") and counts["have"] > 0}
 
 
 # ---------- fetching ----------
@@ -539,6 +673,32 @@ def fetch(services, show, only_season=None, only_episode=None, budget=None, made
             "limited": budget["left"] <= 0}
 
 
+def library_check(services):
+    """Every show in Emby: episodes on disk, missing and not yet aired, from the episode guide.
+    Only lists; nothing is fetched."""
+    services.need("emby")
+    watched = {show["id"] for show in watchlist()}
+    series = services.all_series()
+    shows = []
+    for n, item in enumerate(series, 1):
+        name = str(item.get("Name") or "")[:200]
+        progress(f"Checking {name} ({n} of {len(series)})…")
+        show = {"id": item["Id"], "name": name,
+                "year": item.get("ProductionYear") if type(item.get("ProductionYear")) is int else None}
+        try:
+            episodes, source = episode_list(services, show)
+            shows.append({**show, "watched": show["id"] in watched, "source": source["source"],
+                          "status": source.get("status") or (item.get("Status") if isinstance(item.get("Status"), str) else None),
+                          "have": sum(e["have"] for e in episodes),
+                          "missing": sum(not e["have"] and e["hasAired"] for e in episodes),
+                          "unaired": sum(not e["have"] and not e["hasAired"] for e in episodes)})
+        except ValueError as error:
+            shows.append({**show, "watched": show["id"] in watched, "error": str(error)[:200]})
+    result = {"at": int(time.time()), "shows": shows}
+    write("library-check", result)
+    return result
+
+
 def run_all(services, reason):
     shows = watchlist()
     made = requests_made()
@@ -596,7 +756,17 @@ def handle(request):
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 100:
             raise ValueError("Enter part of a show's name.")
         return {"matches": Services().find_series(query.strip())}
+    if action == "library-results":
+        return read("library-check", None)
     shows = watchlist()
+    if action == "status" and not any(s["id"] == request.get("id") for s in shows):
+        # A show from the library check that isn't watched: its episodes, without fetching.
+        checked = read("library-check", {}) or {}
+        found = next((s for s in checked.get("shows", []) if s["id"] == valid_id(request.get("id"))), None)
+        if not found:
+            raise ValueError("That show is not on the watch list.")
+        show = {"id": found["id"], "name": found["name"], "year": found.get("year")}
+        return {**show_status(Services(), show, refresh=request.get("refresh") is True), "watched": False}
     if action == "add-show":
         show_id = valid_id(request.get("id"))
         name, year = request.get("name"), request.get("year")
@@ -622,10 +792,10 @@ def handle(request):
         return {"shows": shows}
     if action == "status":
         services = Services()
-        result = show_status(services, show)
+        result = show_status(services, show, refresh=request.get("refresh") is True)
         show["missing"] = result["counts"]["missing"]
         write("watchlist", shows)
-        return result
+        return {**result, "watched": True}
     raise ValueError("Invalid TV Shows request.")
 
 
@@ -654,6 +824,8 @@ def main(request):
             write("watchlist", shows)
             return outcome
         return locked(work)
+    if action == "library-check":
+        return locked(lambda: library_check(Services()))
     if action == "fetch-all":
         return locked(lambda: run_all(Services(), "manual"))
     return handle(request)
