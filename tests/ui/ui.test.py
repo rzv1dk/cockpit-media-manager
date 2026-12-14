@@ -8,6 +8,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,42 @@ with tempfile.TemporaryDirectory() as folder:
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+    class FakeQBittorrent(http.server.BaseHTTPRequestHandler):
+        """A queue with long release names, like real ones."""
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            names = ["Ghost Adventures S26E07 Gold Town Terror 1080p AMZN WEB-DL DDP2.0 H 264-Kitsune",
+                     "The Lincoln Lawyer (2022) S02E08 Covenants and Stipulations 1080p NF WEB-DL 10bit SDR DDP5 1 Atmos x265-ExampleGroup",
+                     "The Vampire Diaries (2009) S01-S08 (1080p BluRay x265 10bit EAC3 5 1 Example)", "X-Men 97 S01 WEBRip"]
+            states = ["stoppedUP", "stoppedDL", "downloading", "forcedDL"]
+            if path == "/api/v2/app/version":
+                body = b"v5.2.3"
+            elif path == "/api/v2/torrents/info":
+                body = json.dumps([{"hash": f"{n:040x}", "name": name, "state": states[n], "progress": [1, 0, 0.278, 0.5][n],
+                                    "size": 2_900_000_000, "total_size": 2_900_000_000, "dlspeed": 0, "upspeed": 0, "eta": 8640000,
+                                    "ratio": 0.01, "added_on": 1765600000, "category": "", "tags": "", "save_path": "/downloads",
+                                    "amount_left": 0, "completion_on": 0, "num_seeds": 3, "num_leechs": 1, "has_metadata": True}
+                                   for n, name in enumerate(names)]).encode()
+            elif path == "/api/v2/transfer/info":
+                body = b'{"connection_status": "connected", "dht_nodes": 300}'
+            elif path == "/api/v2/sync/maindata":
+                body = b'{"server_state": {"free_space_on_disk": 900000000000}}'
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    qbit = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeQBittorrent)
+    threading.Thread(target=qbit.serve_forever, daemon=True).start()
+    (home / ".config/cockpit-qbittorrent").mkdir(parents=True)
+    (home / ".config/cockpit-qbittorrent/connection.json").write_text(json.dumps(
+        {"mode": "http", "server": f"http://127.0.0.1:{qbit.server_port}", "key": "qbt_" + "c" * 28, "revision": "r"}))
     tvmaze = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTVmaze)
     threading.Thread(target=tvmaze.serve_forever, daemon=True).start()
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8",
@@ -140,16 +177,24 @@ with tempfile.TemporaryDirectory() as folder:
     url = f"http://127.0.0.1:{server.server_port}/disk-usage"
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel="chrome", args=["--no-sandbox"])
+        # UI_BROWSER=webkit checks with Safari's engine (needs: python3 -m playwright install webkit).
+        browser = (p.webkit.launch() if os.environ.get("UI_BROWSER") == "webkit"
+                   else p.chromium.launch(channel="chrome", args=["--no-sandbox"]))
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.on("pageerror", lambda e: errors.append(f"{page.url}: {e}"))
         page.on("console", lambda m: errors.append(f"{page.url}: {m.text}") if m.type == "error" else None)
+        fonts = {}
         for name, heading in PAGES.items():
             page.goto(f"{url}/{name}.html")
             page.wait_for_selector(f"h1:has-text('{heading}')", timeout=10000)
             page.wait_for_load_state("networkidle")
             page.wait_for_timeout(300)
             shots(page, name)
+            fonts[name] = page.evaluate("""() => {
+                const size = sel => { const e = document.querySelector(sel); return e ? getComputedStyle(e).font.replace(/"/g, "") : null; };
+                return { main: size("main"), h1: size("main h1"), h2: size("main h2"), label: size("main label"),
+                         input: size("main input:not([type=checkbox]), main select"), button: size("main button"), td: size("main td") };
+            }""")
             nav = page.locator(".mm-sidebar a, nav a").all_inner_texts()
             assert "Overview" in [n.strip() for n in nav], f"{name}: Overview missing from the sidebar {nav}"
             page.wait_for_selector(".mm-topbar .mm-chip:has-text('Administrator')", timeout=5000)
@@ -158,6 +203,21 @@ with tempfile.TemporaryDirectory() as folder:
                     """want => document.body.innerText.includes(want) ||
                         [...document.querySelectorAll("input")].some(i => i.value === want)""",
                     arg=str(media / "Movies"), timeout=10000)
+        # Every page uses the same type: body text, panel headings and plain (not bold) fields.
+        for key in ("main", "h1", "h2", "input"):
+            used = {name: re.sub(r" / [0-9.]+px| normal", "", f[key]) for name, f in fonts.items() if f[key]}
+            assert len(set(used.values())) == 1, f"{key} differs between pages: {used}"
+        # qBittorrent: long names wrap inside their column instead of running into State.
+        page.goto(f"{url}/qbittorrent.html")
+        page.wait_for_selector("#queue tbody tr", timeout=10000)
+        overlaps = page.evaluate("""() => [...document.querySelectorAll("#queue tbody tr")].map(row => {
+            const [name, state] = [row.cells[1], row.cells[2]].map(c => c.getBoundingClientRect());
+            const text = document.createRange(); text.selectNodeContents(row.cells[1]);
+            return text.getBoundingClientRect().right - state.left;
+        })""")
+        assert all(o <= 1 for o in overlaps), f"torrent names run into State: {overlaps}"
+        if os.environ.get("UI_SHOTS"):
+            page.locator("#queue").screenshot(path=f"{os.environ['UI_SHOTS']}/media-qb-queue.png")
         page.goto(f"{url}/tree-size.html")
         page.wait_for_function("document.querySelector('#ts-scan') && !document.querySelector('#ts-scan').disabled", timeout=10000)
         page.click("#ts-scan")
@@ -209,7 +269,7 @@ with tempfile.TemporaryDirectory() as folder:
             [{"id": "abc123", "name": "Severance", "year": 2022, "qualities": ["1080", "720"], "missing": 3, "checked": 1765600000}]))
         page.goto(f"{url}/tvshows.html")
         page.wait_for_selector("#tv-shows tr:has-text('Severance')", timeout=10000)
-        assert "Emby, Prowlarr and qBittorrent connections" in page.text_content("#tv-banner")
+        assert "Emby and Prowlarr connections" in page.text_content("#tv-banner")
         assert page.locator("#tv-shows input[type=checkbox]:checked").count() == 2
         assert page.locator("#tv-fetch-all").is_disabled(), "nothing can be fetched without the connections"
         page.locator("#tv-shows button", has_text="Episodes").click()

@@ -65,6 +65,10 @@ thead, tbody tr:nth-child(even) { background: var(--surface); }
 tbody tr:last-child td { border-bottom: 0; }
 td:first-child { min-width: 12rem; max-width: 28rem; overflow-wrap: anywhere; }
 td:not(:first-child) { white-space: nowrap; }
+/* The queue starts with a checkbox column, so the torrent name is the second column: it wraps
+   instead of running into State. */
+#queue td:first-child, #queue th:first-child { min-width: 0; max-width: none; width: 1%; }
+#queue td:nth-child(2) { min-width: 22rem; max-width: 34rem; white-space: normal; overflow-wrap: anywhere; }
 .row-actions { display: flex; gap: 6px; }
 section button.remove-torrent { color: var(--error); }
 section button.remove-torrent:enabled:hover { border-color: var(--error); }

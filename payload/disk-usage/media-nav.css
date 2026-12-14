@@ -167,7 +167,7 @@
     background: var(--storage-bad-bg); border-color: var(--storage-bad-line); color: var(--storage-bad-text);
 }
 .media-service main > #status:empty { display: none; }
-.media-manager main h2 { font-size: 15px; font-weight: 600; line-height: 1.3; }
+.media-manager main h2 { font-size: 13px; font-weight: 600; line-height: 1.3; }
 .media-manager main > section, .media-manager .overview-grid > section,
 .media-manager .youtube-layout section, .media-manager main > #scan-form {
     min-width: 0;
@@ -501,3 +501,6 @@
 .mm-folder-table th.col-status { width: 120px; }
 .mm-folder-table th.col-act { width: 110px; }
 .mm-folder-table td { overflow-wrap: anywhere; }
+
+/* What you type or pick is never bold, even inside a bold label: the same on every page. */
+.media-manager main :is(button, .button, input:not([type="checkbox"]), select, textarea):not(.sort):is(input, select, textarea) { font-weight: 400; }
