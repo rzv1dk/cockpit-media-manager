@@ -16,9 +16,15 @@
     <header>
       <div>
         <h1>Settings</h1>
-        <p>Connections to Emby, qBittorrent and Prowlarr, and the library folders Media Manager works in.</p>
+        <p>Alerts, connections to Emby, qBittorrent and Prowlarr, the library folders Media Manager works in, and where things are kept.</p>
       </div>
     </header>
+
+    <section id="alerts-panel" aria-labelledby="alerts-heading">
+      <header class="mm-panel-head"><h2 id="alerts-heading">Alerts</h2><span class="mm-spacer"></span>
+        <a class="button" href="/cockpit-settings/settings" data-jump="/cockpit-settings/settings" target="_parent">Open Notifications</a></header>
+      <p>When an encode, audio, YouTube or TV Shows job fails, Updates' notifications can tell you, with the other plugins' alerts (Updates &gt; Settings &gt; Notifications).</p>
+    </section>
 
     <div class="mm-tiles-sec">Connections</div>
     <div class="mm-connections">
@@ -145,6 +151,18 @@
       <button id="revert-library" type="button">Discard changes</button>
       <span id="library-status" class="mm-status" role="status"></span>
     </div>
+
+    <section id="about-panel" aria-labelledby="about-heading">
+      <header class="mm-panel-head"><h2 id="about-heading">About</h2></header>
+      <table class="mm-grid"><tbody>
+        <tr><td>Version</td><td class="mono" id="about-version">…</td></tr>
+        <tr><td>Settings</td><td class="mono">/etc/cockpit-media-manager/config.json</td></tr>
+        <tr><td>Change records</td><td class="mono">/var/log/cockpit-media-manager</td></tr>
+        <tr><td>Helpers (one entry point)</td><td class="mono">/usr/local/libexec/cockpit-media-manager</td></tr>
+        <tr><td>Releases</td><td class="mono">/opt/cockpit-media-manager</td></tr>
+      </tbody></table>
+      <p class="note">Media Manager is installed, updated and removed in <a href="/cockpit-settings/plugins" data-jump="/cockpit-settings/plugins" target="_parent">Updates &gt; Plugins</a>.</p>
+    </section>
 
     <dialog id="browser" aria-labelledby="browser-heading">
       <form method="dialog" class="mm-dialog">

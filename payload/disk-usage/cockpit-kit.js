@@ -1,10 +1,11 @@
 "use strict";
-/* cockpit-kit 1.0.0: the parts every plugin in this collection shares, so they look and behave the same:
-   a styled confirm dialog, toasts, the administrative-access lock screen and its watcher.
+/* cockpit-kit 1.1.0: the parts every plugin in this collection shares, so they look and behave the same:
+   a styled confirm dialog, toasts, the administrative-access lock screen and its watcher, and the Overview's
+   status tiles.
    The master copy is in rzv1dk/cockpit-settings (kit/); each plugin carries an identical copy, checked in CI.
    It uses the host page's colours (--panel, --text, --accent ...) and falls back to its own. */
 const Kit = (() => {
-    const VERSION = "1.0.0";
+    const VERSION = "1.1.0";
     function el(tag, attrs, ...children) {
         const node = document.createElement(tag);
         for (const [k, v] of Object.entries(attrs || {})) {
@@ -40,7 +41,24 @@ const Kit = (() => {
 .ck-locked h1 { font-size: 20px; margin: 10px 0 8px; }
 .ck-locked p { margin: 8px 0; }
 .ck-locked .ck-sub { color: var(--muted, #6b7686); font-size: 13px; }
-.ck-locked svg { width: 36px; height: 36px; color: var(--muted, #6b7686); }`));
+.ck-locked svg { width: 36px; height: 36px; color: var(--muted, #6b7686); }
+.ck-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 14px; margin: 0 0 16px; }
+.ck-tile { display: flex; gap: 12px; align-items: flex-start; text-align: left; font: inherit; color: var(--text, #1f2937); cursor: pointer;
+    background: var(--panel, #fff); border: 1px solid var(--line, #dbe1e9); border-radius: 8px; padding: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+.ck-tile:hover { border-color: var(--accent, #1673d6); }
+.ck-tile:focus-visible { outline: 2px solid var(--accent, #1673d6); outline-offset: 2px; }
+div.ck-tile { cursor: default; } div.ck-tile:hover { border-color: var(--line, #dbe1e9); }
+.ck-tic { width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; color: #fff; flex: none; }
+.ck-tic svg { width: 22px; height: 22px; }
+.ck-tl { color: var(--muted, #6b7686); font-size: 12px; }
+.ck-tv { font-size: 22px; font-weight: 600; margin: 2px 0; line-height: 1.2; }
+.ck-tv.word { font-size: 18px; padding: 2px 0; }
+.ck-ts { color: var(--muted, #6b7686); font-size: 12px; }
+.ck-blue { background: linear-gradient(135deg, #2f8cf0, #1660c4); } .ck-teal { background: linear-gradient(135deg, #25b5a6, #13867c); }
+.ck-amber { background: linear-gradient(135deg, #f3a83b, #d6801a); } .ck-red { background: linear-gradient(135deg, #ef5b5b, #c62f2f); }
+.ck-green { background: linear-gradient(135deg, #47be6c, #23934a); } .ck-slate { background: linear-gradient(135deg, #6f8296, #4a5a6c); }
+.ck-violet { background: linear-gradient(135deg, #8b6cf0, #6244c9); } .ck-pink { background: linear-gradient(135deg, #e85d9f, #bf3778); }
+.ck-sec { margin: 4px 0 8px; font-size: 12px; font-weight: 700; color: var(--muted, #6b7686); text-transform: uppercase; letter-spacing: .6px; }`));
     }
 
     /* A styled replacement for window.confirm. Resolves true when confirmed, false otherwise.
@@ -108,5 +126,17 @@ const Kit = (() => {
             proxy.addEventListener("changed", update);
         } catch (_) { callback(false) }
     }
-    return { VERSION, confirm, toast, lockScreen, watchAdmin };
+    /* The Overview's status tiles, the same in every plugin: [{ icon, color, label, value, sub, onclick }].
+       icon is an element (the plugin's own icon); color is blue, teal, amber, red, green, slate, violet or pink. */
+    function tiles(items, title = "") {
+        styles();
+        const grid = el("div", { class: "ck-tiles" }, items.filter(Boolean).map(t =>
+            el(t.onclick ? "button" : "div", { type: t.onclick ? "button" : null, class: "ck-tile", onclick: t.onclick || null, title: t.title || null },
+                el("span", { class: `ck-tic ck-${t.color || "slate"}` }, t.icon || null),
+                el("span", {}, el("div", { class: "ck-tl" }, t.label),
+                    el("div", { class: /^[\d.,…%\s]+$/.test(String(t.value ?? "…")) ? "ck-tv" : "ck-tv word" }, t.value ?? "…"),
+                    t.sub ? el("div", { class: "ck-ts" }, t.sub) : null))));
+        return title ? el("div", {}, el("div", { class: "ck-sec" }, title), grid) : grid;
+    }
+    return { VERSION, confirm, toast, lockScreen, watchAdmin, tiles };
 })();

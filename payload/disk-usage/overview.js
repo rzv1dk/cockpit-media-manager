@@ -1,7 +1,7 @@
 "use strict";
 
-/* Media Manager overview: tiles for each page, laid out like Storage Console's
-   overview. Everything here is read locally; no service is contacted. */
+/* Media Manager overview: the shared status tiles, library folders, recent activity and the version panel,
+   in the same layout as every plugin's Overview. */
 
 const QUEUE_DIR = "/usr/local/libexec/cockpit-disk-usage-queue";
 const $ = id => document.getElementById(id);
@@ -43,22 +43,6 @@ function jump(route) {
     };
 }
 
-/* A tile is a link to its page; its summary line fills in once loaded. */
-function tile(container, { route, icon: name, color, title }) {
-    const link = el("a", "mm-tile-link");
-    link.href = route;
-    link.target = "_parent";
-    link.addEventListener("click", jump(route));
-    const badge = el("span", `mm-tic ${color}`);
-    badge.append(icon(name));
-    const text = el("span");
-    const summary = el("div", "ts", "…");
-    text.append(el("div", "tt", title), summary);
-    link.append(badge, text);
-    container.append(link);
-    return summary;
-}
-
 async function helper(argv, payload) {
     const process = cockpit.spawn(argv, { err: "message" });
     if (payload !== undefined) process.input(`${JSON.stringify(payload)}\n`);
@@ -70,19 +54,27 @@ async function helper(argv, payload) {
 
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
-const library = $("library-tiles");
-const downloads = $("download-tiles");
-const tvshows = tile(library, { route: "/disk-usage/tvshows", icon: "tv", color: "c-green", title: "TV Shows" });
-const encode = tile(library, { route: "/disk-usage/encode", icon: "film", color: "c-blue", title: "Encode" });
-const rename = tile(library, { route: "/disk-usage/rename", icon: "edit", color: "c-violet", title: "Rename" });
-const audio = tile(library, { route: "/disk-usage/audio-languages", icon: "audio", color: "c-teal", title: "Audio Languages" });
-const dedupe = tile(library, { route: "/disk-usage/deduplication", icon: "copy", color: "c-amber", title: "Deduplication" });
-const treeSize = tile(library, { route: "/disk-usage/tree-size", icon: "tree", color: "c-pink", title: "Tree Size" });
-treeSize.textContent = "See what uses the space";
-const prowlarr = tile(downloads, { route: "/disk-usage/prowlarr", icon: "search", color: "c-slate", title: "Prowlarr" });
-const qbittorrent = tile(downloads, { route: "/disk-usage/qbittorrent", icon: "download", color: "c-green", title: "qBittorrent" });
-const youtube = tile(downloads, { route: "/disk-usage/youtube", icon: "play", color: "c-red", title: "YouTube" });
-const settings = tile(downloads, { route: "/disk-usage/settings", icon: "gear", color: "c-slate", title: "Settings" });
+/* The status tiles (the same as every plugin's Overview), filled in as each part loads. */
+const stat = {};
+const sink = () => ({ textContent: "" });  // the summaries the earlier link tiles showed; the status tiles replace them
+const [tvshows, encode, rename, audio, dedupe, treeSize, prowlarr, qbittorrent, youtube, settings] = Array.from({ length: 10 }, sink);
+const go = route => () => cockpit.jump(route);
+function drawTiles() {
+    const lib = stat.libraries, q = stat.queue, tv = stat.tv;
+    const conn = c => !c ? "…" : c.error ? "Unavailable" : c.configured ? "Connected" : "Not set up";
+    const connColor = c => !c ? "slate" : c.error ? "red" : c.configured ? "green" : "slate";
+    $("status-tiles").replaceChildren(Kit.tiles([
+        { icon: icon("gear"), color: !lib ? "slate" : lib.error ? "red" : lib.available < lib.total ? "amber" : "blue", label: "Libraries",
+          value: !lib ? "…" : lib.error ? "?" : `${lib.available}/${lib.total}`, sub: !lib ? "" : lib.error ? "settings unavailable" : "available", onclick: go("/disk-usage/settings") },
+        { icon: icon("film"), color: q?.running ? "teal" : "slate", label: "Encode queue", value: !q ? "…" : q.error ? "?" : String(q.running + q.queued),
+          sub: !q ? "" : q.error ? "status unavailable" : q.running ? `${q.running} encoding` : q.queued ? "queued" : "queue is empty", onclick: go("/disk-usage/encode") },
+        { icon: icon("tv"), color: tv?.missing ? "amber" : "green", label: "TV Shows", value: !tv ? "…" : tv.error ? "?" : String(tv.shows),
+          sub: !tv ? "" : tv.error ? "watch list unavailable" : `watched${tv.missing ? ` · ${tv.missing} missing` : ""}`, onclick: go("/disk-usage/tvshows") },
+        { icon: icon("download"), color: connColor(stat.qb), label: "qBittorrent", value: conn(stat.qb), sub: stat.qb?.host || "", onclick: go("/disk-usage/qbittorrent") },
+        { icon: icon("search"), color: connColor(stat.pr), label: "Prowlarr", value: conn(stat.pr), sub: stat.pr?.host || "", onclick: go("/disk-usage/prowlarr") },
+    ], "Status"));
+}
+drawTiles();
 
 for (const link of document.querySelectorAll("[data-jump]")) link.addEventListener("click", jump(link.dataset.jump));
 
@@ -100,6 +92,7 @@ async function loadFolders() {
         const available = libraries.filter(item => state.get(item.path)?.available).length;
         const movies = libraries.filter(item => item.type === "movies").length;
         $("setup-banner").hidden = libraries.length > 0;
+        stat.libraries = { available, total: libraries.length }; drawTiles();
         rename.textContent = libraries.length
             ? `${plural(available, "library", "libraries")} available of ${libraries.length}` : "No libraries set up";
         dedupe.textContent = libraries.length
@@ -140,6 +133,7 @@ async function loadFolders() {
         row.append(cell);
         rows.append(row);
         for (const node of [rename, dedupe, audio, settings]) node.textContent = "Settings unavailable";
+        stat.libraries = { error: true }; drawTiles();
     }
 }
 
@@ -148,10 +142,12 @@ async function loadQueue() {
         const jobs = await helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "queue", "list"]);
         const running = jobs.filter(job => job.status === "running").length;
         const queued = jobs.filter(job => job.status === "queued").length;
+        stat.queue = { running, queued }; drawTiles();
         encode.textContent = running || queued
             ? [running ? `${running} encoding` : "", queued ? `${queued} queued` : ""].filter(Boolean).join(", ")
             : "Queue is empty";
     } catch {
+        stat.queue = { error: true }; drawTiles();
         encode.textContent = "Queue status unavailable";
     }
 }
@@ -169,16 +165,21 @@ async function loadConnections() {
         ? (pr.value.server ? `Server: ${host(pr.value.server)}` : "Not set up")
         : "Connection unavailable";
     youtube.textContent = "Shortcuts for an Emby library";
+    stat.qb = qb.status === "fulfilled" ? { configured: !!qb.value.configured, host: qb.value.configured ? host(qb.value.server) : "" } : { error: true };
+    stat.pr = pr.status === "fulfilled" ? { configured: !!pr.value.server, host: pr.value.server ? host(pr.value.server) : "" } : { error: true };
+    drawTiles();
 }
 
 async function loadTvShows() {
     try {
         const result = await helper(["/usr/bin/timeout", "20s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "tvshows"], { action: "settings" });
         const missing = result.shows.reduce((sum, show) => sum + (show.missing || 0), 0);
+        stat.tv = { shows: result.shows.length, missing }; drawTiles();
         tvshows.textContent = result.shows.length
             ? `${plural(result.shows.length, "show", "shows")} watched${missing ? `, ${missing} missing` : ""}`
             : "No shows watched";
     } catch {
+        stat.tv = { error: true }; drawTiles();
         tvshows.textContent = "Watch list unavailable";
     }
 }
@@ -198,6 +199,28 @@ async function loadVersion() {
     }
 }
 
+/* Recent activity: the newest entries from Logs. */
+async function loadRecent() {
+    const rows = $("recent-rows");
+    try {
+        const out = JSON.parse(await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "logs", "168"], { err: "message" }));
+        const list = out.entries.slice(0, 6);
+        if (!list.length) { const td = el("td", "empty", "Nothing in the last 7 days."); const tr = el("tr"); tr.append(td); rows.replaceChildren(tr); return }
+        rows.replaceChildren(...list.map(e => {
+            const tr = el("tr");
+            const what = el("td", "", e.title);
+            if (e.message) what.append(el("div", "ts", e.message));
+            const st = el("td");
+            if (e.level === "error") st.append(badge("Failed", "bad"));
+            tr.append(what, el("td", "nowrap", new Date(e.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })), st);
+            return tr;
+        }));
+    } catch (error) {
+        const td = el("td", "empty", `Activity unavailable: ${error.message || error}`); const tr = el("tr"); tr.append(td); rows.replaceChildren(tr);
+    }
+}
+
+void loadRecent();
 void loadVersion();
 void loadFolders();
 void loadQueue();

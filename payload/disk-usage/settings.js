@@ -513,3 +513,9 @@ try {
 }
 
 void loadLibrary();
+
+/* About: the installed version, and links that open other plugins' pages. */
+for (const link of document.querySelectorAll("#alerts-panel [data-jump], #about-panel [data-jump]"))
+    link.addEventListener("click", event => { event.preventDefault(); cockpit.jump(link.dataset.jump) });
+siteConfig(["--version"]).then(r => { document.getElementById("about-version").textContent = r?.version || "unknown" },
+    () => { document.getElementById("about-version").textContent = "unknown" });

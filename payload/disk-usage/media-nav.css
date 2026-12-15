@@ -506,3 +506,10 @@
 .media-manager main :is(button, .button, input:not([type="checkbox"]), select, textarea):not(.sort):is(input, select, textarea) { font-weight: 400; }
 .mm-locked .mm-sidebar { display: none; }
 .mm-log-detail { margin-top: 12px; max-height: 360px; overflow: auto; white-space: pre-wrap; }
+/* The shared kit (lock screen, dialogs, toasts, status tiles) reads these names. */
+.media-manager { --panel: var(--storage-panel); --panel-2: var(--storage-subtle); --top-1: #18355c; --top-2: #1f4f86;
+    --ok: var(--storage-ok-dot); --bad: var(--storage-bad-dot); }
+.mm-ov-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
+.mm-ov-cols > section { margin: 0; }
+.mm-ov-cols td.nowrap { white-space: nowrap; width: 1%; }
+.ck-tic svg, .ck-tic svg.ic { width: 22px !important; height: 22px !important; }
