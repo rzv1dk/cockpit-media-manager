@@ -132,11 +132,19 @@ with tempfile.TemporaryDirectory() as folder:
     threading.Thread(target=tvmaze.serve_forever, daemon=True).start()
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8",
            "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}"}
-    failures, ran = [], []
+    failures, ran, updates = [], [], []
 
     def run(argv, data):
         argv = [sys.executable if a == "/usr/bin/python3" else
                 a.replace("/usr/local/libexec/", f"{root}/libexec/", 1) for a in argv]
+        # The Overview's version check and one-click update: canned GitHub answers and installer output.
+        if argv[0] == "curl":
+            return {"status": 0, "err": "", "out": json.dumps({"tag_name": "v1.0.0"}) if "api.github.com" in argv[-1] else "9.9.9\n"}
+        if argv == ["test", "-x", "/usr/local/sbin/cockpit-plugins-update"]:
+            return {"status": 0, "out": "", "err": ""}
+        if argv[0] == "/usr/local/sbin/cockpit-plugins-update":
+            updates.append(argv)
+            return {"status": 0, "out": "== media-manager\n  installing 9.9.9\n", "err": ""}
         script = next((a for a in argv if a.startswith(str(root))), None)
         if not script:  # only Media Manager's own helpers are run
             failures.append(f"unexpected command {argv}")
@@ -203,6 +211,15 @@ with tempfile.TemporaryDirectory() as folder:
                     """want => document.body.innerText.includes(want) ||
                         [...document.querySelectorAll("input")].some(i => i.value === want)""",
                     arg=str(media / "Movies"), timeout=10000)
+        # The Overview's version check reads payload/VERSION on GitHub; Update now runs Updates' installer for Media Manager.
+        page.goto(f"{url}/index.html")
+        page.wait_for_selector(".pu >> text=Update available: v9.9.9 (main branch)", timeout=10000)
+        assert page.locator("#version-panel >> text=v" + (repo / "payload/VERSION").read_text().strip()).count() == 1
+        page.once("dialog", lambda d: d.accept())
+        page.click(".pu button:text-is('Update now')")
+        page.wait_for_selector(".pu >> text=Finished: reload Cockpit to load the new version", timeout=10000)
+        assert updates == [["/usr/local/sbin/cockpit-plugins-update", "--user", "tester", "--only", "media-manager"]], updates
+        page.evaluate("sessionStorage.clear()")
         # Every page uses the same type: body text, panel headings and plain (not bold) fields.
         for key in ("main", "h1", "h2", "input"):
             used = {name: re.sub(r" / [0-9.]+px| normal", "", f[key]) for name, f in fonts.items() if f[key]}

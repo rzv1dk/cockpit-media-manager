@@ -184,6 +184,22 @@ async function loadTvShows() {
     }
 }
 
+/* The installed version beside the newest on GitHub, with a one-click update through Updates' installer. */
+async function loadVersion() {
+    const holder = document.getElementById("version-panel");
+    if (!holder || typeof PluginUpdate === "undefined") return;
+    try {
+        const output = await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py", "--version"], { err: "ignore" });
+        const version = JSON.parse(output.trim().split("\n").at(-1)).result?.version;
+        if (!version) throw new Error("no version");
+        holder.replaceChildren(PluginUpdate.panel({ name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", installer: "media-manager",
+            version, versionFile: "payload/VERSION" }));
+    } catch {
+        holder.querySelector(".empty").textContent = "The installed version couldn't be read. Updates > Plugins can still update Media Manager.";
+    }
+}
+
+void loadVersion();
 void loadFolders();
 void loadQueue();
 void loadConnections();
