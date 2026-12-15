@@ -169,6 +169,11 @@ with tempfile.TemporaryDirectory() as folder:
         def log_message(self, *args):
             pass
 
+        def end_headers(self):
+            # Cockpit's policy: styles and scripts only from files, never added inline (eval is allowed only for the test's own checks).
+            self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-eval'; connect-src 'self' ws: wss:; form-action 'self'; base-uri 'self'; object-src 'none'; font-src 'self' data:; img-src 'self' data:")
+            super().end_headers()
+
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             body = json.dumps(run(request["argv"], request["input"])).encode()

@@ -18,6 +18,7 @@ function el(tag, attrs = {}, ...children) {
         else if (key === "class") node.className = value;
         else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
         else if (value === true) node.setAttribute(key, "");
+        else if (key === "style") node.style.cssText = value;  // CSSOM, which Cockpit's security policy allows; a style attribute is blocked
         else if (value !== false && value !== null && value !== undefined) node.setAttribute(key, value);
     }
     node.append(...children.filter(child => child !== null && child !== undefined && child !== false));

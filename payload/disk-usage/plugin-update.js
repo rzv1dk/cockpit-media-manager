@@ -17,6 +17,7 @@ const PluginUpdate = (() => {
             if (k === "class") e.className = v;
             else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
             else if (k === "disabled") e.disabled = !!v;
+            else if (k === "style") e.style.cssText = v;  // CSSOM, which Cockpit's security policy allows; a style attribute is blocked
             else e.setAttribute(k, v === true ? "" : v);
         }
         for (const c of children.flat(Infinity)) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
@@ -114,20 +115,8 @@ const PluginUpdate = (() => {
 
     function styles() {
         if (document.getElementById("plugin-update-css")) return;
-        document.head.append(el("style", { id: "plugin-update-css" }, `
-.pu-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pu-facts { display: flex; gap: 32px; flex-wrap: wrap; }
-.pu-spacer { flex: 1; }
-.pu-sub { color: var(--muted, #6b7785); font-size: 12px; }
-.pu-v { font-weight: 600; margin-top: 2px; }
-.pu-badge { display: inline-block; margin-top: 2px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    background: var(--panel-2, rgba(127,127,127,.12)); color: var(--muted, #6b7785); }
-.pu-badge.ok { background: var(--ok-soft, rgba(46,160,67,.15)); color: var(--ok, #2ea043); }
-.pu-badge.info { background: var(--accent-soft, rgba(47,125,225,.15)); color: var(--accent-hi, var(--accent, #2f7de1)); }
-.pu-badge.warn { background: var(--warn-soft, rgba(210,153,34,.15)); color: var(--warn, #b7791f); }
-.pu-badge.bad { background: var(--bad-soft, rgba(218,54,51,.15)); color: var(--bad, #da3633); }
-.pu-out { max-height: 260px; overflow: auto; margin: 12px 0 8px; padding: 10px 12px; border-radius: 6px; font-size: 12px; white-space: pre-wrap;
-    background: var(--panel-2, rgba(127,127,127,.08)); border: 1px solid var(--line, rgba(127,127,127,.25)); }`));
+        if (document.getElementById("cockpit-kit-css") || document.querySelector("link[href$='cockpit-kit.css']")) return;
+        (document.head || document.documentElement).append(el("link", { id: "plugin-update-css", rel: "stylesheet", href: "cockpit-kit.css" }));
     }
 
     /* The element to place on the Overview. The same element is returned each time, so it keeps its state when the
