@@ -21,11 +21,13 @@ const mediaSections = [
         { route: "/disk-usage/youtube", file: "youtube.html", label: "YouTube", icon: "play" },
     ]],
     ["System", [
+        { route: "/disk-usage/logs", file: "logs.html", label: "Logs", icon: "log" },
         { route: "/disk-usage/settings", file: "settings.html", label: "Settings", icon: "gear" },
     ]],
 ];
 
 const mediaIcons = {
+    log: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
     logo: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4-2.5z"/>',
     grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
     film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
@@ -56,7 +58,7 @@ const mediaRoot = document.documentElement;
 const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
 const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "tvshows.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "tree-size.html", "settings.html"]
+    ["index.html", "tvshows.html", "encode.html", "rename.html", "audio-languages.html", "youtube.html", "deduplication.html", "tree-size.html", "logs.html", "settings.html"]
         .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
 
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -92,7 +94,7 @@ const logo = mediaElement("span", "mm-logo");
 logo.append(mediaIcon("logo"));
 const versionLabel = mediaElement("span", "mm-version");
 brand.append(logo, mediaElement("span", "", standaloneShell ? document.title : "Media Manager"), versionLabel);
-cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py", "--version"], { err: "ignore" })
+cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", "--version"], { err: "ignore" })
     .then(output => {
         const reply = JSON.parse(output.trim().split("\n").at(-1));
         if (reply.result?.version) {
@@ -112,6 +114,13 @@ function showAdmin(current) {
     adminChip.className = admin ? "mm-chip" : "mm-chip warn";
     adminChip.title = admin ? "Administrative access is on" : "Turn on administrative access in Cockpit's top bar";
     adminChip.replaceChildren(mediaIcon(admin ? "shield" : "lock"), mediaElement("span", "", admin ? "Administrator" : "Limited access"));
+    // Without administrative access only the lock screen shows, as in the other plugins; turning it on reloads the page.
+    if (!admin && typeof Kit !== "undefined") {
+        mediaRoot.classList.add("mm-locked");
+        content.replaceChildren(Kit.lockScreen("Media Manager", "changes your media libraries and their connections"));
+    } else if (admin && mediaRoot.classList.contains("mm-locked")) {
+        window.location.reload();
+    }
 }
 try {
     const superuser = cockpit.dbus(null, { bus: "internal" }).proxy("cockpit.Superuser", "/superuser");

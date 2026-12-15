@@ -10,7 +10,7 @@ let ytDirty = false;
 
 async function ytRequest(action, fields = {}) {
     const process = cockpit.spawn([
-        "/usr/bin/python3", "/usr/local/libexec/cockpit-youtube/youtube.py",
+        "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "youtube",
     ], { err: "message" });
     process.input(JSON.stringify({ action, ...fields }) + "\n");
     const reply = JSON.parse(await process);
@@ -157,8 +157,8 @@ ytPreview.addEventListener("submit", event => {
     });
 });
 
-ytField("create").addEventListener("click", () => {
-    if (!ytPlan || ytDirty || !window.confirm(`Create ${ytPlan.entries.length} shortcuts in ${ytPlan.root}?`)) return;
+ytField("create").addEventListener("click", async () => {
+    if (!ytPlan || ytDirty || !await Kit.confirm({ title: "Create shortcuts", message: `${ytPlan.entries.length} shortcuts are created in ${ytPlan.root}.`, confirmLabel: "Create" })) return;
     ytAction(async () => {
         const token = ytPlan.token;
         ytResetPreview();

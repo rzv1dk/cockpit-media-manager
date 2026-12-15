@@ -291,8 +291,7 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
         scanProgressDetail.textContent = "Opening scan folders…";
         scanProgressPanel.hidden = false;
         running = cockpit.spawn([
-            "/usr/bin/nice", "-n", "10", "/usr/bin/python3",
-            "/usr/local/libexec/cockpit-disk-usage-queue/scan.py",
+            "/usr/bin/nice", "-n", "10", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "scan",
             String(count), rankBy, "--progress", "--filters",
             JSON.stringify({ contains: filters.contains, extensions: filters.extensions,
                 min: min * mib, max: max === null ? null : max * mib, view: currentView }),
@@ -450,7 +449,7 @@ dialog.addEventListener("close", async () => {
     setBusy(true);
     try {
         const output = await cockpit.spawn([
-            "/usr/bin/python3", "/usr/local/libexec/cockpit-disk-usage-actions",
+            "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "actions",
             "delete", file.path, file.fingerprint,
         ], { err: "message" });
         actionStatus.textContent = output.trim();
@@ -469,8 +468,7 @@ dialog.addEventListener("close", async () => {
 
 async function loadMediaRoots() {
     try {
-        const output = await cockpit.spawn(["/usr/bin/python3", "-I",
-            "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py", "--show"], { err: "message" });
+        const output = await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", "--show"], { err: "message" });
         const reply = JSON.parse(output.trim().split("\n").at(-1));
         if (reply.error) throw new Error(reply.error);
         const config = reply.result.config;
@@ -548,7 +546,7 @@ let previousReview = "";
 
 async function queueCommand(...args) {
     return JSON.parse(await cockpit.spawn([
-        "/usr/bin/python3", "/usr/local/libexec/cockpit-disk-usage-queue/queue.py", ...args,
+        "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "queue", ...args,
     ], { err: "message" }));
 }
 
@@ -772,7 +770,7 @@ function showRenamePlan(plan) {
 
 async function renameCommand(operation, selection, ...options) {
     return JSON.parse(await cockpit.spawn([
-        "/usr/bin/python3", "/usr/local/libexec/cockpit-disk-usage-queue/naming.py",
+        "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "naming",
         operation, ...options, selection.file.path, selection.file.fingerprint,
     ], { err: "message" }));
 }

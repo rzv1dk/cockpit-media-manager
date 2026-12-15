@@ -94,7 +94,7 @@ function badge(text, kind) {
 async function loadFolders() {
     const rows = $("folder-rows");
     try {
-        const described = await helper(["/usr/bin/python3", "-I", `${QUEUE_DIR}/site_config.py`, "--show"]);
+        const described = await helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", "--show"]);
         const { libraries, downloads: downloadFolders, excluded } = described.config;
         const state = new Map([...described.libraries, ...described.downloads].map(item => [item.path, item]));
         const available = libraries.filter(item => state.get(item.path)?.available).length;
@@ -145,7 +145,7 @@ async function loadFolders() {
 
 async function loadQueue() {
     try {
-        const jobs = await helper(["/usr/bin/python3", `${QUEUE_DIR}/queue.py`, "list"]);
+        const jobs = await helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "queue", "list"]);
         const running = jobs.filter(job => job.status === "running").length;
         const queued = jobs.filter(job => job.status === "queued").length;
         encode.textContent = running || queued
@@ -159,8 +159,8 @@ async function loadQueue() {
 async function loadConnections() {
     const host = url => { try { return new URL(url).host } catch { return url } };
     const [qb, pr] = await Promise.allSettled([
-        helper(["/usr/bin/timeout", "20s", "/usr/local/libexec/qbittorrent-cockpit", "--cockpit"], { action: "connection" }),
-        helper(["/usr/bin/timeout", "20s", "/usr/local/libexec/prowlarr-cockpit-reader"], { action: "settings" }),
+        helper(["/usr/bin/timeout", "20s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "qbittorrent", "--cockpit"], { action: "connection" }),
+        helper(["/usr/bin/timeout", "20s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "prowlarr"], { action: "settings" }),
     ]);
     qbittorrent.textContent = qb.status === "fulfilled"
         ? (qb.value.configured ? `Server: ${host(qb.value.server)}` : "Not set up")
@@ -173,8 +173,7 @@ async function loadConnections() {
 
 async function loadTvShows() {
     try {
-        const result = await helper(["/usr/bin/timeout", "20s", "/usr/bin/python3",
-            "/usr/local/libexec/cockpit-disk-usage-queue/tvshows.py"], { action: "settings" });
+        const result = await helper(["/usr/bin/timeout", "20s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "tvshows"], { action: "settings" });
         const missing = result.shows.reduce((sum, show) => sum + (show.missing || 0), 0);
         tvshows.textContent = result.shows.length
             ? `${plural(result.shows.length, "show", "shows")} watched${missing ? `, ${missing} missing` : ""}`
@@ -189,11 +188,11 @@ async function loadVersion() {
     const holder = document.getElementById("version-panel");
     if (!holder || typeof PluginUpdate === "undefined") return;
     try {
-        const output = await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py", "--version"], { err: "ignore" });
+        const output = await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", "--version"], { err: "ignore" });
         const version = JSON.parse(output.trim().split("\n").at(-1)).result?.version;
         if (!version) throw new Error("no version");
         holder.replaceChildren(PluginUpdate.panel({ name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", installer: "media-manager",
-            version, versionFile: "payload/VERSION" }));
+            version, versionFile: "VERSION" }));
     } catch {
         holder.querySelector(".empty").textContent = "The installed version couldn't be read. Updates > Plugins can still update Media Manager.";
     }

@@ -15,7 +15,7 @@ let sort = { key: "added_on", direction: -1 };
 
 async function request(payload) {
     const process = cockpit.spawn(
-        ["/usr/bin/timeout", "82s", "/usr/local/libexec/qbittorrent-cockpit", "--cockpit"], { err: "message" }
+        ["/usr/bin/timeout", "82s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "qbittorrent", "--cockpit"], { err: "message" }
     );
     process.input(`${JSON.stringify({ ...payload, revision: connection?.revision })}\n`);
     let output;

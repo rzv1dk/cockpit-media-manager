@@ -24,7 +24,7 @@
         spawn,
         script: (text, args, options) => spawn(["sh", "-c", text, ...(args || [])], options),
         file() { return { read: () => Promise.resolve(null), replace: () => Promise.resolve("tag"), watch() { return { remove() {} } }, close() {} } },
-        dbus: () => ({ proxy: () => ({ Current: "root", wait(fn) { setTimeout(fn, 1) }, addEventListener() {} }), close() {} }),
+        dbus: () => ({ proxy: () => ({ Current: window.limitedAccess ? "none" : "root", wait(fn) { setTimeout(fn, 1) }, addEventListener() {} }), close() {} }),
         user: () => Promise.resolve({ name: "tester", home: "/home/tester" }),
         location: { path: [], options: {}, go() {}, replace() {} },
         jump(path) { window.__jumps = (window.__jumps || []).concat([path]) },

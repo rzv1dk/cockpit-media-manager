@@ -94,7 +94,10 @@ const PluginUpdate = (() => {
                 el("span", { class: "pu-spacer" }),
                 el("button", { type: "button", class: "btn", disabled: st.checking || st.run?.running, onclick: () => void check(true) }, "Check again"),
                 available && canUpdate ? el("button", { type: "button", class: "btn primary", disabled: st.run?.running, onclick: () => {
-                    if (window.confirm(`Update ${opts.name} to v${latest.version}? Its settings and data are kept. Reload Cockpit afterwards to load the new version.`)) void update();
+                    const message = `Update ${opts.name} to v${latest.version}? Its settings and data are kept. Reload Cockpit afterwards to load the new version.`;
+                    const asked = typeof Kit !== "undefined" ? Kit.confirm({ title: `Update ${opts.name}`, message, confirmLabel: "Update" })
+                        : Promise.resolve(window.confirm(message));
+                    void asked.then(yes => { if (yes) void update() });
                 } }, st.run?.running ? "Updating…" : "Update now") : null),
             st.helper === false ? el("p", { class: "pu-sub" }, "One-click updates need the collection's installer, which Updates installs. Install Updates (rzv1dk/cockpit-settings), or update from the command line.") : null,
             st.run ? el("div", {},

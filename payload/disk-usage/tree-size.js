@@ -55,7 +55,7 @@ function controls() {
 }
 
 function helper(request, onProgress) {
-    process = cockpit.spawn(["/usr/bin/python3", "-I", TREE_SIZE], { err: "message" });
+    process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "tree-size"], { err: "message" });
     controls();
     let pending = "", reply = null;
     process.stream(chunk => {

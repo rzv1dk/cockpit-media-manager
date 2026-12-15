@@ -31,7 +31,7 @@ function setStatus(id, text, error = false) {
 
 /* One request to the helper; progress lines go to onProgress. */
 async function call(action, fields = {}, onProgress) {
-    const process = cockpit.spawn(["/usr/bin/python3", TVSHOWS], { err: "message" });
+    const process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "tvshows"], { err: "message" });
     let pending = "", reply = null;
     process.stream(chunk => {
         pending += chunk;
@@ -364,7 +364,7 @@ async function fetchShow(id, season = null, episode = null) {
 }
 
 async function removeShow(show) {
-    if (!window.confirm(`Stop watching ${show.name}? Nothing is deleted from Emby, qBittorrent or your library.`)) return;
+    if (!await Kit.confirm({ title: `Stop watching ${show.name}`, message: "Nothing is deleted from Emby, qBittorrent or your library.", confirmLabel: "Stop watching" })) return;
     await work("tv-list-status", async () => {
         state.shows = (await call("remove-show", { id: show.id })).shows;
         if (state.open === show.id) { state.open = null; state.status = null; }

@@ -1,0 +1,131 @@
+#!/usr/bin/python3 -I
+"""cockpit-media-manager: the one entry point the Media Manager pages use to run its helpers.
+
+Usage: cockpit-media-manager TOOL [ARGUMENTS...]. Standard input and output pass straight through.
+Only the tools below can be run; each runs as it always has (same interpreter flags and arguments).
+Also: cockpit-media-manager logs HOURS | log ID | record   (change records, for the Logs page)."""
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PYTHON = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+# tool name: (path under libexec, interpreter flags; None runs the file itself)
+TOOLS = {
+    "site-config": ("cockpit-disk-usage-queue/site_config.py", ["-I"]),
+    "queue": ("cockpit-disk-usage-queue/queue.py", []),
+    "scan": ("cockpit-disk-usage-queue/scan.py", []),
+    "naming": ("cockpit-disk-usage-queue/naming.py", []),
+    "audio-languages": ("cockpit-disk-usage-queue/audio-languages.py", []),
+    "rename-formats": ("cockpit-disk-usage-queue/rename-formats.py", []),
+    "deduplication": ("cockpit-disk-usage-queue/deduplication.py", []),
+    "tree-size": ("cockpit-disk-usage-queue/tree_size.py", ["-I"]),
+    "tvshows": ("cockpit-disk-usage-queue/tvshows.py", []),
+    "actions": ("cockpit-disk-usage-actions", []),
+    "youtube": ("cockpit-youtube/youtube.py", []),
+    "qbittorrent": ("qbittorrent-cockpit", ["-I"]),
+    "prowlarr": ("prowlarr-cockpit-reader", ["-I"]),
+}
+LOGS = Path(os.environ.get("COCKPIT_MEDIA_MANAGER_LOGS", "/var/log/cockpit-media-manager"))
+RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
+
+
+def reply(data):
+    print(json.dumps(data))
+    sys.exit(0)
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+def journal_runs(since):
+    """Media Manager's background jobs (encode, audio, YouTube, TV Shows) finishing or failing."""
+    try:
+        out = subprocess.run(["journalctl", "--no-pager", "-o", "json", "-n", "1500", f"--since=@{since}", "-u", "cockpit-media-*",
+                              "--output-fields=MESSAGE,UNIT,_SYSTEMD_UNIT,JOB_RESULT"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    entries = []
+    for line in out.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        unit, message = e.get("UNIT") or e.get("_SYSTEMD_UNIT") or "", e.get("MESSAGE") if isinstance(e.get("MESSAGE"), str) else ""
+        failed = e.get("JOB_RESULT") == "failed" or "Failed with result" in message
+        if unit and (failed or (e.get("JOB_RESULT") == "done" and message.startswith("Finished"))):
+            name = re.sub(r"^cockpit-media-|\.service$", "", unit).replace("@", " · ")
+            entries.append({"at": int(int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6), "type": "run", "level": "error" if failed else "info",
+                            "title": f"{name} {'failed' if failed else 'finished'}", "message": message[:300]})
+    return entries
+
+
+def logs(hours):
+    if hours not in (1, 6, 24, 168, 720):
+        fail("Invalid log filter.")
+    since = int(time.time()) - hours * 3600
+    entries = journal_runs(since)
+    for p in sorted(LOGS.glob("*.json"), key=lambda p: p.name, reverse=True)[:1000] if LOGS.is_dir() else []:
+        if p.is_symlink() or not RUN_ID.fullmatch(p.stem):
+            continue
+        try:
+            r = json.loads(p.read_text())
+            at = int(datetime.datetime.fromisoformat(r["started"]).timestamp())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if at < since:
+            break
+        entries.append({"at": at, "type": "change", "level": "error" if r.get("status") == "failed" else "info",
+                        "title": str(r.get("action", "")).removeprefix("Media Manager: ")[:200],
+                        "message": f"by {r['user']}" if r.get("user") else "", "ref": r.get("id")})
+    entries.sort(key=lambda e: e["at"], reverse=True)
+    return {"entries": entries[:1000], "hours": hours}
+
+
+def record(data):
+    if os.geteuid() != 0:
+        fail("Administrative access is required.")
+    if not isinstance(data, dict) or not data.get("action"):
+        fail("Invalid record.")
+    LOGS.mkdir(parents=True, exist_ok=True, mode=0o750)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ident = now.strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
+    user = str(os.environ.get("COCKPIT_MEDIA_MANAGER_USER") or "an administrator")[:64]
+    action, details = str(data["action"])[:200], str(data.get("details", ""))[:20000]
+    (LOGS / f"{ident}.log").write_text(f"{action}\nBy: {user}\nAt: {now.astimezone().isoformat(timespec='seconds')}\n\n{details}\n")
+    (LOGS / f"{ident}.json").write_text(json.dumps({"id": ident, "action": f"Media Manager: {action}", "status": data.get("status", "ok"),
+                                                    "started": now.isoformat(), "finished": now.isoformat(), "user": user}))
+    return {"id": ident}
+
+
+def main(args):
+    if not args:
+        fail(__doc__)
+    if args[0] == "logs" and len(args) == 2 and args[1].isdigit():
+        reply(logs(int(args[1])))
+    if args[0] == "log" and len(args) == 2:
+        if not RUN_ID.fullmatch(args[1]) or not (LOGS / f"{args[1]}.log").is_file():
+            fail("Log is unavailable.")
+        reply({"text": (LOGS / f"{args[1]}.log").read_text(errors="replace")[-131072:]})
+    if args == ["record"]:
+        try:
+            reply(record(json.loads(sys.stdin.read(65536) or "{}")))
+        except ValueError:
+            fail("Invalid record.")
+    if args[0] not in TOOLS:
+        fail(f"Unknown tool {args[0]!r}.")
+    path, flags = TOOLS[args[0]]
+    target = HERE / path
+    os.execv(PYTHON, [PYTHON, *flags, str(target), *args[1:]])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -42,7 +42,7 @@ function describeTrack(track) {
 
 async function audioRequest(payload) {
     const process = cockpit.spawn([
-        "/usr/bin/python3", "/usr/local/libexec/cockpit-disk-usage-queue/audio-languages.py",
+        "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "audio-languages",
     ], { err: "message" });
     if (payload.action === "scan") audioScanProcess = process;
     let pending = "";
@@ -553,7 +553,7 @@ async function loadAudioHistory() {
             addLines(item, [...(row.backup ? [`Original: ${row.backup}`] : []),
                 ...(row.error ? [row.error] : []), ...(row.removed ?? []).map(describeTrack)], "small");
             if (row.status === "updated") item.append(pickerButton("Restore original", async () => {
-                if (!window.confirm(`Restore the original audio tracks for ${row.path}?`)) return;
+                if (!await Kit.confirm({ title: "Restore original audio", message: row.path, confirmLabel: "Restore" })) return;
                 try {
                     await audioRequest({ action: "restore", id: row.id });
                     await loadAudioHistory();

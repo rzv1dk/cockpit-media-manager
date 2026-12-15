@@ -41,7 +41,7 @@ const resolutions = {
 
 async function request(payload) {
     const process = cockpit.spawn(
-        ["/usr/bin/timeout", "87s", "/usr/local/libexec/prowlarr-cockpit-reader"],
+        ["/usr/bin/timeout", "87s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "prowlarr"],
         { err: "message" }
     );
     process.input(`${JSON.stringify(payload)}\n`);

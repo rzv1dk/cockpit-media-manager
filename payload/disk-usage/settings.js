@@ -27,7 +27,17 @@ async function helper(argv, payload, { superuser = false } = {}) {
     if (reply?.error) throw new Error(reply.error);
     return reply && "result" in reply ? reply.result : reply;
 }
-const siteConfig = (args, payload, options) => helper(["/usr/bin/python3", "-I", SITE_CONFIG, ...args], payload, options);
+/* A change record, with who made it (shown in Logs and in Updates > Logs). Never includes keys or passwords. */
+async function recordChange(action, details = "") {
+    try {
+        const user = (await cockpit.user()).name;
+        const process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "record"],
+            { superuser: "require", err: "message", environ: [`COCKPIT_MEDIA_MANAGER_USER=${user}`] });
+        process.input(JSON.stringify({ action, details }));
+        await process;
+    } catch (_) { /* a missing record never blocks the change */ }
+}
+const siteConfig = (args, payload, options) => helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", ...args], payload, options);
 
 function el(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
@@ -197,6 +207,7 @@ byId("save-library").addEventListener("click", async () => {
         const config = collect();
         if (!config.encodedFolder) delete config.encodedFolder;
         showConfig(await siteConfig(["--write"], config, { superuser: true }));
+        void recordChange("saved library settings", JSON.stringify(config, null, 2));
         setStatus(status, "Saved. Reload other Media Manager pages to use the new folders.");
     } catch (error) {
         setStatus(status, error.message, true);
@@ -336,7 +347,7 @@ byId("import-emby").addEventListener("click", async () => {
     byId("emby-import").showModal();
     try {
         const pathMap = parsePathMap(byId("path-map").value);
-        const { libraries } = await helper(["/usr/bin/python3", RENAME], { action: "emby-libraries" });
+        const { libraries } = await helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "rename-formats"], { action: "emby-libraries" });
         embyCandidates = [];
         for (const library of libraries) {
             library.locations.forEach((location, index) => {
@@ -399,7 +410,7 @@ byId("emby-import").addEventListener("close", async () => {
 
 const services = {
     emby: {
-        run: payload => helper(["/usr/bin/python3", RENAME], payload),
+        run: payload => helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "rename-formats"], payload),
         load: async () => {
             const result = await services.emby.run({ action: "emby-settings" });
             return { server: result.server, hasKey: result.key };
@@ -411,7 +422,7 @@ const services = {
             message: `Connected to Emby ${result.version}${result.name ? ` (${result.name})` : ""}` })),
     },
     qbittorrent: {
-        run: payload => helper(["/usr/bin/timeout", "82s", "/usr/local/libexec/qbittorrent-cockpit", "--cockpit"], payload),
+        run: payload => helper(["/usr/bin/timeout", "82s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "qbittorrent", "--cockpit"], payload),
         load: async () => {
             const result = await services.qbittorrent.run({ action: "connection" });
             return { server: result.server, hasKey: result.configured };
@@ -422,7 +433,7 @@ const services = {
             .then(result => ({ server: result.server, hasKey: result.configured })),
     },
     prowlarr: {
-        run: payload => helper(["/usr/bin/timeout", "87s", "/usr/local/libexec/prowlarr-cockpit-reader"], payload),
+        run: payload => helper(["/usr/bin/timeout", "87s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "prowlarr"], payload),
         load: async () => {
             const result = await services.prowlarr.run({ action: "settings" });
             return { server: result.server || "", hasKey: Boolean(result.server) };
@@ -449,7 +460,7 @@ for (const form of document.querySelectorAll("form[data-service]")) {
         const server = form.querySelector("input[type=url]").value.trim();
         const key = form.querySelector("input[type=password]").value.trim();
         if (/^http:\/\//i.test(server) && key
-                && !window.confirm(`HTTP sends your ${label} API key unencrypted. Continue?`)) return;
+                && !await Kit.confirm({ title: "Send the API key unencrypted?", message: `HTTP sends your ${label} API key unencrypted. Use HTTPS unless this is a private network.`, confirmLabel: "Continue", danger: true })) return;
         for (const control of form.querySelectorAll("button, input")) control.disabled = true;
         setStatus(status, kind === "test" ? "Testing…" : "Saving…");
         try {
@@ -457,6 +468,7 @@ for (const form of document.querySelectorAll("form[data-service]")) {
             else {
                 // Each helper tests the connection before saving it, so a save means it works.
                 const saved = await service.save(server, key);
+                void recordChange(`saved the ${label} connection`, `Server: ${server}`);
                 showConnection(form, saved);
                 setStatus(status, saved.message ? `Saved. ${saved.message}.` : "Saved and connected.", "ok");
             }

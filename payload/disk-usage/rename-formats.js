@@ -19,7 +19,7 @@ function draft() {
 
 async function call(payload) {
     const process = cockpit.spawn([
-        "/usr/bin/python3", "/usr/local/libexec/cockpit-disk-usage-queue/rename-formats.py",
+        "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "rename-formats",
     ], { err: "message" });
     if (payload.action === "scan") scanProcess = process;
     let pending = "";
@@ -165,7 +165,7 @@ field("format-select").addEventListener("click", () => {
     listMatches();
 });
 field("format-apply").addEventListener("click", async () => {
-    if (busy || !selected.size || !window.confirm(`Apply the previewed names to ${selected.size} selected entries and their listed sidecars?`)) return;
+    if (busy || !selected.size || !await Kit.confirm({ title: "Apply new names", message: `The previewed names are applied to ${selected.size} selected entries and their listed sidecars.`, confirmLabel: "Apply" })) return;
     busy = true;
     listMatches();
     scanStatus.textContent = "Applying the reviewed rename plans…";

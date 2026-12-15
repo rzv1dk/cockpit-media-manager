@@ -504,3 +504,5 @@
 
 /* What you type or pick is never bold, even inside a bold label: the same on every page. */
 .media-manager main :is(button, .button, input:not([type="checkbox"]), select, textarea):not(.sort):is(input, select, textarea) { font-weight: 400; }
+.mm-locked .mm-sidebar { display: none; }
+.mm-log-detail { margin-top: 12px; max-height: 360px; overflow: auto; white-space: pre-wrap; }

@@ -44,7 +44,7 @@ def shots(page, name, ready="h1"):
 repo = Path(__file__).resolve().parents[2]
 PAGES = {"index": "Overview", "encode": "Encode", "rename": "Rename", "audio-languages": "Audio Languages",
          "deduplication": "Deduplication", "tree-size": "Tree Size", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent",
-         "youtube": "YouTube", "tvshows": "TV Shows", "settings": "Settings"}
+         "youtube": "YouTube", "tvshows": "TV Shows", "logs": "Logs", "settings": "Settings"}
 REAL_CONFIG = 'Path("/etc/cockpit-media-manager/config.json")'
 
 with tempfile.TemporaryDirectory() as folder:
@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory() as folder:
     tvmaze = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTVmaze)
     threading.Thread(target=tvmaze.serve_forever, daemon=True).start()
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8",
-           "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}"}
+           "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}", "COCKPIT_MEDIA_MANAGER_LOGS": str(base / "logs")}
     failures, ran, updates = [], [], []
 
     def run(argv, data):
@@ -215,8 +215,8 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{url}/index.html")
         page.wait_for_selector(".pu >> text=Update available: v9.9.9 (main branch)", timeout=10000)
         assert page.locator("#version-panel >> text=v" + (repo / "payload/VERSION").read_text().strip()).count() == 1
-        page.once("dialog", lambda d: d.accept())
         page.click(".pu button:text-is('Update now')")
+        page.click(".ck-dialog button.ck-ok")  # the kit's styled confirm
         page.wait_for_selector(".pu >> text=Finished: reload Cockpit to load the new version", timeout=10000)
         assert updates == [["/usr/local/sbin/cockpit-plugins-update", "--user", "tester", "--only", "media-manager"]], updates
         page.evaluate("sessionStorage.clear()")
@@ -380,8 +380,8 @@ with tempfile.TemporaryDirectory() as folder:
         unknown.locator("button", has_text="Watch").click()
         page.wait_for_selector("#tv-shows tr:has-text('Unknown Show')", timeout=10000)
         assert "Watched" in unknown.inner_text()
-        page.once("dialog", lambda dialog: dialog.accept())
         page.locator("#tv-shows tr", has_text="Unknown Show").locator("button", has_text="Remove").click()
+        page.click(".ck-dialog button.ck-ok")
         page.wait_for_selector("#tv-shows tr:has-text('Unknown Show')", state="detached", timeout=10000)
         page.uncheck("#tv-library-all")
         page.reload()
@@ -417,6 +417,28 @@ with tempfile.TemporaryDirectory() as folder:
         page.screenshot(path="/tmp/dedup-filter.png", full_page=True)
         version = page.locator(f"text={(root / 'VERSION').read_text().strip()}").count()
         assert version, "the version from the release is not shown"
+        # Saving library settings writes a change record through the entry point; Logs shows it with its details.
+        page.goto(f"{url}/settings.html")
+        page.wait_for_load_state("networkidle")
+        page.wait_for_function("document.querySelector('#library-status') && document.querySelector('#save-library') && !document.querySelector('#save-library').disabled", timeout=10000)
+        page.wait_for_timeout(500)
+        page.click("#save-library")
+        for _ in range(100):
+            if list((base / "logs").glob("*.json")):
+                break
+            page.wait_for_timeout(100)
+        assert list((base / "logs").glob("*.json")), "saving library settings writes a change record"
+        page.goto(f"{url}/logs.html")
+        page.wait_for_selector("#log-rows >> text=saved library settings", timeout=10000)
+        page.click("#log-rows button:has-text('Details')")
+        page.wait_for_selector("#log-detail:has-text('By: ')", timeout=10000)  # the harness doesn't pass the user name through
+        # Limited access: only the lock screen.
+        locked = browser.new_page(viewport={"width": 1280, "height": 900})
+        locked.add_init_script("window.limitedAccess = true;")
+        locked.goto(f"{url}/index.html")
+        locked.wait_for_selector("h1:text-is('Administrative access needed')", timeout=10000)
+        assert locked.locator(".mm-sidebar").is_hidden()
+        locked.close()
         browser.close()
     server.shutdown()
     problems = errors + failures

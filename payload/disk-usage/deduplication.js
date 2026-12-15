@@ -56,7 +56,7 @@ function requestedFolder() {
 async function loadRoots() {
     const box = $("roots");
     try {
-        const process = cockpit.spawn(["/usr/bin/python3", "-I", SITE_CONFIG, "--show"], { err: "message" });
+        const process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", "--show"], { err: "message" });
         const reply = JSON.parse((await process).trim().split("\n").at(-1));
         if (reply.error) throw new Error(reply.error);
         const { libraries, downloads } = reply.result.config;
@@ -146,7 +146,7 @@ $("dedup-form").addEventListener("submit", async event => {
     selected.clear();
     setStatus("action-status", "");
     setStatus("scan-status", "Starting scan…");
-    scanProcess = cockpit.spawn(["/usr/bin/python3", DEDUPLICATION], { err: "message" });
+    scanProcess = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "deduplication"], { err: "message" });
     controls();
     let pending = "", reply = null;
     scanProcess.stream(chunk => {
@@ -289,7 +289,7 @@ $("confirm").addEventListener("close", async () => {
     for (const file of files) {
         setStatus("action-status", `Deleting ${deleted + failures.length + 1} of ${files.length}…`);
         try {
-            await cockpit.spawn(["/usr/bin/python3", ACTIONS, "delete", file.path, file.fingerprint], { err: "message" });
+            await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "actions", "delete", file.path, file.fingerprint], { err: "message" });
             file.deleted = true;
             deleted += 1;
         } catch (error) {

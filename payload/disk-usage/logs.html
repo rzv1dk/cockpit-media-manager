@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Logs · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="cockpit-kit.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="logs.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Logs</h1>
+        <p>Media Manager's background jobs (encode, audio, YouTube, TV Shows) finishing or failing, and every change to its settings with who made it.</p>
+      </div>
+    </header>
+    <section aria-labelledby="logs-heading">
+      <header class="mm-panel-head">
+        <h2 id="logs-heading">Activity</h2>
+        <span class="mm-spacer"></span>
+        <select id="log-hours" aria-label="Time">
+          <option value="1">Last hour</option><option value="6">6 hours</option><option value="24">24 hours</option>
+          <option value="168" selected>7 days</option><option value="720">30 days</option>
+        </select>
+        <input id="log-search" type="search" placeholder="Search" aria-label="Search logs">
+        <button id="log-refresh" type="button" class="button">Refresh</button>
+      </header>
+      <table class="mm-grid">
+        <thead><tr><th>When</th><th>Type</th><th>What</th><th></th></tr></thead>
+        <tbody id="log-rows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody>
+      </table>
+      <pre id="log-detail" class="mm-log-detail" hidden></pre>
+    </section>
+    <p class="note">Changes from every plugin, sign-ins and the whole system journal are together in Updates &gt; Logs.</p>
+  </main>
+</body>
+</html>
