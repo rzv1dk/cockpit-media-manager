@@ -2,7 +2,7 @@
 /* cockpit-kit 1.1.0: the parts every plugin in this collection shares, so they look and behave the same:
    a styled confirm dialog, toasts, the administrative-access lock screen and its watcher, and the Overview's
    status tiles.
-   The master copy is in rzv1dk/cockpit-settings (kit/); each plugin carries an identical copy, checked in CI.
+   The master copy is in rzv1dk/cockpit-updates (kit/); each plugin carries an identical copy, checked in CI.
    It uses the host page's colours (--panel, --text, --accent ...) and falls back to its own. */
 const Kit = (() => {
     const VERSION = "1.1.0";

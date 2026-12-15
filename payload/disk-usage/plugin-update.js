@@ -99,7 +99,7 @@ const PluginUpdate = (() => {
                         : Promise.resolve(window.confirm(message));
                     void asked.then(yes => { if (yes) void update() });
                 } }, st.run?.running ? "Updating…" : "Update now") : null),
-            st.helper === false ? el("p", { class: "pu-sub" }, "One-click updates need the collection's installer, which Updates installs. Install Updates (rzv1dk/cockpit-settings), or update from the command line.") : null,
+            st.helper === false ? el("p", { class: "pu-sub" }, "One-click updates need the collection's installer, which Updates installs. Install Updates (rzv1dk/cockpit-updates), or update from the command line.") : null,
             st.run ? el("div", {},
                 el("pre", { class: "pu-out" }, st.run.output || "Starting…"),
                 !st.run.running ? el("div", { class: "pu-row" },
