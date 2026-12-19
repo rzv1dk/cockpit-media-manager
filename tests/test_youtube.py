@@ -261,5 +261,25 @@ assert youtube.read_state("scheduled-day") == TODAY.isoformat()
 assert youtube.scheduled(run_at + timedelta(hours=1)) is None, "one scheduled run a day"
 assert youtube.next_run(youtube.settings(), run_at) == (run_at + timedelta(days=1)).isoformat(timespec="minutes")
 
+# Pages and feeds are read whole, so only up to a limit.
+import importlib  # noqa: E402
+import io  # noqa: E402
+
+
+class Page(io.BytesIO):
+    def geturl(self):
+        return FEED
+
+
+importlib.reload(source)  # the real fetch again, in place of the stand-in
+source.urlopen = lambda request, timeout: Page(b"<feed/>")
+assert source.fetch(FEED) == "<feed/>"
+source.urlopen = lambda request, timeout: Page(b"x" * (source.PAGE_LIMIT + 1))
+try:
+    source.fetch(FEED)
+    raise AssertionError("read a page over the limit")
+except ValueError as error:
+    assert "larger page" in str(error), error
+
 temp.cleanup()
 print("YouTube tests passed")

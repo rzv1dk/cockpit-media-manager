@@ -17,6 +17,7 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 DECODER = json.JSONDecoder()
 FEED_SIZE = 15  # YouTube's channel feed lists the latest 15 uploads
+PAGE_LIMIT = 16 * 1024 * 1024  # feeds and pages are read whole; real ones are a few megabytes at most
 ATOM = "{http://www.w3.org/2005/Atom}"
 YT = "{http://www.youtube.com/xml/schemas/2015}"
 CONSENT = "YouTube showed a cookie consent page instead of the channel. Try again later."
@@ -42,7 +43,10 @@ def fetch(url, payload=None, referer=None):
                     raise Blocked(CONSENT)
                 if final.path.startswith("/sorry"):
                     raise Blocked(TRAFFIC)
-                return response.read().decode()
+                body = response.read(PAGE_LIMIT + 1)
+                if len(body) > PAGE_LIMIT:
+                    raise ValueError("YouTube sent a larger page than expected")
+                return body.decode()
         except OSError:
             if attempt:
                 raise

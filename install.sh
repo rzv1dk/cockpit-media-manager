@@ -176,9 +176,17 @@ work=""
 errors=$(mktemp)
 cleanup() { rm -f -- "$errors"; [ -z "$work" ] || rm -rf -- "$work"; }
 trap cleanup EXIT
-if [ -z "$from" ]; then
+# Release files are checked and installed from a folder only root can change (mktemp -d makes it
+# private), so nothing can replace them between the checksum check and their use.
+work=$(mktemp -d)
+if [ -n "$from" ]; then
+    for name in "$ARCHIVE" SHA256SUMS "$UPDATER" "$UPDATER.sha256"; do
+        [ -f "$from/$name" ] ||
+            die "$from must hold $ARCHIVE, SHA256SUMS, $UPDATER and $UPDATER.sha256 from one release"
+        cp -- "$from/$name" "$work/$name"
+    done
+else
     [ -z "$ROOT" ] || die "tests must use --from"
-    work=$(mktemp -d)
     if [ -z "$version" ]; then
         version=$(curl -fsSL --proto '=https' --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" |
             python3 -I -c 'import json,re,sys; t=json.load(sys.stdin)["tag_name"]; sys.exit("unexpected release tag") if not re.fullmatch(r"v\d+\.\d+\.\d+", t) else print(t[1:])')
@@ -188,10 +196,8 @@ if [ -z "$from" ]; then
         curl -fsSL --proto '=https' --max-time 120 -o "$work/$name" \
             "https://github.com/$REPO/releases/download/v$version/$name"
     done
-    from=$work
 fi
-[ -f "$from/$ARCHIVE" ] && [ -f "$from/SHA256SUMS" ] && [ -f "$from/$UPDATER" ] && [ -f "$from/$UPDATER.sha256" ] ||
-    die "$from must hold $ARCHIVE, SHA256SUMS, $UPDATER and $UPDATER.sha256 from one release"
+from=$work
 (cd "$from" && sha256sum -c --quiet "$UPDATER.sha256") || die "the update helper does not match its checksum"
 (cd "$from" && sha256sum -c --quiet SHA256SUMS) || die "the release archive does not match SHA256SUMS"
 
