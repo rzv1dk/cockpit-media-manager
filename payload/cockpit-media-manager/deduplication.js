@@ -1,13 +1,12 @@
 "use strict";
 
-const DEDUPLICATION = "/usr/local/libexec/cockpit-disk-usage-queue/deduplication.py";
-const SITE_CONFIG = "/usr/local/libexec/cockpit-disk-usage-queue/site_config.py";
-const ACTIONS = "/usr/local/libexec/cockpit-disk-usage-actions";
+const ENTRY = "/usr/local/libexec/cockpit-media-manager";
 const $ = id => document.getElementById(id);
 let scanProcess = null;
 let groups = [];
 let busy = false;
 let scanned = 0;
+let seedingCheck = "none";
 const selected = new Set();
 
 function size(bytes) {
@@ -57,7 +56,7 @@ function requestedFolder() {
 async function loadRoots() {
     const box = $("roots");
     try {
-        const process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "site-config", "--show"], { err: "message" });
+        const process = cockpit.spawn(["/usr/bin/python3", "-I", ENTRY, "site-config", "--show"], { err: "message" });
         const reply = JSON.parse((await process).trim().split("\n").at(-1));
         if (reply.error) throw new Error(reply.error);
         const { libraries, downloads } = reply.result.config;
@@ -94,6 +93,7 @@ function render(result) {
         return;
     }
     if (result.truncated) container.append(el("p", { class: "mm-banner warn", text: "Only the 2,000 groups that free the most space are shown. Delete some, then scan again." }));
+    if (seedingCheck === "failed") container.append(el("p", { class: "mm-banner warn", text: "Could not check qBittorrent, so copies it is still seeding are not marked. Copies in a downloads folder are not deleted until qBittorrent can be checked." }));
     const table = el("table", { class: "mm-grid" });
     table.append(el("thead", {}, el("tr", {},
         el("th", { class: "chk" }), el("th", { text: "File" }), el("th", { text: "Size" }), el("th", { text: "Modified" }), el("th", { text: "" }))));
@@ -118,11 +118,16 @@ function render(result) {
             const row = el("tr", { class: file.keep ? "keep" : "" },
                 el("td", { class: "chk" }, file.deleted ? null : box),
                 el("td", {}, el("div", { class: "mono", text: file.path }),
-                    file.inDownloads ? el("div", { class: "sub", text: "In the downloads folder" }) : null),
+                    file.inDownloads ? el("div", { class: "sub", text: file.seeding
+                        ? "In the downloads folder and still in qBittorrent's queue, so it is not deleted until the torrent is removed there"
+                        : "In the downloads folder" }) : null,
+                    file.error && !file.deleted ? el("div", { class: "sub", text: `Not deleted: ${file.error}` }) : null),
                 el("td", { text: size(file.size) }),
                 el("td", { text: new Date(file.mtime * 1000).toLocaleDateString() }),
-                el("td", { class: "act" }, file.deleted ? el("span", { class: "mm-badge", text: "Deleted" })
-                    : file.keep ? el("span", { class: "mm-badge ok", text: "Keep" }) : null));
+                el("td", { class: "act" }, file.deleted ? el("span", { class: "mm-badge", text: "Deleted" }) : null,
+                    !file.deleted && file.error ? el("span", { class: "mm-badge bad", text: "Not deleted" }) : null,
+                    !file.deleted && file.seeding ? el("span", { class: "mm-badge warn", text: "Seeding" }) : null,
+                    !file.deleted && file.keep ? el("span", { class: "mm-badge ok", text: "Keep" }) : null));
             body.append(row);
         }
         body.dataset.index = index;
@@ -147,7 +152,7 @@ $("dedup-form").addEventListener("submit", async event => {
     selected.clear();
     setStatus("action-status", "");
     setStatus("scan-status", "Starting scan…");
-    scanProcess = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "deduplication"], { err: "message" });
+    scanProcess = cockpit.spawn(["/usr/bin/python3", "-I", ENTRY, "deduplication"], { err: "message" });
     controls();
     let pending = "", reply = null;
     scanProcess.stream(chunk => {
@@ -170,6 +175,7 @@ $("dedup-form").addEventListener("submit", async event => {
         if (!reply || reply.error) throw new Error(reply?.error || "No response from the deduplication helper.");
         groups = reply.result.groups;
         scanned = reply.result.scanned;
+        seedingCheck = reply.result.seedingCheck || "none";
         setStatus("scan-status", `Scan finished: ${groups.length.toLocaleString()} duplicate groups.`);
         render(reply.result);
     } catch (error) {
@@ -184,10 +190,18 @@ $("dedup-form").addEventListener("submit", async event => {
 $("cancel").addEventListener("click", () => scanProcess?.close("cancelled"));
 
 $("select-suggested").addEventListener("click", () => {
+    let seeding = 0;
     for (const group of groups)
-        for (const file of group.files) if (!file.keep && !file.deleted) selected.add(file.path);
+        for (const file of group.files) {
+            if (file.keep || file.deleted) continue;
+            if (file.seeding) seeding++;
+            else selected.add(file.path);
+        }
     render({ groups, scanned,
         reclaimable: groups.reduce((sum, g) => sum + g.reclaimable, 0) });
+    setStatus("action-status", seeding
+        ? `${seeding} suggested ${seeding === 1 ? "copy is" : "copies are"} still in qBittorrent, so ${seeding === 1 ? "it was" : "they were"} left unselected.`
+        : "");
 });
 
 /* Select by filter: which files a field and test match, case-insensitively. */
@@ -274,37 +288,71 @@ $("clear-selection").addEventListener("click", () => {
 $("delete").addEventListener("click", () => {
     const files = groups.flatMap(group => group.files).filter(file => selected.has(file.path) && !file.deleted);
     const total = files.reduce((sum, file) => sum + file.size, 0);
-    $("confirm-text").textContent = `Delete ${files.length} ${files.length === 1 ? "file" : "files"} (${size(total)})?`;
+    const seeding = files.filter(file => file.seeding).length;
+    $("confirm-text").textContent = `Delete ${files.length} ${files.length === 1 ? "file" : "files"} (${size(total)})?`
+        + (seeding ? ` ${seeding} ${seeding === 1 ? "is" : "are"} still in qBittorrent and will not be deleted.` : "");
     $("confirm-list").replaceChildren(...files.slice(0, 20).map(file => el("li", { text: file.path })),
         ...(files.length > 20 ? [el("li", { text: `…and ${files.length - 20} more` })] : []));
+    $("confirm").returnValue = "";  // Escape keeps the previous value, which must never be "delete"
     $("confirm").showModal();
 });
 
+/* One request per group: the helper deletes nothing unless a copy to keep is still there, unchanged. */
+async function deleteGroup(keep, remove) {
+    const entry = file => ({ path: file.path, fingerprint: file.fingerprint });
+    const process = cockpit.spawn(["/usr/bin/python3", "-I", ENTRY, "actions", "delete-group"], { err: "message" });
+    process.input(`${JSON.stringify({ keep: keep.map(entry), delete: remove.map(entry) })}\n`);
+    const reply = JSON.parse((await process).trim().split("\n").at(-1));
+    return new Map(reply.results.map(result => [result.path, result]));
+}
+
 $("confirm").addEventListener("close", async () => {
     if ($("confirm").returnValue !== "delete") return;
-    const files = groups.flatMap(group => group.files).filter(file => selected.has(file.path) && !file.deleted);
+    const work = [];
+    for (const group of groups) {
+        const live = group.files.filter(file => !file.deleted);
+        const remove = live.filter(file => selected.has(file.path));
+        if (remove.length) work.push({ keep: live.filter(file => !selected.has(file.path)), remove });
+    }
+    const total = work.reduce((sum, item) => sum + item.remove.length, 0);
     busy = true;
     controls();
     let deleted = 0;
     const failures = [];
-    for (const file of files) {
-        setStatus("action-status", `Deleting ${deleted + failures.length + 1} of ${files.length}…`);
-        try {
-            await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "actions", "delete", file.path, file.fingerprint], { err: "message" });
-            file.deleted = true;
-            deleted += 1;
-        } catch (error) {
-            failures.push(`${file.path}: ${(error.message || "").replace(/^Error:\s*/, "")}`);
+    for (const { keep, remove } of work) {
+        setStatus("action-status", `Deleting ${deleted + failures.length + 1} of ${total}…`);
+        let results = new Map(), refused = "";
+        if (!keep.length) refused = "Keep at least one file in each group.";
+        else {
+            try {
+                results = await deleteGroup(keep, remove);
+            } catch (error) {
+                refused = (error.message || "No response from the delete helper.").replace(/^Error:\s*/, "").trim();
+            }
         }
-        selected.delete(file.path);
+        for (const file of remove) {
+            const result = results.get(file.path);
+            if (result?.deleted) {
+                file.deleted = true;
+                file.error = "";
+                deleted += 1;
+            } else {
+                file.error = refused || result?.message || "No result from the delete helper.";
+                failures.push(file);
+            }
+            selected.delete(file.path);
+        }
     }
     for (const group of groups)
         group.reclaimable = group.files.filter(f => !f.keep && !f.deleted).reduce((sum, f) => sum + f.size, 0);
     busy = false;
     render({ groups, scanned,
         reclaimable: groups.reduce((sum, g) => sum + g.reclaimable, 0) });
+    const name = file => file.path.slice(file.path.lastIndexOf("/") + 1);
     setStatus("action-status", failures.length
-        ? `Deleted ${deleted}. ${failures.length} not deleted: ${failures.slice(0, 3).join("; ")}${failures.length > 3 ? "; …" : ""}`
+        ? `Deleted ${deleted} ${deleted === 1 ? "file" : "files"}. ${failures.length} not deleted (marked below): `
+            + failures.slice(0, 3).map(file => `${name(file)}: ${file.error}`).join(" ")
+            + (failures.length > 3 ? ` …and ${failures.length - 3} more.` : "")
         : `Deleted ${deleted} ${deleted === 1 ? "file" : "files"}.`, failures.length > 0);
 });
 

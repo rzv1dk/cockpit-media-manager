@@ -10,6 +10,10 @@ exact: files with identical contents (same size, then SHA-256). Hard links to th
 same file are reported once, because deleting one frees no space.
 title: video files that look like the same movie (Title (Year)) or the same TV
 episode (Show SxxEyy) in different files, for example two qualities.
+
+When a qBittorrent connection is saved, files in a downloads folder that are part of a torrent
+in its queue are marked "seeding" (looked up once per scan), and "seedingCheck" says whether
+the lookup worked: "ok", "none" (no connection saved or no downloads files) or "failed".
 """
 
 import hashlib
@@ -18,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import time
 
@@ -28,6 +33,7 @@ TITLE_YEAR = re.compile(r"^(.+?)[ ._]*[(\[]?((?:19|20)\d{2})[)\]]?(?:\W|$)")
 EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})(?!\d)")
 CHUNK = 1024 * 1024
 MAX_GROUPS = 2000
+QBITTORRENT = Path(__file__).resolve().parents[1] / "qbittorrent-cockpit"
 
 
 def emit(data):
@@ -109,7 +115,7 @@ def walk(roots, include_downloads, min_size, videos_only):
 def entry(path, info, root_of):
     return {"path": str(path), "size": info.st_size, "mtime": info.st_mtime_ns // 1_000_000_000,
             "fingerprint": fingerprint(info), "root": str(root_of(path)),
-            "inDownloads": site_config.in_downloads(path)}
+            "inDownloads": site_config.in_downloads(path), "seeding": False}
 
 
 def digest(path, limit=None):
@@ -206,6 +212,72 @@ def titles(files, root_of):
     return [g for g in groups.values() if len(g["files"]) > 1]
 
 
+def torrent_files(helper=QBITTORRENT):
+    """Every file in qBittorrent's queue, read with the connection saved on the qBittorrent page, or
+    None when no connection is saved. Raises ValueError when the queue cannot be read in full.
+    The delete helper uses this too, so a copy that is still seeding is never deleted."""
+    revision = None
+
+    def request(payload):
+        response = subprocess.run([sys.executable, "-I", str(helper), "--cockpit"],
+                                  input=json.dumps({**payload, "revision": revision}) + "\n", text=True,
+                                  capture_output=True, check=True, timeout=76)
+        result = json.loads(response.stdout)
+        if not isinstance(result, dict) or "error" in result:
+            raise ValueError("qBittorrent did not return a complete queue.")
+        return result
+
+    connection = request({"action": "connection"})
+    if not connection.get("configured"):
+        return None
+    revision = connection["revision"]
+
+    def snapshot():
+        return {row["hash"]: row["save_path"] for row in request({"action": "overview"})["torrents"]}
+
+    def files_of(item):
+        key, save = item
+        detail = request({"action": "details", "hash": key})
+        if detail["torrent"]["save_path"] != save:
+            raise ValueError("qBittorrent file paths could not be verified.")
+        if not detail["files"] and detail["torrent"].get("has_metadata") is not False:
+            raise ValueError("qBittorrent file paths could not be verified.")
+        found = set()
+        for file in detail["files"]:  # none yet for a magnet link still fetching its metadata
+            name = Path(file["name"])
+            if not Path(save).is_absolute() or name.is_absolute() or ".." in name.parts:
+                raise ValueError("qBittorrent reported an unexpected path.")
+            path = (Path(save) / name).resolve()
+            # An unfinished file may carry qBittorrent's .!qB suffix.
+            found.update((path, path.with_name(path.name + ".!qB")))
+        return found
+
+    before = snapshot()
+    contents = set()
+    for item in before.items():
+        contents.update(files_of(item))
+    if before != snapshot():
+        raise ValueError("The qBittorrent queue changed during lookup.")
+    return contents
+
+
+def mark_seeding(groups):
+    """Mark downloads files that are in qBittorrent's queue, with one lookup; return how the check went."""
+    downloads = [f for g in groups for f in g["files"] if f["inDownloads"]]
+    if not downloads:
+        return "none"
+    emit({"progress": "Checking which downloads are still in qBittorrent…"})
+    try:
+        queued = torrent_files()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return "failed"
+    if queued is None:
+        return "none"
+    for f in downloads:
+        f["seeding"] = Path(f["path"]) in queued
+    return "ok"
+
+
 def suggest(group, mode):
     """Mark one file to keep: largest for titles; outside downloads, then oldest, for exact copies."""
     files = group["files"]
@@ -235,8 +307,9 @@ def main(request):
     emit({"progress": f"Listed {len(files):,} files. Looking for duplicates…"})
     groups = exact(files, root_of) if mode == "exact" else titles(files, root_of)
     groups = sorted((suggest(g, mode) for g in groups), key=lambda g: -g["reclaimable"])
+    seeding = mark_seeding(groups[:MAX_GROUPS])
     return {"mode": mode, "scanned": len(files), "roots": [str(r) for r in roots],
-            "groups": groups[:MAX_GROUPS], "truncated": len(groups) > MAX_GROUPS,
+            "groups": groups[:MAX_GROUPS], "truncated": len(groups) > MAX_GROUPS, "seedingCheck": seeding,
             "reclaimable": sum(g["reclaimable"] for g in groups)}
 
 
