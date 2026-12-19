@@ -22,6 +22,8 @@ jobs:
           if master=$(curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-updates/main/kit/kit.sha256); then
             [ "$master" = "$(cat kit.sha256)" ] || echo "::warning::The shared kit differs from rzv1dk/cockpit-updates kit/. Copy the newer files in."
           fi
+      - name: FFmpeg for the encode queue test
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
       - name: Build and validate
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"; fi
@@ -34,6 +36,7 @@ jobs:
           python3 tests/test_tree_size.py
           python3 tests/test_tvshows.py
           python3 tests/test_tvshows_services.py
+          python3 tests/test_encode_queue.py
           python3 tests/test_install.py
           cmp VERSION payload/VERSION  # the version, in one place for the Overview's check and in the release archive
           shellcheck install.sh package-release
