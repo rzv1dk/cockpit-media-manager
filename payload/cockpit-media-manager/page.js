@@ -712,9 +712,10 @@ async function refreshReview() {
         previousReview = snapshot;
         list(document.getElementById("savings"), [
             `${cockpit.format_bytes(report.library_saved)} smaller in the library from replacements`,
-            `${cockpit.format_bytes(report.retained)} allocated to retained originals${report.retained_partial ? " (partial)" : ""}`,
-            `${cockpit.format_bytes(report.reclaimed)} reclaimed by these encodes · the queue does not purge originals`,
+            `${cockpit.format_bytes(report.retained)} still used by rollback copies${report.retained_partial ? " (partial)" : ""}`,
+            `${cockpit.format_bytes(report.reclaimed)} freed by deleting rollback copies`,
         ]);
+        showOriginals(report.originals || []);
         document.getElementById("review-items").replaceChildren(...report.items.map(item => {
             const row = document.createElement("li");
             const delta = item.source_bytes - item.output_bytes;
@@ -744,6 +745,47 @@ async function refreshReview() {
     } catch (error) {
         reviewStatus.textContent = `Could not load reviews: ${error.message || error}`;
     }
+}
+
+async function deleteOriginals(id, message) {
+    if (!await Kit.confirm({ title: "Delete original", message, confirmLabel: "Delete", danger: true })) {
+        return;
+    }
+    actionStatus.hidden = false;
+    try {
+        const result = await queueCommand("delete-original", id);
+        actionStatus.textContent = `Deleted ${result.deleted} ${result.deleted === 1 ? "original" : "originals"}, ` +
+            `freeing ${cockpit.format_bytes(result.freed)}.` +
+            (result.failed.length ? ` Not deleted: ${result.failed.join("; ")}` : "");
+    } catch (error) {
+        actionStatus.textContent = `Could not delete the original: ${error.message || error}`;
+    }
+    previousReview = null;
+    void refreshQueue();
+}
+
+function showOriginals(originals) {
+    const section = document.getElementById("encode-originals");
+    section.hidden = originals.length === 0;
+    const reviewed = originals.filter(item => item.reviewed);
+    const all = document.getElementById("delete-reviewed-originals");
+    all.disabled = reviewed.length === 0;
+    all.onclick = () => deleteOriginals("reviewed",
+        `${reviewed.length} ${reviewed.length === 1 ? "original" : "originals"} of reviewed encodes ` +
+        `(${cockpit.format_bytes(reviewed.reduce((sum, item) => sum + item.allocated, 0))}) will be deleted. This can't be undone.`);
+    document.getElementById("original-items").replaceChildren(...originals.map(item => {
+        const row = document.createElement("li");
+        row.append(text("strong", item.path),
+            text("p", `Original: ${item.backup_path} · ${cockpit.format_bytes(item.allocated)}` +
+                (item.reviewed ? "" : " · mark the encode reviewed to delete it"), "meta-line"));
+        const button = text("button", "Delete original", "danger");
+        button.type = "button";
+        button.disabled = !item.reviewed;
+        button.addEventListener("click", () => deleteOriginals(String(item.job_id),
+            `${item.backup_path} (${cockpit.format_bytes(item.allocated)}) will be deleted. The re-encoded file stays in place. This can't be undone.`));
+        row.append(button);
+        return row;
+    }));
 }
 
 if (!renamePage) {

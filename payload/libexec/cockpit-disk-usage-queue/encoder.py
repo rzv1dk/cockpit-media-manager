@@ -259,7 +259,11 @@ def encode(source, target, args, ffmpeg, ffprobe, cwd, progress=None):
             "-map", "0:v:0", "-f", "null", "-")
         if fingerprint(source) != before:
             raise ValueError("source changed during processing")
-        check_path(target.parent)
+        # The target folder is a private staging folder (the queue) or the output folder the
+        # command line checked before starting. Excluded-folder rules are for media, not for
+        # staging, so only confirm the folder was not swapped for a link while encoding.
+        if os.path.realpath(target.parent) != str(target.parent) or Path(target.parent).is_symlink():
+            raise ValueError(f"output folder changed during processing: {target.parent}")
         os.link(candidate, target)
 
 
@@ -276,7 +280,7 @@ def main():
     args = parser.parse_args()
     if (args.encoder == "hevc_videotoolbox") != bool(args.bitrate):
         parser.error("--bitrate is required for and only applies to VideoToolbox")
-    destination = Path(os.path.abspath(args.output_dir))
+    destination = Path(os.path.realpath(args.output_dir))
     if not destination.is_dir():
         parser.error("--output-dir must already exist")
     try:
