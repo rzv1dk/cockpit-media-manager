@@ -4,7 +4,6 @@
 Runs the same steps as the background worker (queue a job, encode, validate, publish) for a
 separate copy and for an in-place replacement, then deletes the replacement's rollback copy.
 Needs ffmpeg with libx264 and libx265; nothing outside the temporary folder is read or changed."""
-import os
 import shutil
 import subprocess
 import sys
