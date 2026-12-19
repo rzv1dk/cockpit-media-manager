@@ -100,7 +100,7 @@ function banner() {
     box.replaceChildren();
     const names = missing.length > 1 ? `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}` : missing[0];
     if (missing.length) box.append(`Save the ${names} connection${missing.length > 1 ? "s" : ""} in `,
-        el("a", { href: "/disk-usage/settings", target: "_parent", text: "Settings" }),
+        el("a", { href: "/cockpit-media-manager/settings", target: "_parent", text: "Settings" }),
         " to find and fetch episodes.");
 }
 

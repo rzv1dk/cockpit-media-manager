@@ -5,24 +5,24 @@
 
 const mediaSections = [
     [null, [
-        { route: "/disk-usage", file: "index.html", label: "Overview", icon: "grid" },
+        { route: "/cockpit-media-manager", file: "index.html", label: "Overview", icon: "grid" },
     ]],
     ["Library", [
-        { route: "/disk-usage/tvshows", file: "tvshows.html", label: "TV Shows", icon: "tv" },
-        { route: "/disk-usage/encode", file: "encode.html", label: "Encode", icon: "film" },
-        { route: "/disk-usage/rename", file: "rename.html", label: "Rename", icon: "edit" },
-        { route: "/disk-usage/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
-        { route: "/disk-usage/deduplication", file: "deduplication.html", label: "Deduplication", icon: "copy" },
-        { route: "/disk-usage/tree-size", file: "tree-size.html", label: "Tree Size", icon: "tree" },
+        { route: "/cockpit-media-manager/tvshows", file: "tvshows.html", label: "TV Shows", icon: "tv" },
+        { route: "/cockpit-media-manager/encode", file: "encode.html", label: "Encode", icon: "film" },
+        { route: "/cockpit-media-manager/rename", file: "rename.html", label: "Rename", icon: "edit" },
+        { route: "/cockpit-media-manager/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
+        { route: "/cockpit-media-manager/deduplication", file: "deduplication.html", label: "Deduplication", icon: "copy" },
+        { route: "/cockpit-media-manager/tree-size", file: "tree-size.html", label: "Tree Size", icon: "tree" },
     ]],
     ["Downloads", [
-        { route: "/disk-usage/prowlarr", file: "prowlarr.html", label: "Prowlarr", icon: "search" },
-        { route: "/disk-usage/qbittorrent", file: "qbittorrent.html", label: "qBittorrent", icon: "download" },
-        { route: "/disk-usage/youtube", file: "youtube.html", label: "YouTube", icon: "play" },
+        { route: "/cockpit-media-manager/prowlarr", file: "prowlarr.html", label: "Prowlarr", icon: "search" },
+        { route: "/cockpit-media-manager/qbittorrent", file: "qbittorrent.html", label: "qBittorrent", icon: "download" },
+        { route: "/cockpit-media-manager/youtube", file: "youtube.html", label: "YouTube", icon: "play" },
     ]],
     ["System", [
-        { route: "/disk-usage/logs", file: "logs.html", label: "Logs", icon: "log" },
-        { route: "/disk-usage/settings", file: "settings.html", label: "Settings", icon: "gear" },
+        { route: "/cockpit-media-manager/logs", file: "logs.html", label: "Logs", icon: "log" },
+        { route: "/cockpit-media-manager/settings", file: "settings.html", label: "Settings", icon: "gear" },
     ]],
 ];
 
@@ -100,17 +100,29 @@ cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manag
         if (reply.result?.version) {
             versionLabel.textContent = `v${reply.result.version}`;
             brand.title = `Media Manager ${reply.result.version}`;
+            mediaVersion = reply.result.version;
+            addUpdateBadge();
         }
     })
     .catch(() => {});
 /* Administrative access, shown the same way as in Settings, Storage Console and Cloud Sync:
    Administrator when it is on, Limited access when it is off. */
+/* The title bar's version check and one-click update, once the version is known and administrative access is on. */
+let mediaVersion = "", mediaAdmin = false, badgeAdded = false;
+function addUpdateBadge() {
+    if (badgeAdded || !mediaVersion || !mediaAdmin || standaloneShell || typeof PluginUpdate === "undefined") return;
+    badgeAdded = true;
+    brand.append(PluginUpdate.badge({ name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", installer: "media-manager",
+        version: mediaVersion, versionFile: "VERSION" }));
+}
 const adminChip = mediaElement("span", "mm-chip");
 adminChip.hidden = true;
 function showAdmin(current) {
     adminChip.hidden = current === "init" || current === undefined;
     if (adminChip.hidden) return;
     const admin = current !== "none";
+    mediaAdmin = admin;
+    addUpdateBadge();
     adminChip.className = admin ? "mm-chip" : "mm-chip warn";
     adminChip.title = admin ? "Administrative access is on" : "Turn on administrative access in Cockpit's top bar";
     adminChip.replaceChildren(mediaIcon(admin ? "shield" : "lock"), mediaElement("span", "", admin ? "Administrator" : "Limited access"));

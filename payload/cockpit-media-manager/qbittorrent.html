@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>qBittorrent</title>
+    <script src="../base1/cockpit.js"></script>
+    <link rel="stylesheet" href="cockpit-kit.css">
+    <link rel="stylesheet" href="qbittorrent-assets/app.css">
+    <script defer src="qbittorrent-assets/app.js"></script>
+    <link rel="stylesheet" href="media-nav.css">
+    <script defer src="cockpit-kit.js"></script>
+    <script defer src="plugin-update.js"></script>
+  <script defer src="media-nav.js"></script>
+</head>
+<body>
+<main>
+    <header class="toolbar">
+        <div>
+            <h1>qBittorrent</h1>
+            <p class="muted"><span id="version">qBittorrent version unavailable</span></p>
+        </div>
+        <div class="actions">
+            <span id="connection-status" class="media-connection-status" role="status">Connecting…</span>
+            <details id="health-details" class="header-health" hidden>
+                <summary id="health-summary" aria-live="polite">Health</summary>
+                <div class="health-popover">
+                    <ul id="health" class="health"></ul>
+                    <p id="health-refreshed"></p>
+                </div>
+            </details>
+            <button id="refresh" type="button">Refresh queue</button>
+            <a id="open-server" class="button" target="_blank" rel="noopener noreferrer">Open qBittorrent ↗</a>
+        </div>
+    </header>
+    <p id="status" role="status"></p>
+
+    <section class="media-connection" aria-labelledby="settings-heading">
+        <details>
+            <summary id="settings-heading">Connection settings</summary>
+            <p class="muted" id="connection-mode"></p>
+            <form id="connection-form" autocomplete="off">
+                <div class="actions">
+                    <label for="server-url">Server URL</label>
+                    <input id="server-url" type="url" maxlength="1000" required>
+                    <label for="api-key">API key</label>
+                    <input id="api-key" type="password" maxlength="32" autocomplete="new-password">
+                </div>
+                <p class="muted">Media Manager uses qBittorrent's Web API with an API key from qBittorrent 5.2 or newer (Options, Web UI, API key). Nothing is built in. Use HTTPS to encrypt the key in transit; HTTP sends it unencrypted. Testing does not save changes.</p>
+                <div class="actions">
+                    <button id="test-connection" type="button">Test connection</button>
+                    <button id="save-connection" type="submit">Save</button>
+                </div>
+            </form>
+            <p id="connection-result" role="status"></p>
+        </details>
+    </section>
+
+    <section id="queue-panel" aria-labelledby="queue-heading">
+        <div class="section-heading">
+            <h2 id="queue-heading">Download queue</h2>
+        </div>
+        <div class="actions queue-filters">
+            <label>Name <input id="filter" type="search" placeholder="Filter by name"></label>
+            <label>State <select id="state">
+                <option value="">All states</option><option value="download">Downloading</option>
+                <option value="seed">Seeding</option><option value="stopped">Stopped</option>
+                <option value="complete">Completed</option><option value="error">Errored</option>
+            </select></label>
+            <label>Category <select id="category"><option value="">All categories</option></select></label>
+            <label>Tag <select id="tag"><option value="">All tags</option></select></label>
+        </div>
+        <p id="count" class="muted"></p>
+        <div id="bulk" class="actions bulk-bar" role="group" aria-label="Selected torrents">
+            <span id="bulk-count" class="muted">Tick torrents to act on several at once.</span>
+            <button id="bulk-start" type="button" disabled>Start</button>
+            <button id="bulk-stop" type="button" disabled>Stop</button>
+            <button id="bulk-remove" type="button" class="remove-torrent" disabled>Remove (keep files)</button>
+            <button id="bulk-delete" type="button" class="danger-torrent" disabled>Delete with files…</button>
+            <button id="bulk-clear" type="button" disabled>Clear selection</button>
+        </div>
+        <p id="queue-refresh-status" class="muted">Refreshes automatically while visible</p>
+        <div id="queue"></div>
+    </section>
+
+    <section id="details-panel" hidden aria-labelledby="details-heading">
+        <div class="actions"><h2 id="details-heading">Torrent details</h2><button id="close-details" type="button">Close details</button></div>
+        <p id="details-status" role="status"></p>
+        <div id="details"></div>
+    </section>
+
+    <section aria-labelledby="add-heading">
+        <h2 id="add-heading">Add torrent</h2>
+        <form id="add">
+            <div class="actions">
+                <label>Magnet link <input id="magnet" type="text" maxlength="8192" placeholder="magnet:?…"></label>
+                <label>Or upload a .torrent file <input id="torrent-file" type="file" accept=".torrent,application/x-bittorrent"></label>
+            </div>
+            <div class="actions">
+                <label><input id="stopped" type="checkbox" checked> Add stopped for review</label>
+                <button id="add-button" type="submit">Add torrent</button>
+            </div>
+        </form>
+    </section>
+
+</main>
+</body>
+</html>

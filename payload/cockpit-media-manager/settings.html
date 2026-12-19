@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Settings · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="cockpit-kit.js"></script>
+  <script defer src="plugin-update.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="settings.js"></script>
+    <link rel="stylesheet" href="cockpit-kit.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Settings</h1>
+        <p>Alerts, connections to Emby, qBittorrent and Prowlarr, the library folders Media Manager works in, and where things are kept.</p>
+      </div>
+    </header>
+
+    <section id="alerts-panel" aria-labelledby="alerts-heading">
+      <header class="mm-panel-head"><h2 id="alerts-heading">Alerts</h2><span class="mm-spacer"></span>
+        <a class="button" href="/cockpit-updates/settings" data-jump="/cockpit-updates/settings" target="_parent">Open Notifications</a></header>
+      <p>When an encode, audio, YouTube or TV Shows job fails, Updates' notifications can tell you, with the other plugins' alerts (Updates &gt; Settings &gt; Notifications).</p>
+    </section>
+
+    <div class="mm-tiles-sec">Connections</div>
+    <div class="mm-connections">
+      <section id="emby-panel" aria-labelledby="emby-heading">
+        <h2 id="emby-heading">Emby</h2>
+        <form id="emby-form" class="mm-stack" autocomplete="off" data-service="emby">
+          <label for="emby-url">Server URL</label>
+          <input id="emby-url" type="url" maxlength="1000" required placeholder="https://host:port">
+          <label for="emby-key">API key</label>
+          <input id="emby-key" type="password" maxlength="128" autocomplete="new-password">
+          <span class="help">Emby Dashboard, Advanced, API Keys. Used to import libraries and by Rename to match titles.</span>
+          <div class="actions">
+            <button type="button" data-action="test">Test</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+          <span class="mm-status" role="status"></span>
+        </form>
+      </section>
+
+      <section id="qbittorrent-panel" aria-labelledby="qbittorrent-heading">
+        <h2 id="qbittorrent-heading">qBittorrent</h2>
+        <form id="qbittorrent-form" class="mm-stack" autocomplete="off" data-service="qbittorrent">
+          <label for="qbittorrent-url">Server URL</label>
+          <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="https://host:port">
+          <label for="qbittorrent-key">API key</label>
+          <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password">
+          <span class="help">qBittorrent 5.2 or newer: Options, Web UI, API key.</span>
+          <div class="actions">
+            <button type="button" data-action="test">Test</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+          <span class="mm-status" role="status"></span>
+        </form>
+      </section>
+
+      <section id="prowlarr-panel" aria-labelledby="prowlarr-heading">
+        <h2 id="prowlarr-heading">Prowlarr</h2>
+        <form id="prowlarr-form" class="mm-stack" autocomplete="off" data-service="prowlarr">
+          <label for="prowlarr-url">Server URL</label>
+          <input id="prowlarr-url" type="url" maxlength="1000" required placeholder="https://host:port">
+          <label for="prowlarr-key">API key</label>
+          <input id="prowlarr-key" type="password" maxlength="32" autocomplete="new-password">
+          <span class="help">Prowlarr Settings, General, Security: the 32-character key.</span>
+          <div class="actions">
+            <button type="button" data-action="test">Test</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+          <span class="mm-status" role="status"></span>
+        </form>
+      </section>
+    </div>
+    <p class="note">Connections are saved for your Cockpit account. Saved keys are never shown again. Use HTTPS where you can: HTTP sends API keys unencrypted.</p>
+
+    <div class="mm-tiles-sec">Library folders</div>
+    <p id="admin-banner" class="mm-banner warn" hidden>Turn on administrative access in Cockpit's top bar to change library folders.</p>
+    <p id="library-error" class="mm-banner bad" hidden></p>
+
+    <section id="libraries-panel" aria-labelledby="libraries-heading">
+      <header class="mm-panel-head">
+        <h2 id="libraries-heading">Libraries</h2>
+        <span class="mm-spacer"></span>
+        <button type="button" id="import-emby" data-needs-admin>Import from Emby…</button>
+        <button type="button" id="add-library" data-needs-admin>Add folder…</button>
+      </header>
+      <p class="note">Movie and TV folders that Media Manager may scan, rename, re-encode and deduplicate. A folder that is missing or empty, for example because its disk is not mounted, is left alone.</p>
+      <table class="mm-grid mm-folder-table">
+        <thead><tr><th>Name</th><th>Type</th><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
+        <tbody id="library-rows"></tbody>
+      </table>
+    </section>
+
+    <section id="downloads-panel" aria-labelledby="downloads-heading">
+      <header class="mm-panel-head">
+        <h2 id="downloads-heading">Downloads folders</h2>
+        <span class="mm-spacer"></span>
+        <button type="button" id="add-download" data-needs-admin>Add folder…</button>
+      </header>
+      <p class="note">Files here are never renamed or replaced. Deduplication includes them only when you select them. To keep incomplete downloads out of scans entirely, add their folder under Excluded folders.</p>
+      <table class="mm-grid mm-folder-table">
+        <thead><tr><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
+        <tbody id="download-rows"></tbody>
+      </table>
+    </section>
+
+    <section id="excluded-panel" aria-labelledby="excluded-heading">
+      <header class="mm-panel-head">
+        <h2 id="excluded-heading">Excluded folders</h2>
+        <span class="mm-spacer"></span>
+        <button type="button" id="add-excluded" data-needs-admin>Add folder…</button>
+      </header>
+      <p class="note">Folders that are never scanned or changed, together with everything inside them: for example incomplete downloads, or scripts kept beside your media.</p>
+      <table class="mm-grid mm-folder-table">
+        <thead><tr><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
+        <tbody id="excluded-rows"></tbody>
+      </table>
+    </section>
+
+    <section id="advanced-panel" aria-labelledby="advanced-heading">
+      <h2 id="advanced-heading">Advanced</h2>
+      <div class="mm-form">
+        <label for="encoded-folder">Re-encoded copies</label>
+        <div class="ctl">
+          <div class="mm-inline">
+            <input id="encoded-folder" spellcheck="false" data-needs-admin>
+            <button type="button" id="browse-encoded" data-needs-admin>Browse…</button>
+          </div>
+          <span class="help">Where Encode saves separate re-encoded copies. Without it, Encode can only replace originals in place.</span>
+        </div>
+        <label for="path-map">Emby path mappings</label>
+        <div class="ctl">
+          <textarea id="path-map" rows="3" spellcheck="false" placeholder="local path | path in Emby" data-needs-admin></textarea>
+          <span class="help">One <code>local path | path in Emby</code> pair per line, when Emby sees the same files under another path, for example in a container. Used when importing libraries and matching titles.</span>
+        </div>
+        <label for="emby-dirs">Emby install folders</label>
+        <div class="ctl">
+          <textarea id="emby-dirs" rows="2" spellcheck="false" data-needs-admin></textarea>
+          <span class="help">Optional. Emby Server folders whose bundled ffmpeg and ffprobe may be used when they are not installed separately, one per line.</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="mm-savebar">
+      <button id="save-library" class="primary" type="button" data-needs-admin>Save</button>
+      <button id="revert-library" type="button">Discard changes</button>
+      <span id="library-status" class="mm-status" role="status"></span>
+    </div>
+
+    <section id="transfer-panel" aria-labelledby="transfer-heading">
+      <header class="mm-panel-head"><h2 id="transfer-heading">Export and import</h2></header>
+      <div class="mm-panel-body">
+        <p class="note">Save the library settings (libraries, downloads and excluded folders, the encoded folder, Emby path mapping) to a file, to keep or to load on another server. The connections' addresses and keys aren't included.</p>
+        <div id="settings-transfer"></div>
+      </div>
+    </section>
+
+    <section id="about-panel" aria-labelledby="about-heading">
+      <header class="mm-panel-head"><h2 id="about-heading">About</h2></header>
+      <table class="mm-grid"><tbody>
+        <tr><td>Version</td><td class="mono" id="about-version">…</td></tr>
+        <tr><td>Settings</td><td class="mono">/etc/cockpit-media-manager/config.json</td></tr>
+        <tr><td>Change records</td><td class="mono">/var/log/cockpit-media-manager</td></tr>
+        <tr><td>Helpers (one entry point)</td><td class="mono">/usr/local/libexec/cockpit-media-manager</td></tr>
+        <tr><td>Releases</td><td class="mono">/opt/cockpit-media-manager</td></tr>
+      </tbody></table>
+      <p class="note">Media Manager is installed, updated and removed in <a href="/cockpit-updates/plugins" data-jump="/cockpit-updates/plugins" target="_parent">Updates &gt; Plugins</a>.</p>
+    </section>
+
+    <dialog id="browser" aria-labelledby="browser-heading">
+      <form method="dialog" class="mm-dialog">
+        <h2 id="browser-heading">Choose a folder</h2>
+        <div class="mm-inline">
+          <button type="button" id="browser-up" aria-label="Parent folder">↑</button>
+          <input id="browser-path" spellcheck="false" aria-label="Folder path">
+          <button type="button" id="browser-go">Go</button>
+        </div>
+        <ul id="browser-list" class="mm-folders"></ul>
+        <p id="browser-status" class="mm-status" role="status"></p>
+        <div class="actions">
+          <button value="cancel" type="submit">Cancel</button>
+          <button value="choose" class="primary" type="submit" id="browser-choose">Use this folder</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="emby-import" aria-labelledby="emby-import-heading">
+      <form method="dialog" class="mm-dialog wide">
+        <h2 id="emby-import-heading">Import libraries from Emby</h2>
+        <p class="note">Emby's folders are translated to local paths with the Emby path mappings in Advanced. Only movie and TV folders found on this server can be added.</p>
+        <div class="mm-scroll"><table class="mm-grid">
+          <thead><tr><th></th><th>Emby library</th><th>Type</th><th>Folder on this server</th><th>Status</th></tr></thead>
+          <tbody id="emby-rows"></tbody>
+        </table></div>
+        <p id="emby-import-status" class="mm-status" role="status"></p>
+        <div class="actions">
+          <button value="cancel" type="submit">Cancel</button>
+          <button value="add" class="primary" type="submit" id="emby-add">Add selected</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+</html>

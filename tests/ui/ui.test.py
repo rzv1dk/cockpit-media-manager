@@ -162,6 +162,7 @@ with tempfile.TemporaryDirectory() as folder:
     web = base / "web"
     (web / "base1").mkdir(parents=True)
     (web / "base1/cockpit.js").write_text((repo / "tests/ui/cockpit-stub.js").read_text())
+    (web / "cockpit-media-manager").symlink_to(root / "cockpit-media-manager")
     (web / "disk-usage").symlink_to(root / "disk-usage")
     (web / "favicon.ico").write_bytes(b"")
 
@@ -187,7 +188,7 @@ with tempfile.TemporaryDirectory() as folder:
                 pass  # the page moved on before the helper finished
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(web)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}/disk-usage"
+    url = f"http://127.0.0.1:{server.server_port}/cockpit-media-manager"
     errors = []
     with sync_playwright() as p:
         # UI_BROWSER=webkit checks with Safari's engine (needs: python3 -m playwright install webkit).
@@ -216,6 +217,22 @@ with tempfile.TemporaryDirectory() as folder:
                     """want => document.body.innerText.includes(want) ||
                         [...document.querySelectorAll("input")].some(i => i.value === want)""",
                     arg=str(media / "Movies"), timeout=10000)
+        # Keep logs and Clear logs: the shared control, answered by the real entry point.
+        page.goto(f"{url}/logs.html")
+        page.wait_for_selector(".ck-logs >> text=records kept", timeout=10000)
+        assert page.locator(".ck-logs select option").count() == 6 and page.input_value(".ck-logs select") == "90"
+        # Export and import: the shared control on Settings.
+        page.goto(f"{url}/settings.html")
+        page.wait_for_selector("#settings-transfer button:text-is('Export settings')", timeout=10000)
+        assert page.locator("#settings-transfer button:text-is('Import settings')").count() == 1
+        # The old address sends links on to the same page, keeping what follows the #.
+        old = url.replace("/cockpit-media-manager", "/disk-usage")
+        page.goto(f"{old}/encode.html#/?folder=%2Fsrv")
+        page.wait_for_function("(window.__jumps || []).length > 0", timeout=10000)
+        assert page.evaluate("window.__jumps") == ["/cockpit-media-manager/encode#/?folder=%2Fsrv"], page.evaluate("window.__jumps")
+        # The title bar shows the version check too, with a one-click update.
+        page.goto(f"{url}/index.html")
+        page.wait_for_selector(".mm-brand .pu-chip >> text=Update to v9.9.9", timeout=10000)
         # The Overview's version check reads payload/VERSION on GitHub; Update now runs Updates' installer for Media Manager.
         page.goto(f"{url}/index.html")
         page.wait_for_selector(".pu >> text=Update available: v9.9.9 (main branch)", timeout=10000)
@@ -251,11 +268,11 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator("#ts-dupes-here").click()
         arrival = str(media / "Movies/Arrival (2016)")
         jumps = page.evaluate("window.__jumps || []")
-        assert jumps == [f"/disk-usage/deduplication#/?folder={quote(arrival, safe="()!*'")}"], jumps
+        assert jumps == [f"/cockpit-media-manager/deduplication#/?folder={quote(arrival, safe="()!*'")}"], jumps
         page.locator("#ts-chart circle.centre").click()  # back up
         page.wait_for_selector("#ts-crumbs button[aria-current][title$='/Movies']", timeout=10000)
         page.locator("#ts-rows tr.folder button[aria-label^='Re-encode']").first.click()
-        assert page.evaluate("window.__jumps").pop() == f"/disk-usage/encode#/?folder={quote(arrival, safe="()!*'")}"
+        assert page.evaluate("window.__jumps").pop() == f"/cockpit-media-manager/encode#/?folder={quote(arrival, safe="()!*'")}"
         assert page.locator("#ts-crumbs button[aria-current][title$='/Movies']").count() == 1, "the button doesn't open the folder"
         # The pages open with that folder: Deduplication scans it, Encode scans it once without saving.
         page.goto(f"{url}/deduplication.html#/?folder={quote(arrival, safe="()!*'")}")

@@ -520,3 +520,42 @@ for (const link of document.querySelectorAll("#alerts-panel [data-jump], #about-
     link.addEventListener("click", event => { event.preventDefault(); cockpit.jump(link.dataset.jump) });
 siteConfig(["--version"]).then(r => { document.getElementById("about-version").textContent = r?.version || "unknown" },
     () => { document.getElementById("about-version").textContent = "unknown" });
+
+/* Export and import the library settings: the same control as every other plugin. Import adds libraries and folders
+   that aren't here; libraries with the same name, and the single settings (encoded folder, path mapping, Emby folders),
+   change only when replace is chosen or they are empty here. The folders must exist on this server. */
+if (typeof Kit !== "undefined" && Kit.settingsTransfer) {
+    byId("settings-transfer").append(Kit.settingsTransfer({
+        name: "Media Manager", plugin: "media-manager", filename: "media-manager-settings.json", buttonClass: "",
+        describe: d => `${d.library?.libraries?.length ?? 0} libraries`,
+        exportData: async () => {
+            const current = normalise((await siteConfig(["--show"])).config || saved);
+            const version = byId("about-version").textContent;
+            return { plugin: "media-manager", version: /^\d+\.\d+\.\d+$/.test(version) ? version : "", exported: new Date().toISOString(), library: current };
+        },
+        importData: async (data, replace) => {
+            const incoming = data.library;
+            if (!incoming || !Array.isArray(incoming.libraries)) throw new Error("This isn't a Media Manager export.");
+            const current = normalise((await siteConfig(["--show"])).config || saved);
+            const result = { created: [], updated: [], skipped: [], failed: [] };
+            const libraries = [...current.libraries];
+            for (const lib of incoming.libraries) {
+                const at = libraries.findIndex(l => l.name === lib.name);
+                if (at < 0) { libraries.push({ name: lib.name, type: lib.type, path: lib.path }); result.created.push(lib.name) }
+                else if (replace) { libraries[at] = { name: lib.name, type: lib.type, path: lib.path }; result.updated.push(lib.name) }
+                else result.skipped.push(lib.name);
+            }
+            const union = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+            const pick = (here, there) => replace || !(Array.isArray(here) ? here.length : here) ? there ?? here : here;
+            const config = {
+                libraries, downloads: union(current.downloads, incoming.downloads), excluded: union(current.excluded, incoming.excluded),
+                encodedFolder: pick(current.encodedFolder, incoming.encodedFolder) || undefined,
+                pathMap: pick(current.pathMap, incoming.pathMap) || [], embyInstallDirs: pick(current.embyInstallDirs, incoming.embyInstallDirs) || [],
+            };
+            if (!config.encodedFolder) delete config.encodedFolder;
+            showConfig(await siteConfig(["--write"], config, { superuser: true }));
+            void recordChange("imported library settings", JSON.stringify(result, null, 2));
+            return result;
+        },
+    }));
+}

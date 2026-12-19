@@ -508,7 +508,7 @@ async function loadSettings() {
     if (settingsFile) {
         setBusy(false);
     }
-    // A folder passed by Tree Size (/disk-usage/encode#/?folder=PATH) is scanned once,
+    // A folder passed by Tree Size (/cockpit-media-manager/encode#/?folder=PATH) is scanned once,
     // without replacing the saved folder list.
     const folder = requestedFolder();
     if (folder && folder.startsWith("/") && settingsFile) {

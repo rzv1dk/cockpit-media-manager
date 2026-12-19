@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <link rel="stylesheet" href="audio-languages.css">
+  <link rel="stylesheet" href="youtube.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="cockpit-kit.js"></script>
+  <script defer src="plugin-update.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="youtube.js"></script>
+    <link rel="stylesheet" href="cockpit-kit.css">
+</head>
+<body>
+  <main>
+    <header><div><h1>YouTube</h1><p>Create YouTube .strm shortcuts for an Emby library.</p></div></header>
+    <div class="youtube-layout">
+    <div class="youtube-controls">
+    <section class="audio-panel">
+      <h2>Settings</h2>
+      <form id="youtube-settings">
+        <label>Destination folder <input name="root" required placeholder="/srv/media/youtube"></label>
+        <label>Required mount (optional) <input name="mount" placeholder="/srv/media"></label>
+        <label>Folder template <input name="folders" placeholder="{channel}/{year}-{month}"></label>
+        <label>Filename template <input name="filename" required></label>
+        <p class="note">Fields: <code>{channel}</code>, <code>{date}</code>, <code>{year}</code>, <code>{month}</code>, <code>{day}</code>, <code>{title}</code>, <code>{id}</code>. Use slashes to nest folders, or leave the folder template empty for a flat library. The creator adds <code>.strm</code> to filenames.</p>
+        <p id="youtube-example" class="note"></p>
+        <h3>Daily schedule</h3>
+        <label class="yt-check"><input name="enabled" type="checkbox"> Run automatically each day</label>
+        <label>Start time <input name="time" type="time" required></label>
+        <label>Look back (days, including today) <input name="days" type="number" min="1" max="90" required></label>
+        <p class="note">Uses the server's local time. The server must be running at the selected time. Scheduled runs add verified public uploads. Existing shortcuts are never overwritten or moved.</p>
+        <div class="actions"><button class="primary" type="submit">Save</button></div>
+      </form>
+    </section>
+    <section class="audio-panel">
+      <h2>Look up and add a channel</h2>
+      <form id="youtube-lookup">
+        <label>Channel name, @handle or ID
+          <input name="query" maxlength="180" required placeholder="Channel name or @handle">
+        </label>
+        <div class="actions"><button type="submit">Look up channel</button></div>
+      </form>
+      <p id="youtube-lookup-status" role="status" aria-live="polite"></p>
+      <ul id="youtube-matches"></ul>
+    </section>
+    <section class="audio-panel">
+      <h2>Manual import</h2>
+      <form id="youtube-preview">
+        <div class="actions">
+          <label>From <input type="date" name="start" required></label>
+          <label>Through <input type="date" name="end" required></label>
+        </div>
+        <p class="note">Preview up to 90 days of public, regular uploads using saved settings. Shorts, streams, premieres listed as live, and members-only videos are excluded.</p>
+        <div class="actions">
+          <button class="primary" type="submit">Preview files</button>
+          <button id="youtube-create" type="button" disabled>Create previewed files</button>
+        </div>
+      </form>
+      <p id="youtube-message" role="status" aria-live="polite"></p>
+      <details id="youtube-results" hidden><summary id="youtube-summary"></summary><ul id="youtube-files"></ul></details>
+    </section>
+    <section class="audio-panel">
+      <h2>Last completed run</h2>
+      <p id="youtube-last">No runs yet.</p>
+      <ul id="youtube-issues"></ul>
+      <button id="youtube-refresh" type="button">Refresh status</button>
+    </section>
+    </div>
+    <section class="audio-panel youtube-roster">
+      <h2>Channels <span id="youtube-count"></span></h2>
+      <label for="youtube-channels">Edit channel list</label>
+      <textarea id="youtube-channels" form="youtube-settings" name="channels" rows="30" maxlength="40000" spellcheck="false" wrap="off" required placeholder="Example Channel | @examplechannel"></textarea>
+      <p class="note">One <code>Folder name | @handle</code> or <code>Folder name | UC…</code> per line. Use a third field to pin the expected ID. Select Save to keep additions or edits.</p>
+    </section>
+    </div>
+  </main>
+</body>
+</html>

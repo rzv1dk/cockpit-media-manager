@@ -247,7 +247,7 @@ function drawChart() {
 
 /* Open Deduplication or Encode with a folder filled in (Cockpit passes ?folder= on). */
 function openWith(page, path) {
-    cockpit.jump(`/disk-usage/${page}#/?folder=${encodeURIComponent(path)}`);
+    cockpit.jump(`/cockpit-media-manager/${page}#/?folder=${encodeURIComponent(path)}`);
 }
 
 function folderActions(path) {

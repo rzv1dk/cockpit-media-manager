@@ -65,13 +65,13 @@ function drawTiles() {
     const connColor = c => !c ? "slate" : c.error ? "red" : c.configured ? "green" : "slate";
     $("status-tiles").replaceChildren(Kit.tiles([
         { icon: icon("gear"), color: !lib ? "slate" : lib.error ? "red" : lib.available < lib.total ? "amber" : "blue", label: "Libraries",
-          value: !lib ? "…" : lib.error ? "?" : `${lib.available}/${lib.total}`, sub: !lib ? "" : lib.error ? "settings unavailable" : "available", onclick: go("/disk-usage/settings") },
+          value: !lib ? "…" : lib.error ? "?" : `${lib.available}/${lib.total}`, sub: !lib ? "" : lib.error ? "settings unavailable" : "available", onclick: go("/cockpit-media-manager/settings") },
         { icon: icon("film"), color: q?.running ? "teal" : "slate", label: "Encode queue", value: !q ? "…" : q.error ? "?" : String(q.running + q.queued),
-          sub: !q ? "" : q.error ? "status unavailable" : q.running ? `${q.running} encoding` : q.queued ? "queued" : "queue is empty", onclick: go("/disk-usage/encode") },
+          sub: !q ? "" : q.error ? "status unavailable" : q.running ? `${q.running} encoding` : q.queued ? "queued" : "queue is empty", onclick: go("/cockpit-media-manager/encode") },
         { icon: icon("tv"), color: tv?.missing ? "amber" : "green", label: "TV Shows", value: !tv ? "…" : tv.error ? "?" : String(tv.shows),
-          sub: !tv ? "" : tv.error ? "watch list unavailable" : `watched${tv.missing ? ` · ${tv.missing} missing` : ""}`, onclick: go("/disk-usage/tvshows") },
-        { icon: icon("download"), color: connColor(stat.qb), label: "qBittorrent", value: conn(stat.qb), sub: stat.qb?.host || "", onclick: go("/disk-usage/qbittorrent") },
-        { icon: icon("search"), color: connColor(stat.pr), label: "Prowlarr", value: conn(stat.pr), sub: stat.pr?.host || "", onclick: go("/disk-usage/prowlarr") },
+          sub: !tv ? "" : tv.error ? "watch list unavailable" : `watched${tv.missing ? ` · ${tv.missing} missing` : ""}`, onclick: go("/cockpit-media-manager/tvshows") },
+        { icon: icon("download"), color: connColor(stat.qb), label: "qBittorrent", value: conn(stat.qb), sub: stat.qb?.host || "", onclick: go("/cockpit-media-manager/qbittorrent") },
+        { icon: icon("search"), color: connColor(stat.pr), label: "Prowlarr", value: conn(stat.pr), sub: stat.pr?.host || "", onclick: go("/cockpit-media-manager/prowlarr") },
     ], "Status"));
 }
 drawTiles();

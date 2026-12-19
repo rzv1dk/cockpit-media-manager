@@ -21,7 +21,7 @@ VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 HELPERS = {"cockpit-media-manager", "cockpit-disk-usage", "cockpit-disk-usage-actions", "cockpit-disk-usage-encoder.py",
            "cockpit-disk-usage-queue", "cockpit-youtube", "prowlarr-cockpit-reader",
            "qbittorrent-cockpit"}
-FOLDERS = {"disk-usage", "cockpit-plugins", "libexec"}
+FOLDERS = {"cockpit-media-manager", "disk-usage", "cockpit-plugins", "libexec"}
 
 
 def version(text):
@@ -58,7 +58,8 @@ def extract(data, destination, expected):
         raise ValueError("The archive version does not match the release.")
     if {p.name for p in (destination / "libexec").iterdir()} != HELPERS:
         raise ValueError("The release has an unexpected helper layout.")
-    required = ("disk-usage/manifest.json", "cockpit-plugins/manifest.json", "cockpit-plugins/index.html", "disk-usage/index.html",
+    required = ("cockpit-media-manager/manifest.json", "cockpit-media-manager/index.html", "disk-usage/manifest.json", "disk-usage/index.html",
+                "cockpit-plugins/manifest.json", "cockpit-plugins/index.html",
                 "libexec/cockpit-disk-usage-queue/queue.py", "libexec/cockpit-youtube/youtube.py")
     if not all((destination / name).is_file() for name in required):
         raise ValueError("The release payload is incomplete.")

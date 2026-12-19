@@ -3,11 +3,13 @@
    PluginUpdate.panel({ name, repo, installer, version, versionFile }) returns one element that keeps itself up to
    date: the installed version, the newest on GitHub (the latest release, or the main branch when that is newer),
    Check again, and Update now, which runs the collection's installer (installed by Updates) for this plugin only.
+   PluginUpdate.badge(same options) returns the title bar's part: whether the installed version is the newest, and a
+   one-click Update button when it isn't. The two share one check and one update run.
    The GitHub check is kept for an hour, so opening the page often doesn't run into GitHub's rate limit. */
 const PluginUpdate = (() => {
     const INSTALLER = "/usr/local/sbin/cockpit-plugins-update";
     const CACHE_FOR = 60 * 60 * 1000;
-    let box = null, opts = null;
+    let box = null, chip = null, outputDialog = null, opts = null;
     const st = { latest: null, checking: false, error: "", run: null, helper: null, user: null };
 
     function el(tag, attrs, ...children) {
@@ -74,7 +76,54 @@ const PluginUpdate = (() => {
         draw();
     }
 
+    function askUpdate() {
+        const message = `Update ${opts.name} to v${st.latest.version}? Its settings and data are kept. Reload Cockpit afterwards to load the new version.`;
+        const asked = typeof Kit !== "undefined" ? Kit.confirm({ title: `Update ${opts.name}`, message, confirmLabel: "Update" })
+            : Promise.resolve(window.confirm(message));
+        void asked.then(yes => { if (yes) void update() });
+    }
+
+    /* The update's output, in a dialog over the page (from the title bar, on any page). */
+    function showOutput() {
+        if (outputDialog) return;
+        const close = () => { outputDialog?.remove(); outputDialog = null; document.removeEventListener("keydown", onKey) };
+        const onKey = e => { if (e.key === "Escape") close() };
+        outputDialog = el("div", { class: "ck-overlay", onclick: e => { if (e.target === outputDialog) close() } },
+            el("div", { class: "ck-dialog pu-dialog", role: "dialog", "aria-modal": "true", "aria-label": `Updating ${opts.name}` },
+                el("div", { class: "ck-head" }, `Updating ${opts.name}`),
+                el("div", { class: "ck-body" }, el("pre", { class: "pu-out" })),
+                el("div", { class: "ck-foot" }, el("button", { type: "button", class: "ck-btn ck-cancel pu-close", onclick: close }, "Close"),
+                    el("button", { type: "button", class: "ck-btn ck-ok pu-reload", hidden: true, onclick: () => window.top.location.reload() }, "Reload Cockpit"))));
+        document.addEventListener("keydown", onKey);
+        document.body.append(outputDialog);
+        draw();
+    }
+
+    function drawChip() {
+        if (!chip) return;
+        const latest = st.latest, current = opts.version, run = st.run;
+        const available = latest && newer(latest.version, current);
+        const facts = latest ? `Installed v${current} · on GitHub v${latest.version} (${latest.from})` : "";
+        let part = null;
+        if (run?.running) part = el("button", { type: "button", class: "pu-chip busy", title: "Show the update's progress", onclick: showOutput }, el("span", { class: "pu-spin" }), "Updating…");
+        else if (run?.ok) part = el("button", { type: "button", class: "pu-chip go", title: "Reload Cockpit to load the new version", onclick: () => window.top.location.reload() }, "Reload to finish update");
+        else if (run && !run.ok) part = el("button", { type: "button", class: "pu-chip bad", title: "Show what went wrong", onclick: showOutput }, "Update failed");
+        else if (st.checking) part = el("span", { class: "pu-chip quiet" }, "Checking…");
+        else if (st.error) part = el("button", { type: "button", class: "pu-chip quiet", title: `${st.error} Select to try again.`, onclick: () => void check(true) }, "Couldn't check");
+        else if (available && st.helper === true) part = el("button", { type: "button", class: "pu-chip go", title: facts, onclick: askUpdate }, `Update to v${latest.version}`);
+        else if (available) part = el("span", { class: "pu-chip info", title: `${facts}. One-click updates need Updates (rzv1dk/cockpit-updates).` }, `v${latest.version} available`);
+        else if (latest) part = el("button", { type: "button", class: "pu-chip quiet", title: `${facts}. Select to check again.`, onclick: () => void check(true) }, "Up to date");
+        chip.replaceChildren(...(part ? [part] : []));
+    }
+
     function draw() {
+        drawChip();
+        if (outputDialog && st.run) {
+            const pre = outputDialog.querySelector(".pu-out");
+            pre.textContent = st.run.output || "Starting…";
+            pre.scrollTop = pre.scrollHeight;
+            outputDialog.querySelector(".pu-reload").hidden = !st.run.ok;
+        }
         if (!box) return;
         const latest = st.latest, current = opts.version;
         const available = latest && newer(latest.version, current);
@@ -94,12 +143,8 @@ const PluginUpdate = (() => {
                     el("div", {}, el("div", { class: "pu-sub" }, "Status"), status)),
                 el("span", { class: "pu-spacer" }),
                 el("button", { type: "button", class: "btn", disabled: st.checking || st.run?.running, onclick: () => void check(true) }, "Check again"),
-                available && canUpdate ? el("button", { type: "button", class: "btn primary", disabled: st.run?.running, onclick: () => {
-                    const message = `Update ${opts.name} to v${latest.version}? Its settings and data are kept. Reload Cockpit afterwards to load the new version.`;
-                    const asked = typeof Kit !== "undefined" ? Kit.confirm({ title: `Update ${opts.name}`, message, confirmLabel: "Update" })
-                        : Promise.resolve(window.confirm(message));
-                    void asked.then(yes => { if (yes) void update() });
-                } }, st.run?.running ? "Updating…" : "Update now") : null),
+                available && canUpdate ? el("button", { type: "button", class: "btn primary", disabled: st.run?.running, onclick: askUpdate },
+                    st.run?.running ? "Updating…" : "Update now") : null),
             st.helper === false ? el("p", { class: "pu-sub" }, "One-click updates need the collection's installer, which Updates installs. Install Updates (rzv1dk/cockpit-updates), or update from the command line.") : null,
             st.run ? el("div", {},
                 el("pre", { class: "pu-out" }, st.run.output || "Starting…"),
@@ -121,16 +166,25 @@ const PluginUpdate = (() => {
 
     /* The element to place on the Overview. The same element is returned each time, so it keeps its state when the
        page redraws. */
+    function start(options) {
+        if (opts) return;
+        opts = options;
+        styles();
+        spawn(["test", "-x", INSTALLER], false).then(() => { st.helper = true; draw() }, () => { st.helper = false; draw() });
+        void check();
+    }
     function panel(options) {
-        if (!box) {
-            opts = options;
-            styles();
-            box = el("div", { class: "pu" });
-            spawn(["test", "-x", INSTALLER], false).then(() => { st.helper = true; draw() }, () => { st.helper = false; draw() });
-            void check();
-        }
+        start(options);
+        if (!box) box = el("div", { class: "pu" });
         draw();
         return box;
     }
-    return { panel, newer };
+    /* The title bar's part, kept across redraws like the panel. */
+    function badge(options) {
+        start(options);
+        if (!chip) chip = el("span", { class: "pu-badge-slot" });
+        drawChip();
+        return chip;
+    }
+    return { panel, badge, newer };
 })();

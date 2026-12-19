@@ -186,7 +186,7 @@ field("format-apply").addEventListener("click", async () => {
 field("rename-settings").addEventListener("click", event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    cockpit.jump("/disk-usage/settings");
+    cockpit.jump("/cockpit-media-manager/settings");
 });
 
 function renderLibraries(libraries) {

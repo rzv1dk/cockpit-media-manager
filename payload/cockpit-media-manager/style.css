@@ -206,3 +206,4 @@ dialog .actions { justify-content: end; margin-top: 1rem; }
 .dedup-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .25rem 0 .25rem; }
 .dedup-filter .label { font-weight: 600; margin-right: .25rem; }
 .dedup-filter input[type=text] { flex: 1 1 16rem; width: auto; min-width: 12rem; }
+.mm-panel-body { padding: 12px 16px; }

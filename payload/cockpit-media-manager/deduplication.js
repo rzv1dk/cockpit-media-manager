@@ -46,7 +46,7 @@ function controls() {
     if ($("filter-value")) updateFilterCount();
 }
 
-/* A folder passed by Tree Size: /disk-usage/deduplication#/?folder=PATH */
+/* A folder passed by Tree Size: /cockpit-media-manager/deduplication#/?folder=PATH */
 function requestedFolder() {
     const fromCockpit = cockpit.location?.options?.folder;
     if (typeof fromCockpit === "string") return fromCockpit;

@@ -6,6 +6,7 @@ const hours = document.getElementById("log-hours");
 const search = document.getElementById("log-search");
 const detail = document.getElementById("log-detail");
 let entries = [];
+let zone = "";
 
 function cell(text, className) {
     const td = document.createElement("td");
@@ -25,7 +26,7 @@ function draw() {
     }
     rows.replaceChildren(...list.slice(0, 500).map(e => {
         const tr = document.createElement("tr");
-        const when = new Date(e.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+        const when = new Date(e.at * 1000).toLocaleString([], { timeZone: zone || undefined, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
         const type = cell(e.type === "change" ? "Change" : "Job");
         if (e.level === "error") {
             const bad = document.createElement("span");
@@ -59,7 +60,10 @@ function draw() {
 }
 async function load() {
     try {
-        entries = JSON.parse(await cockpit.spawn([...MM_ENTRY, "logs", hours.value], { err: "message" })).entries;
+        const reply = JSON.parse(await cockpit.spawn([...MM_ENTRY, "logs", hours.value], { err: "message" }));
+        entries = reply.entries;
+        zone = reply.timezone || "";
+        document.getElementById("log-zone").textContent = zone ? `Times are in the server's time zone, ${zone}.` : "";
     } catch (error) {
         entries = [];
         rows.replaceChildren();
@@ -75,3 +79,9 @@ hours.addEventListener("change", () => void load());
 search.addEventListener("input", draw);
 document.getElementById("log-refresh").addEventListener("click", () => void load());
 void load();
+
+/* How long change records are kept, and Clear logs: the same control as every other plugin. */
+if (typeof Kit !== "undefined" && Kit.logControls) {
+    document.getElementById("log-keep").append(Kit.logControls({ name: "Media Manager", helper: MM_ENTRY, buttonClass: "button",
+        onChange: () => document.getElementById("log-refresh").click() }));
+}

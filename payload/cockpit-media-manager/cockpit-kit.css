@@ -54,3 +54,33 @@ div.ck-tile { cursor: default; } div.ck-tile:hover { border-color: var(--line, #
 .pu-badge.bad { background: var(--bad-soft, rgba(218,54,51,.15)); color: var(--bad, #da3633); }
 .pu-out { max-height: 260px; overflow: auto; margin: 12px 0 8px; padding: 10px 12px; border-radius: 6px; font-size: 12px; white-space: pre-wrap;
     background: var(--panel-2, rgba(127,127,127,.08)); border: 1px solid var(--line, rgba(127,127,127,.25)); }
+
+/* The title bar's version check and one-click update (PluginUpdate.badge) */
+.pu-badge-slot { display: inline-flex; align-items: center; margin-left: 10px; vertical-align: middle; }
+.pu-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 600;
+  line-height: 1; white-space: nowrap; border: 1px solid transparent; background: transparent; color: inherit; cursor: default; }
+button.pu-chip { cursor: pointer; }
+.pu-chip.quiet { font-weight: 500; opacity: .7; border-color: rgba(127,127,127,.35); }
+button.pu-chip.quiet:hover { opacity: 1; }
+.pu-chip.go { background: var(--accent, #2f7de1); border-color: var(--accent, #2f7de1); color: #fff; }
+.pu-chip.go:hover { filter: brightness(1.1); }
+.pu-chip.info { background: var(--accent-soft, rgba(47,125,225,.15)); color: var(--accent-hi, var(--accent, #2f7de1)); }
+.pu-chip.busy { background: rgba(127,127,127,.14); }
+.pu-chip.bad { background: var(--bad-soft, rgba(218,54,51,.15)); color: var(--bad, #da3633); }
+.pu-chip:focus-visible { outline: 2px solid var(--accent, #2f7de1); outline-offset: 2px; }
+.pu-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: pu-turn .8s linear infinite; }
+@keyframes pu-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pu-spin { animation: none; } }
+.pu-dialog { width: min(760px, 94vw); }
+.pu-dialog .pu-out { max-height: 50vh; margin: 0; }
+
+/* Log retention (Kit.logControls) */
+.ck-logs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.ck-logs .ck-keep-label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.ck-logs .ck-gap { flex: 1; }
+.ck-logs .ck-count { font-size: 12px; }
+
+/* Export and import settings (Kit.settingsTransfer) */
+.ck-transfer-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ck-transfer .ck-sub { font-size: 12px; }
+.ck-check { display: inline-flex; align-items: center; gap: 8px; }

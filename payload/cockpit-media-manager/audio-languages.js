@@ -333,7 +333,7 @@ function renderLibraryConfig(config) {
 audioField("settings-link").addEventListener("click", event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    cockpit.jump("/disk-usage/settings");
+    cockpit.jump("/cockpit-media-manager/settings");
 });
 
 libraryForm.addEventListener("submit", async event => {

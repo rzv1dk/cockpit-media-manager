@@ -86,7 +86,7 @@ if [ "$uninstall" = 1 ]; then
           "$UNITS/cockpit-media-youtube@.service" "$UNITS/cockpit-media-youtube@.timer" \
           "$UNITS/cockpit-media-tvshows@.service" "$UNITS/cockpit-media-tvshows@.timer"
     systemctl_ daemon-reload || true
-    for path in "$COCKPIT"/disk-usage "$COCKPIT"/cockpit-plugins "$LIBEXEC"/* "$SBIN/$UPDATER"; do
+    for path in "$COCKPIT"/cockpit-media-manager "$COCKPIT"/disk-usage "$COCKPIT"/cockpit-plugins "$LIBEXEC"/* "$SBIN/$UPDATER"; do
         [ -L "$path" ] || [ "$path" = "$SBIN/$UPDATER" ] || continue
         case "$(readlink "$path" 2>/dev/null || true)" in "$BASE"/*) rm -f "$path" ;; esac
     done
@@ -137,8 +137,10 @@ if ! "$HELPER" install-local "$from" 2>"$errors" >/dev/null; then
         die "$(cat "$errors")"
     fi
 fi
-[ -d "$BASE/current/disk-usage" ] || die "no active release under $BASE/current"
+[ -d "$BASE/current/cockpit-media-manager" ] || die "no active release under $BASE/current"
 
+# The pages are at /cockpit-media-manager since 2.10.0; /disk-usage and /cockpit-plugins only send old links there.
+link "$BASE/current/cockpit-media-manager" "$COCKPIT/cockpit-media-manager"
 link "$BASE/current/disk-usage" "$COCKPIT/disk-usage"
 link "$BASE/current/cockpit-plugins" "$COCKPIT/cockpit-plugins"
 for helper in "$BASE"/current/libexec/*; do

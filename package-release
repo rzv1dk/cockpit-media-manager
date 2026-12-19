@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 output="${1:?Specify an output directory}"
 mkdir -p "$output"
 output="$(realpath "$output")"
-tar -C payload -czf "$output/cockpit-media-manager.tar.gz" VERSION disk-usage cockpit-plugins libexec
+tar -C payload -czf "$output/cockpit-media-manager.tar.gz" VERSION cockpit-media-manager disk-usage cockpit-plugins libexec
 install -m 0755 cockpit-media-manager-update "$output/cockpit-media-manager-update"
 install -m 0644 install.sh "$output/install.sh"
 cd "$output"

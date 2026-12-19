@@ -18,7 +18,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd "payload/disk-usage" && sha256sum -c --quiet "$GITHUB_WORKSPACE/kit.sha256")
+          (cd "payload/cockpit-media-manager" && sha256sum -c --quiet "$GITHUB_WORKSPACE/kit.sha256")
           if master=$(curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-updates/main/kit/kit.sha256); then
             [ "$master" = "$(cat kit.sha256)" ] || echo "::warning::The shared kit differs from rzv1dk/cockpit-updates kit/. Copy the newer files in."
           fi
@@ -26,6 +26,7 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"; fi
           python3 tests/test_site_config.py
+          python3 tests/logs.test.py
           python3 tests/test_deduplication.py
           python3 tests/test_library_rules.py
           python3 tests/test_emby_import.py

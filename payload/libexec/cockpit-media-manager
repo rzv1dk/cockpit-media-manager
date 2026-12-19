@@ -87,7 +87,92 @@ def logs(hours):
                         "title": str(r.get("action", "")).removeprefix("Media Manager: ")[:200],
                         "message": f"by {r['user']}" if r.get("user") else "", "ref": r.get("id")})
     entries.sort(key=lambda e: e["at"], reverse=True)
-    return {"entries": entries[:1000], "hours": hours}
+    return {"entries": entries[:1000], "hours": hours, "timezone": server_timezone()}
+
+
+def server_timezone():
+    """The server's time zone name, so the page shows times as the server sees them (like the other plugins)."""
+    zone = ""
+    try:
+        zone = Path("/etc/timezone").read_text().strip()
+    except OSError:
+        try:
+            zone = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
+        except (OSError, IndexError):
+            pass
+    return zone if re.fullmatch(r"[A-Za-z0-9_+/-]{1,64}", zone) else "UTC"
+
+
+# ---------- Log retention: change records older than the chosen number of days are deleted (the same in every plugin) ----------
+KEEP_CHOICES = (7, 30, 90, 180, 365, 0)  # days; 0 keeps everything
+KEEP_DEFAULT = 90
+RECORD_NAME = re.compile(r"(\d{8}T\d{6}Z)-[0-9a-f]{8}")
+
+
+class LogSettingError(ValueError, RuntimeError):
+    """A refused log setting (a ValueError and a RuntimeError, so every helper reports it as a message)."""
+
+
+def keep_days():
+    try:
+        days = int((LOGS / ".keep-days").read_text().strip())
+    except (OSError, ValueError):
+        return KEEP_DEFAULT
+    return days if days in KEEP_CHOICES else KEEP_DEFAULT
+
+
+def change_records(older_than_days=None):
+    """This plugin's change records (ID.json and ID.log), optionally only those older than a number of days."""
+    if not LOGS.is_dir():
+        return []
+    cutoff = None
+    if older_than_days:
+        cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=older_than_days)).strftime("%Y%m%dT%H%M%SZ")
+    found = []
+    for path in LOGS.iterdir():
+        match = RECORD_NAME.fullmatch(path.stem)
+        if match and path.suffix in (".json", ".log") and not path.is_symlink() and path.is_file() and (cutoff is None or match.group(1) < cutoff):
+            found.append(path)
+    return sorted(found)
+
+
+def remove_records(paths):
+    removed = set()
+    for path in paths:
+        try:
+            path.unlink()
+            removed.add(path.stem)
+        except OSError:
+            pass
+    return len(removed)
+
+
+def prune_logs():
+    """Delete records older than the retention setting; run after each new record, so the folder never grows forever."""
+    days = keep_days()
+    return remove_records(change_records(days)) if days else 0
+
+
+def logs_info():
+    return {"keepDays": keep_days(), "choices": list(KEEP_CHOICES), "records": len({p.stem for p in change_records()})}
+
+
+def logs_keep(value):
+    if not str(value).isdigit() or int(value) not in KEEP_CHOICES:
+        raise LogSettingError("Keep logs for 7, 30, 90, 180 or 365 days, or 0 to keep them all.")
+    days = int(value)
+    LOGS.mkdir(parents=True, exist_ok=True, mode=0o750)
+    (LOGS / ".keep-days").write_text(f"{days}\n")
+    removed = prune_logs()
+    (lambda action, details: record({"action": action, "details": details}))("log retention changed", ("Keep logs for " + (f"{days} days" if days else "ever") + f". {removed} older records deleted."))
+    return {**logs_info(), "removed": removed}
+
+
+def logs_clear():
+    """Delete every change record of this plugin, then record that it was done (so clearing is never silent)."""
+    removed = remove_records(change_records())
+    (lambda action, details: record({"action": action, "details": details}))("logs cleared", f"{removed} records deleted.")
+    return {**logs_info(), "removed": removed}
 
 
 def record(data):
@@ -103,12 +188,22 @@ def record(data):
     (LOGS / f"{ident}.log").write_text(f"{action}\nBy: {user}\nAt: {now.astimezone().isoformat(timespec='seconds')}\n\n{details}\n")
     (LOGS / f"{ident}.json").write_text(json.dumps({"id": ident, "action": f"Media Manager: {action}", "status": data.get("status", "ok"),
                                                     "started": now.isoformat(), "finished": now.isoformat(), "user": user}))
+    prune_logs()
     return {"id": ident}
 
 
 def main(args):
     if not args:
         fail(__doc__)
+    if args == ["logs-info"]:
+        reply(logs_info())
+    if args[:1] in (["logs-keep"], ["logs-clear"]):
+        if os.geteuid() != 0:
+            fail("Administrative access is required.")
+        try:
+            reply(logs_keep(args[1]) if args[0] == "logs-keep" and len(args) == 2 else logs_clear())
+        except LogSettingError as error:
+            fail(str(error))
     if args[0] == "logs" and len(args) == 2 and args[1].isdigit():
         reply(logs(int(args[1])))
     if args[0] == "log" and len(args) == 2:

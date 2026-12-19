@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tree Size · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <link rel="stylesheet" href="tree-size.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="cockpit-kit.js"></script>
+  <script defer src="plugin-update.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="tree-size.js"></script>
+    <link rel="stylesheet" href="cockpit-kit.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Tree Size</h1>
+        <p>See what takes up space in your libraries and downloads. Click a ring or a row to open a folder, and the centre to go back up. Each folder can be checked for duplicates or re-encoded.</p>
+      </div>
+    </header>
+
+    <section aria-labelledby="ts-scan-heading">
+      <h2 id="ts-scan-heading">Folder</h2>
+      <form id="ts-form" class="ts-toolbar" autocomplete="off">
+        <label for="ts-root" class="visually-hidden">Folder to measure</label>
+        <select id="ts-root"><option value="">Loading folders…</option></select>
+        <button id="ts-scan" class="primary" type="submit" disabled>Measure</button>
+        <button id="ts-cancel" type="button" disabled>Cancel</button>
+        <button id="ts-refresh" type="button" disabled title="Measure the open folder again">Refresh</button>
+        <span id="ts-status" class="ts-status" role="status"></span>
+      </form>
+    </section>
+
+    <div id="ts-tiles" class="mm-tiles" hidden>
+      <div class="mm-tile"><b id="ts-size">–</b><span>Size of this folder</span></div>
+      <div class="mm-tile"><b id="ts-files">–</b><span>Files</span></div>
+      <div class="mm-tile"><b id="ts-folders">–</b><span>Folders</span></div>
+      <div class="mm-tile"><b id="ts-free">–</b><span id="ts-free-label">Free on this filesystem</span></div>
+    </div>
+
+    <section id="ts-view" aria-labelledby="ts-view-heading" hidden>
+      <h2 id="ts-view-heading">Space used</h2>
+      <div class="ts-pathbar">
+        <nav id="ts-crumbs" class="ts-crumbs" aria-label="Folder path"></nav>
+        <div class="ts-here">
+          <button id="ts-dupes-here" type="button" title="Find duplicate files in the open folder">Find duplicates</button>
+          <button id="ts-encode-here" type="button" title="Look for videos to re-encode in the open folder">Re-encode</button>
+        </div>
+      </div>
+      <div class="ts-layout">
+        <div class="ts-chart-wrap">
+          <svg id="ts-chart" class="ts-chart" viewBox="-210 -210 420 420" role="img" aria-label="Sunburst chart of folder sizes"></svg>
+          <div id="ts-hover" class="ts-hover" aria-hidden="true"></div>
+        </div>
+        <div class="ts-list-wrap">
+          <table class="mm-grid ts-list">
+            <thead><tr><th>Name</th><th class="ts-num">Size</th><th class="ts-share">Share</th><th class="ts-act"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody id="ts-rows"></tbody>
+          </table>
+        </div>
+      </div>
+      <p class="help">Sizes are file sizes. Hard-linked files are counted once, links to other places are not followed, and other filesystems mounted inside a folder are not measured. Folders you can't read are marked "no access". This page only reads; it never changes files.</p>
+    </section>
+  </main>
+</body>
+</html>

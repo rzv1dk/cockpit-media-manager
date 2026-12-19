@@ -82,7 +82,9 @@ except ValueError as error:
     assert result.returncode == 0, result.stderr
     base = test_root / "opt/cockpit-media-manager"
     cockpit = test_root / "usr/local/share/cockpit"
-    assert os.readlink(cockpit / "disk-usage") == str(base / "current/disk-usage")
+    assert os.readlink(cockpit / "cockpit-media-manager") == str(base / "current/cockpit-media-manager")
+    assert os.readlink(cockpit / "disk-usage") == str(base / "current/disk-usage"), "the old address still answers, to send old links on"
+    assert "cockpit-media-manager" in (base / "current/disk-usage/redirect.js").read_text()
     assert os.readlink(cockpit / "cockpit-plugins") == str(base / "current/cockpit-plugins")
     for name in os.listdir(base / "current/libexec"):
         assert os.readlink(libexec / name) == str(base / f"current/libexec/{name}"), name
@@ -114,7 +116,7 @@ except ValueError as error:
     # Uninstall removes links and workers but keeps releases, settings and hand-installed files.
     result = run("--uninstall", "--user", "alice")
     assert result.returncode == 0, result.stderr
-    assert not (cockpit / "disk-usage").exists() and not (units / "cockpit-media-encode@.service").exists()
+    assert not (cockpit / "cockpit-media-manager").exists() and not (cockpit / "disk-usage").exists() and not (units / "cockpit-media-encode@.service").exists()
     assert not any((libexec / name).is_symlink() for name in os.listdir(libexec))
     assert (libexec / "qbittorrent-cockpit.before-media-manager").exists()
     assert (base / "current/VERSION").exists()
