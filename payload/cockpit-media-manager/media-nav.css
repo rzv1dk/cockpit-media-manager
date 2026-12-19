@@ -376,6 +376,10 @@
    results line up across cards whatever the help text's length. */
 .mm-connections > section > form { flex: 1; }
 .mm-connections .mm-stack > .help { flex: 1 0 auto; }
+/* Each card keeps room for its result (Connected to …, or an error), so showing one in a card doesn't push the
+   other cards' buttons out of line. */
+.mm-connections .mm-stack > .mm-status, .mm-connections .mm-stack > .mm-status:empty { display: block; min-height: 38px; box-sizing: border-box; }
+.mm-connections .mm-stack > .mm-status.ok, .mm-connections .mm-stack > .mm-status.error { display: flex; }
 .media-manager .mm-connections > section {
     min-width: 0; padding: 14px 16px; background: var(--storage-panel); border: 1px solid var(--storage-line);
     border-radius: 6px; box-shadow: var(--storage-shadow);
