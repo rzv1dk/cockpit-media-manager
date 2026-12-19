@@ -93,6 +93,17 @@ function when(seconds) {
     return seconds ? new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Not yet";
 }
 
+/* When a search that found nothing may run again by itself: "next try in 9 h". */
+function nextTry(miss) {
+    const hours = Math.ceil((miss.next - Date.now() / 1000) / 3600);
+    return hours > 0 ? `next try in ${hours} h` : "next try at the next check";
+}
+
+function triedNote(miss) {
+    return `Not found in ${miss.tries} ${miss.tries === 1 ? "search" : "searches"}, last on ${when(miss.at)}. `
+        + "Checks of the whole watch list wait longer after each one; Get searches now.";
+}
+
 function banner() {
     const labels = { emby: "Emby", prowlarr: "Prowlarr", qbittorrent: "qBittorrent" };
     const missing = Object.keys(labels).filter(name => !state.connections[name]).map(name => labels[name]);
@@ -182,21 +193,25 @@ function renderEpisodes() {
     for (const [season, { all, shown: rows }] of seasons) {
         if (!rows.length) continue;
         const missing = all.filter(e => !e.have && e.hasAired).length;
+        const pack = state.status.packs?.[season];
         const body = el("tbody", { class: "tv-season" });
         body.append(el("tr", { class: "tv-season-head" },
             el("th", { colSpan: 4, scope: "rowgroup" }, el("b", { text: `Season ${season}` }),
-                el("span", { class: "sub", text: ` · ${all.length} episodes · ${missing} missing` })),
+                el("span", { class: "sub", text: ` · ${all.length} episodes · ${missing} missing` }),
+                pack ? el("span", { class: "sub", title: triedNote(pack), text: ` · season pack not found, ${nextTry(pack)}` }) : null),
             el("th", { class: "act" }, missing && watched ? el("button", {
                 type: "button", text: "Get season", "data-fetch": "", onclick: () => fetchShow(show.id, season),
             }) : null)));
         for (const e of rows) {
-            const [label, kind] = STATE_BADGES[e.state] || [e.state, ""];
+            const miss = e.state === "missing" ? e.notFound : null;
+            const [label, kind] = miss ? ["Not found", "bad"] : STATE_BADGES[e.state] || [e.state, ""];
             const detail = e.state === "downloading" ? `${label} ${Math.floor(e.progress * 100)}%` : label;
             body.append(el("tr", {},
                 el("td", { class: "mono", text: `S${String(e.season).padStart(2, "0")}E${String(e.episode).padStart(2, "0")}` }),
                 el("td", { class: "tv-title" }, e.name || "", e.release ? el("div", { class: "sub mono", text: e.release }) : null),
                 el("td", { class: "sub", text: e.aired || "" }),
-                el("td", {}, el("span", { class: `mm-badge ${kind}`.trim(), text: detail })),
+                el("td", { title: miss ? triedNote(miss) : null }, el("span", { class: `mm-badge ${kind}`.trim(), text: detail }),
+                    miss ? el("div", { class: "sub", text: nextTry(miss) }) : null),
                 el("td", { class: "act" }, !e.have && e.hasAired && watched ? el("button", {
                     type: "button", text: e.state === "missing" ? "Get" : "Get again", "data-fetch": "",
                     onclick: () => fetchShow(show.id, e.season, e.episode),
@@ -253,8 +268,17 @@ function renderLast(run) {
         return;
     }
     box.append(el("p", {}, `${when(run.at)} (${run.reason === "automatic" ? "automatic" : "by hand"}): `,
-        el("b", { text: `${run.sent} sent to qBittorrent` }), run.limited ? " · search limit reached; the rest wait for the next check" : ""));
+        el("b", { text: `${run.sent} sent to qBittorrent` }), runNote(run) ? ` · ${runNote(run)}` : ""));
+    if (run.stopped) box.append(el("p", { class: "mm-status error", text: `Stopped early: ${run.stopped}` }));
     box.append(outcomeList(run.outcomes));
+}
+
+/* What a check of the whole watch list left for later, or "". */
+function runNote(run) {
+    const shows = run.waiting === 1 ? "1 show waits" : `${run.waiting} shows wait`;
+    if (run.stopped) return run.waiting ? `${shows} for the next check` : "";
+    if (run.limited) return `search limit reached; ${run.waiting ? shows : "the rest wait"} for the next check`;
+    return "";
 }
 
 function outcomeList(outcomes) {
@@ -264,6 +288,8 @@ function outcomeList(outcomes) {
         if (o.sent.length) parts.push(`sent ${o.sent.map(s => `${s.code} (${s.quality})`).join(", ")}`);
         if (o.notFound.length) parts.push(`not found: ${o.notFound.join(", ")}`);
         if (o.errors.length) parts.push(`problems: ${o.errors.join("; ")}`);
+        if (o.waiting) parts.push(`${o.waiting} not found lately, tried again later`);
+        if (o.limited) parts.push("more to search next time");
         list.append(el("li", {}, el("b", { text: o.show }), `: ${parts.join(" · ") || "nothing missing to fetch"}`));
     }
     return list;
@@ -356,6 +382,7 @@ async function fetchShow(id, season = null, episode = null) {
         const problems = outcome.errors.length ? ` Problems: ${outcome.errors.join("; ")}.` : "";
         setStatus(statusId, `${sent ? `Sent ${sent} to qBittorrent.` : "Nothing was sent."}`
             + (outcome.notFound.length ? ` Not found in the chosen qualities: ${outcome.notFound.join(", ")}.` : "")
+            + (!sent && !outcome.notFound.length && !outcome.errors.length ? " Nothing is missing, or it was sent already." : "")
             + (outcome.limited ? " Search limit reached; run it again for the rest." : "") + problems,
             outcome.errors.length > 0 && !sent);
         state.shows = (await call("settings")).shows;
@@ -404,13 +431,18 @@ $("tv-add").addEventListener("submit", event => {
     });
 });
 
-$("tv-fetch-all").addEventListener("click", () => work("tv-list-status", async () => {
-    const run = await call("fetch-all", {}, text => setStatus("tv-list-status", text));
-    setStatus("tv-list-status", `Sent ${run.sent} to qBittorrent.${run.limited ? " Search limit reached; the rest wait for the next check." : ""}`);
-    renderLast(run);
-    state.shows = (await call("settings")).shows;
-    renderShows();
-}));
+$("tv-fetch-all").addEventListener("click", async () => {
+    await work("tv-list-status", async () => {
+        const run = await call("fetch-all", {}, text => setStatus("tv-list-status", text));
+        const note = runNote(run);
+        setStatus("tv-list-status", run.stopped ? `Sent ${run.sent} to qBittorrent, then stopped: ${run.stopped}`
+            : `Sent ${run.sent} to qBittorrent.${note ? ` ${note[0].toUpperCase()}${note.slice(1)}.` : ""}`, Boolean(run.stopped));
+        renderLast(run);
+        state.shows = (await call("settings")).shows;
+        renderShows();
+    });
+    if (state.open && state.shows.some(s => s.id === state.open)) await openShow(state.open, true);
+});
 
 $("tv-show-fetch").addEventListener("click", () => state.open && fetchShow(state.open));
 $("tv-library-check").addEventListener("click", () => work("tv-library-status", async () => {

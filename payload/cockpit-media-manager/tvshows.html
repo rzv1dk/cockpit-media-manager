@@ -47,7 +47,7 @@
 
     <section aria-labelledby="tv-list-heading">
       <h2 id="tv-list-heading">Watch list</h2>
-      <p class="note">Only these shows are searched for and downloaded, and only in the qualities ticked for each. The highest quality ticked is preferred; a lower one is used when it isn't found. When more than half of a season is missing, a season pack is searched for first.</p>
+      <p class="note">Only these shows are searched for and downloaded, and only in the qualities ticked for each. The highest quality ticked is preferred; a lower one is used when it isn't found. When more than half of a season is missing, a season pack is searched for first. Releases with no size, a size that doesn't suit the quality, or signs of a fake (a password, a key generator, a program file) are left out.</p>
       <div class="actions">
         <button id="tv-fetch-all" type="button" class="primary">Get missing for all shows</button>
         <span id="tv-list-status" class="mm-status" role="status"></span>
@@ -114,7 +114,7 @@
         <div class="ctl"><input id="tv-category" maxlength="60" placeholder="tv"><span class="help">Downloads are added to qBittorrent in this category. Leave empty for none.</span></div>
         <label>New shows</label>
         <div class="ctl tv-qualities" id="tv-default-qualities"></div>
-        <div class="full help">An episode already sent to qBittorrent isn't searched for again for a week, and each check makes at most 30 Prowlarr searches; the rest wait for the next check.</div>
+        <div class="full help">An episode already sent to qBittorrent isn't searched for again for a week. Each check makes at most 30 Prowlarr searches, shared one at a time between the shows, starting with those checked longest ago; the rest wait for the next check. An episode or season pack that wasn't found waits 6 hours before it is searched for again, then 12, then a day each time. Get missing on a show, season or episode searches at once.</div>
         <div class="full actions">
           <button class="primary" type="submit">Save</button>
           <span id="tv-auto-status" class="mm-status" role="status"></span>

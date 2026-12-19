@@ -16,7 +16,8 @@
 .tv-episodes-table col.col-code { width: 90px; }
 .tv-episodes-table col.col-aired { width: 110px; }
 .tv-episodes-table col.col-state { width: 140px; }
-.tv-episodes-table col.col-act { width: 120px; }
+.tv-episodes-table col.col-act { width: 130px; }
+.tv-season td.act button, .tv-season th.act button { white-space: nowrap; }
 .tv-episodes-table td.tv-title { overflow-wrap: anywhere; }
 .tv-episodes-table tr.tv-season-head th { background: var(--storage-subtle); padding-top: 10px; padding-bottom: 10px; }
 .tv-episodes-table tbody.tv-season + tbody.tv-season tr.tv-season-head th { border-top: 2px solid var(--storage-line); }
@@ -38,3 +39,4 @@
 .tv-library-all { display: inline-flex; align-items: center; gap: 6px; }
 .tv-library-all input { width: auto; margin: 0; }
 .tv-credit { margin-top: 18px; }
+.tv-episodes-table td > .mm-badge + .sub { margin-top: 3px; }
