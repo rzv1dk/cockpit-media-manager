@@ -4,6 +4,7 @@ against a release built from this repository. Nothing outside the folder is chan
 nothing is downloaded and no service is started."""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -43,6 +44,25 @@ with tempfile.TemporaryDirectory() as folder:
             raise AssertionError("reinstalled the same version")
         except ValueError as error:
             assert "already equal or newer" in str(error)
+        # The archive is read once: replacing the file after its checksum passed changes nothing installed.
+        swapped = tmp / "swapped"
+        shutil.copytree(dist, swapped)
+        racer = load_helper(tmp / "swap-base")
+        real_read = racer.read_archive
+
+        def read_then_swap(path):
+            data = real_read(path)
+            path.write_bytes(b"not the release that was checked")
+            return data
+        racer.read_archive = read_then_swap
+        assert racer.main(["install-local", str(swapped)]) == {"installed": version}
+        assert (tmp / "swap-base/current/libexec/cockpit-media-manager").is_file()
+        racer.read_archive = real_read
+        try:  # the replaced file itself is refused
+            racer.verify_archive(swapped / "cockpit-media-manager.tar.gz", (swapped / "SHA256SUMS").read_text())
+            raise AssertionError("verified a replaced archive")
+        except ValueError as error:
+            assert "SHA-256" in str(error)
         tampered = tmp / "tampered"
         shutil.copytree(dist, tampered)
         (tampered / "SHA256SUMS").write_text("0" * 64 + "  cockpit-media-manager.tar.gz\n")
@@ -126,6 +146,10 @@ from pathlib import Path
 loader = importlib.machinery.SourceFileLoader("u", {str(root / "cockpit-media-manager-update")!r})
 spec = importlib.util.spec_from_loader("u", loader); u = importlib.util.module_from_spec(spec); loader.exec_module(u)
 u.BASE = Path({str(test_root / "opt/cockpit-media-manager")!r}); os.geteuid = lambda: 0
+if sys.argv[1:2] == ["install-local"]:  # where install.sh points the helper, and what that folder holds
+    folder = Path(sys.argv[2])
+    with open({str(tmp / "helper-calls")!r}, "a") as log:
+        log.write(json.dumps([str(folder), oct(folder.stat().st_mode & 0o777), sorted(os.listdir(folder))]) + "\\n")
 try:
     print(json.dumps(u.main(sys.argv[1:])))
 except ValueError as error:
@@ -143,6 +167,12 @@ except ValueError as error:
     assert result.returncode != 0 and "--user" in result.stderr, "workers must not default to root"
     result = run("--user", "alice", "--from", str(dist), "--no-deps")
     assert result.returncode == 0, result.stderr
+    # The release files are checked and installed from a private copy, not from the --from folder,
+    # which may belong to another account; the copy is removed afterwards.
+    copy, mode, names = json.loads((tmp / "helper-calls").read_text().splitlines()[-1])
+    assert Path(copy) != dist and mode == "0o700" and not Path(copy).exists(), (copy, mode)
+    assert names == sorted(["SHA256SUMS", "cockpit-media-manager-update", "cockpit-media-manager-update.sha256",
+                            "cockpit-media-manager.tar.gz"]), names
     base = test_root / "opt/cockpit-media-manager"
     cockpit = test_root / "usr/local/share/cockpit"
     assert os.readlink(cockpit / "cockpit-media-manager") == str(base / "current/cockpit-media-manager")

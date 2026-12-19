@@ -187,8 +187,11 @@ def main(args):
         # scripted installs): the same checksum, layout and version checks apply.
         folder = Path(args[1])
         checksum = (folder / "SHA256SUMS").read_bytes()[:4096].decode("ascii")
-        target = verify_archive(folder / ARCHIVE, checksum)
-        install((folder / ARCHIVE).read_bytes(), target)
+        # Read the archive once: the bytes checked are the bytes installed, even if the file is
+        # replaced meanwhile (the folder may belong to another account).
+        data = read_archive(folder / ARCHIVE)
+        target = verify_data(data, checksum)
+        install(data, target)
         return {"installed": target}
     if args[:1] in (["check"], ["install"]):
         # Since 2.8.0 Media Manager is updated like every other plugin in the collection: Updates > Plugins,
@@ -205,11 +208,22 @@ def check_sum(data, checksum):
         raise ValueError("The release download failed SHA-256 verification.")
 
 
+def read_archive(path):
+    """The archive's bytes, read once and at most LIMIT of them."""
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("Release download exceeds the size limit.")
+    return data
+
+
 def verify_archive(path, checksum):
     """Check a downloaded archive against SHA256SUMS and return the version inside it."""
-    if path.stat().st_size > LIMIT:
-        raise ValueError("Release download exceeds the size limit.")
-    data = path.read_bytes()
+    return verify_data(read_archive(path), checksum)
+
+
+def verify_data(data, checksum):
+    """Check archive bytes against SHA256SUMS and return the version inside them."""
     check_sum(data, checksum)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         member = archive.getmember("VERSION")
