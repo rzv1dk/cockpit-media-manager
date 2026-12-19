@@ -47,16 +47,38 @@ function ytList(element, lines) {
     }));
 }
 
+function ytTime(text) {
+    const time = new Date(text);
+    return Number.isNaN(time.getTime()) ? text : time.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+
+function ytPlural(count, word) {
+    return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
 function ytStatus(state) {
     const last = state.last;
-    ytField("last").textContent = last
-        ? `${last.finished} · ${last.mode} · ${last.created ?? 0} created · ${last.existing ?? 0} already present · ${last.issues?.length ?? 0} issues`
-        : "No runs yet.";
+    const badge = ytField("last-badge");
+    const issues = last?.issues?.length ?? 0;
+    badge.className = `mm-badge ${!last ? "" : last.failed ? "bad" : issues ? "warn" : "ok"}`.trim();
+    badge.textContent = !last ? "" : last.failed ? "Failed" : issues ? ytPlural(issues, "issue") : "OK";
+    if (!last) ytField("last").textContent = "No runs yet.";
+    else if (last.failed) ytField("last").textContent = `${ytTime(last.finished)} · ${last.mode} run stopped`;
+    else {
+        const range = last.start && last.end ? ` · uploads from ${last.start} through ${last.end}` : "";
+        const shorts = last.shorts ? ` · ${last.shorts} Shorts skipped` : "";
+        ytField("last").textContent = `${ytTime(last.finished)} · ${last.mode}${range} · ${last.created ?? 0} created · ${last.existing ?? 0} already present · ${last.excluded ?? 0} excluded${shorts}`;
+    }
+    ytField("next").textContent = state.next
+        ? `Next scheduled run: ${ytTime(state.next)}.`
+        : "Automatic runs are off.";
     ytList(ytField("issues"), last?.issues ?? []);
 }
 
 function ytSettingsData() {
-    return { ...Object.fromEntries(new FormData(ytSettings)), enabled: ytSettings.elements.enabled.checked };
+    const data = Object.fromEntries(new FormData(ytSettings));
+    for (const field of ytSettings.querySelectorAll("input[type=checkbox]")) data[field.name] = field.checked;
+    return data;
 }
 
 function ytResetPreview() {
@@ -134,6 +156,7 @@ ytSettings.addEventListener("submit", event => {
         if (JSON.stringify(ytSettingsData()) === JSON.stringify(form)) ytDirty = false;
         ytResetPreview();
         ytField("example").textContent = `Example: ${state.example}`;
+        ytStatus(state);
         ytField("message").textContent = "Settings saved.";
     });
 });
@@ -149,10 +172,28 @@ ytPreview.addEventListener("submit", event => {
         const plan = await ytRequest("preview", dates);
         if (ytDirty || dates.start !== ytPreview.elements.start.value || dates.end !== ytPreview.elements.end.value) return;
         ytPlan = plan;
-        ytField("message").textContent = `${plan.entries.length} new files · ${plan.existing} already present · ${plan.excluded} excluded · ${plan.issues.length} issues`;
-        ytField("summary").textContent = "Proposed files and issues";
-        ytList(ytField("files"), [...plan.issues, ...plan.entries.map(entry => `${entry.path} — ${entry.url}`)]);
-        ytField("results").hidden = false;
+        const parts = [ytPlural(plan.entries.length, "new file"), `${plan.existing} already present`,
+            `${plan.excluded} excluded (live, upcoming or members-only)`];
+        if (plan.shorts) parts.push(`${plan.shorts} Shorts skipped`);
+        parts.push(ytPlural(plan.issues.length, "issue"));
+        let message = parts.join(" · ");
+        if (plan.pinned?.length) {
+            message += `. Channel IDs found and pinned for ${plan.pinned.join(", ")}.`;
+            if (!ytDirty) ytChannels.value = plan.channels;
+        }
+        ytField("message").textContent = message;
+        ytField("summary").textContent = plan.issues.length ? "Proposed files and issues" : "Proposed files";
+        ytField("plan-issues-title").hidden = !plan.issues.length;
+        ytList(ytField("plan-issues"), plan.issues);
+        ytField("files-title").hidden = !plan.entries.length;
+        ytField("files").replaceChildren(...plan.entries.map(entry => {
+            const item = document.createElement("li");
+            const url = document.createElement("small");
+            url.textContent = entry.url;
+            item.append(entry.path, url);
+            return item;
+        }));
+        ytField("results").hidden = !(plan.entries.length || plan.issues.length);
         ytField("results").open = true;
     });
 });
@@ -165,7 +206,7 @@ ytField("create").addEventListener("click", async () => {
         const state = await ytRequest("apply", { token });
         ytStatus(state);
         const issueCount = state.last.issues?.length ?? 0;
-        ytField("message").textContent = `${state.last.created} shortcuts created. ${issueCount ? `See Last completed run for ${issueCount} issues.` : "Emby can pick them up on its next library scan."}`;
+        ytField("message").textContent = `${state.last.created} shortcuts created. ${issueCount ? `See Last completed run for ${issueCount} issues.` : "Your media server picks them up on its next library scan."}`;
     });
 });
 

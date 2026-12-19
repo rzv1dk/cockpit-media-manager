@@ -22,7 +22,11 @@ STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") /
 DEFAULTS = {
     "channels": "", "root": "", "mount": "", "folders": "{channel}/{year}-{month}",
     "filename": "{date} - {title}", "enabled": False, "time": "04:30", "days": 14,
+    "shorts": False, "link": "page",
 }
+# What each .strm file holds: a YouTube page link, or a link for Kodi's YouTube add-on.
+LINKS = {"page": BASE + "/watch?v={}", "kodi": "plugin://plugin.video.youtube/play/?video_id={}"}
+CATCH_UP = timedelta(hours=3)  # the hourly timer may run late, or after a short outage
 SAMPLE = {"channel": "Example Channel", "date": "2026-12-12", "year": "2026",
           "month": "12", "day": "12", "title": "Example video", "id": "dQw4w9WgXcQ"}
 HANDLE = re.compile(r"@[\w.-]{2,50}")
@@ -37,6 +41,11 @@ def read_state(name, default=None):
         return json.loads(path.read_text())
     except FileNotFoundError:
         return default
+
+
+def settings():
+    """Saved settings, with defaults for fields added since they were saved."""
+    return {**DEFAULTS, **(read_state("settings") or {})}
 
 
 def save_state(name, data):
@@ -112,7 +121,7 @@ def render_path(config, values):
 
 
 def validate(raw):
-    config = {name: raw[name] for name in DEFAULTS}
+    config = {name: raw.get(name, default) for name, default in DEFAULTS.items()}
     for name in ("root", "mount", "folders", "filename", "time"):
         config[name] = str(config[name]).strip()
     config["channels"] = str(config["channels"]).strip()
@@ -139,9 +148,24 @@ def validate(raw):
     config["days"] = int(config["days"])
     if not 1 <= config["days"] <= 90 or not isinstance(config["enabled"], bool):
         raise ValueError("Look back must be between 1 and 90 days.")
+    if not isinstance(config["shorts"], bool):
+        raise ValueError("Include Shorts must be on or off.")
+    if config["link"] not in LINKS:
+        raise ValueError("Choose a link format.")
     if config["enabled"]:
         destination(config)
     return config
+
+
+def pin_channels(text, resolved):
+    """Add the channel IDs found for @handles as each line's third field, so later runs need only the feed."""
+    lines = []
+    for line in text.splitlines():
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) == 2 and parts[0] in resolved:
+            line = f"{line.rstrip()} | {resolved[parts[0]]}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def destination(config):
@@ -184,6 +208,9 @@ def index_files(root):
                 ids = parse_qs(url.query).get("v", []) if url.path == "/watch" else [url.path.split("/")[-1]]
             elif url.hostname == "youtu.be":
                 ids = [url.path.strip("/")]
+            elif url.scheme == "plugin" and url.hostname == "plugin.video.youtube":
+                query = parse_qs(url.query)
+                ids = query.get("video_id", []) + query.get("videoid", [])
             else:
                 continue
             videos.update(video for video in ids if VIDEO_ID.fullmatch(video))
@@ -193,10 +220,13 @@ def index_files(root):
 def plan(config, start, end, now):
     root, identity = destination(config)
     paths, videos = index_files(root)
-    uploads, excluded, issues = discover(parse_channels(config["channels"]), start, end, now)
+    found = discover(parse_channels(config["channels"]), start, end, now, config["shorts"], frozenset(videos))
+    issues = found["issues"]
+    if found["resolved"]:
+        config = dict(config, channels=pin_channels(config["channels"], found["resolved"]))
     entries = []
     existing = 0
-    for name, video, published, title in sorted(uploads, key=lambda row: (row[0], row[2], row[1])):
+    for name, video, published, title in sorted(found["uploads"], key=lambda row: (row[0], row[2], row[1])):
         if video in videos:
             existing += 1
             continue
@@ -211,12 +241,13 @@ def plan(config, start, end, now):
         if path_key(relative) in paths:
             issues.append(f"Path already exists or conflicts with another upload: {relative}")
             continue
-        entries.append({"path": relative, "url": f"{BASE}/watch?v={video}", "video": video})
+        entries.append({"path": relative, "url": LINKS[config["link"]].format(video), "video": video})
         paths.add(path_key(relative))
         videos.add(video)
     return dict(root=str(root), identity=identity, config=config, entries=entries, existing=existing,
-                excluded=excluded, issues=issues, token=secrets.token_urlsafe(24),
-                prepared=now.isoformat())
+                excluded=found["excluded"], shorts=found["shorts"], pinned=sorted(found["resolved"]),
+                issues=issues, token=secrets.token_urlsafe(24), prepared=now.isoformat(),
+                start=start.isoformat(), end=end.isoformat())
 
 
 def write_shortcut(root, entry):
@@ -264,26 +295,59 @@ def apply(config, preview, mode):
         created += 1
         videos.add(entry["video"])
         paths.add(path_key(entry["path"]))
-    save_state("last", dict(finished=datetime.now().astimezone().isoformat(timespec="seconds"),
-                            mode=mode, created=created, existing=existing, issues=issues,
-                            excluded=preview["excluded"]))
+    last = dict(finished=datetime.now().astimezone().isoformat(timespec="seconds"), mode=mode,
+                start=preview.get("start"), end=preview.get("end"), created=created, existing=existing,
+                excluded=preview["excluded"], shorts=preview.get("shorts", 0), issues=issues)
+    save_state("last", last)
+    return last
+
+
+def due(config, now):
+    """The latest daily start time at or before now (naive local time)."""
+    hour, minute = map(int, config["time"].split(":"))
+    moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return moment if moment <= now else moment - timedelta(days=1)
+
+
+def pending(config, now):
+    """The start time a scheduled run is owed for, or None."""
+    if not config["enabled"]:
+        return None
+    moment = due(config, now)
+    if now - moment > CATCH_UP or read_state("scheduled-day") == moment.date().isoformat():
+        return None
+    return moment
+
+
+def next_run(config, now):
+    """When the hourly timer is expected to start the next scheduled run, or None when they are off."""
+    if not config["enabled"]:
+        return None
+    moment = pending(config, now) or due(config, now) + timedelta(days=1)
+    # The timer checks on the hour, so a run starts at the first full hour at or after its start time.
+    check = moment.replace(minute=0) + (timedelta(hours=1) if moment.minute else timedelta())
+    if check <= now:
+        check = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return check.isoformat(timespec="minutes")
 
 
 def status(config):
-    today = date.today()
+    now = datetime.now()
+    today = now.date()
     return dict(settings=config, last=read_state("last"), example=render_path(config, SAMPLE),
-                start=(today - timedelta(days=6)).isoformat(), today=today.isoformat())
+                next=next_run(config, now), start=(today - timedelta(days=6)).isoformat(),
+                today=today.isoformat())
 
 
 def dispatch(payload):
     action = payload["action"]
     if action == "lookup":
         return lookup(payload["query"])
-    config = read_state("settings", DEFAULTS)
+    config = settings()
     if action == "status":
         return status(config)
     with lock():
-        config = read_state("settings", DEFAULTS)
+        config = settings()
         now = datetime.now().astimezone()
         if action == "save":
             config = validate(payload["settings"])
@@ -295,8 +359,12 @@ def dispatch(payload):
             if end > now.date() or not 0 <= (end - start).days < 90:
                 raise ValueError("Choose a date range of up to 90 days ending today or earlier.")
             preview = plan(config, start, end, now)
+            if preview["config"] != config:
+                save_state("settings", preview["config"])
             save_state("preview", preview)
-            return {key: preview[key] for key in ("entries", "existing", "issues", "excluded", "token", "root")}
+            reply = {key: preview[key] for key in ("entries", "existing", "issues", "excluded", "shorts",
+                                                   "pinned", "token", "root")}
+            return dict(reply, channels=preview["config"]["channels"])
         if action == "apply":
             preview = read_state("preview")
             if (not preview or preview["token"] != payload["token"] or preview["config"] != config
@@ -308,31 +376,40 @@ def dispatch(payload):
         raise ValueError("Unknown action.")
 
 
-def scheduled():
-    config = read_state("settings", DEFAULTS)
-    if not config["enabled"] or datetime.now().strftime("%H:%M") != config["time"]:
-        return
+def scheduled(now=None):
+    """Run once a day, at the first hourly timer check at or after the configured time."""
+    now = now or datetime.now()
+    if not pending(settings(), now):
+        return None
     with lock():
-        now = datetime.now().astimezone()
-        config = read_state("settings", DEFAULTS)
+        config = settings()
+        moment = pending(config, now)
+        if not moment:
+            return None
+        save_state("scheduled-day", moment.date().isoformat())
         today = now.date()
-        if (not config["enabled"] or now.strftime("%H:%M") != config["time"]
-                or read_state("scheduled-day") == today.isoformat()):
-            return
-        save_state("scheduled-day", today.isoformat())
         try:
-            preview = plan(config, today - timedelta(days=config["days"] - 1), today, now)
-            apply(config, preview, "Scheduled")
+            preview = plan(config, today - timedelta(days=config["days"] - 1), today, now.astimezone())
+            if preview["config"] != config:
+                save_state("settings", preview["config"])
+            return apply(preview["config"], preview, "Scheduled")
         except (ValueError, OSError, KeyError) as error:
-            save_state("last", dict(finished=now.isoformat(timespec="seconds"), mode="Scheduled",
-                                    issues=[str(error)]))
+            save_state("last", dict(finished=now.astimezone().isoformat(timespec="seconds"), mode="Scheduled",
+                                    failed=True, issues=[str(error)]))
+            raise
 
 
 if __name__ == "__main__":
     os.umask(0o022)
     try:
         if sys.argv[1:] == ["scheduled"]:
-            scheduled()
+            last = scheduled()
+            if last:
+                # A summary for the journal, which the Logs page reads.
+                print(f"YouTube shortcuts: {last['created']} created, {last['existing']} already present, "
+                      f"{len(last['issues'])} issues")
+                for issue in last["issues"][:20]:
+                    print(issue)
         else:
             print(json.dumps({"result": dispatch(json.loads(sys.stdin.readline(262144)))}, ensure_ascii=False))
     except (ValueError, OSError, KeyError, TypeError) as error:
