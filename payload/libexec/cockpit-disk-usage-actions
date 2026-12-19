@@ -1,14 +1,64 @@
-import argparse
+"""Delete media files for the Media Manager pages, after safety checks.
+
+  delete PATH FINGERPRINT   delete one file (Encode and Deduplication pages); prints "Deleted PATH."
+  delete-group              delete duplicate copies while keeping at least one. Reads one JSON line:
+                            {"keep": [{"path", "fingerprint"}...], "delete": [{"path", "fingerprint"}...]}
+                            and prints {"results": [{"path", "deleted", "message"}...]}.
+
+A file is deleted only when it is inside a library or downloads folder set in Settings that is
+available, is not in an excluded folder, is not reached through a symbolic link, is unchanged since
+the page listed it, has no queued or running encode and, in a downloads folder, is not part of a
+torrent in qBittorrent's queue. delete-group deletes nothing unless a file to keep is still there,
+unchanged, and checks that again before each deletion. Errors go to standard error with exit status 1.
+"""
+
 from contextlib import closing
+import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
+import subprocess
 import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cockpit-disk-usage-queue"))
 import site_config  # noqa: E402  (the shared, root-owned configuration reader)
+import deduplication  # noqa: E402  (the qBittorrent queue lookup)
+
+FINGERPRINT = re.compile(r"\d+(?::\d+){4}")
+MAX_REQUEST = 1024 * 1024
+MAX_FILES = 1000
+SEEDING = "Still in qBittorrent: remove the torrent on the qBittorrent page first."
+UNCHECKED = "Could not check qBittorrent, so files in a downloads folder are not deleted. Try again later."
+NOTHING_KEPT = "No file to keep is still there unchanged, so this copy was not deleted. Rescan before trying again."
+
+
+def queued_torrent_files():
+    """Every file in qBittorrent's queue, or None when no connection is saved. Tests replace this."""
+    return deduplication.torrent_files()
+
+
+class Torrents:
+    """qBittorrent's queue, looked up at most once, and only when a file in a downloads folder needs it."""
+
+    def __init__(self):
+        self.looked_up = False
+        self.files = None
+        self.error = None
+
+    def check(self, source):
+        if not self.looked_up:
+            self.looked_up = True
+            try:
+                self.files = queued_torrent_files()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+                self.error = UNCHECKED
+        if self.error:
+            raise ValueError(self.error)
+        if self.files is not None and source in self.files:
+            raise ValueError(SEEDING)
 
 
 def checked_file(source, parent_fd, expected):
@@ -20,45 +70,129 @@ def checked_file(source, parent_fd, expected):
         raise ValueError("The selected file changed. Rescan before trying again.")
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("delete",))
-    parser.add_argument("path", type=Path)
-    parser.add_argument("fingerprint")
-    args = parser.parse_args()
-
+def check_location(source):
+    """Refuse paths outside the configured folders, in excluded folders, or reached through a link."""
+    if not source.is_absolute() or source.name in ("", "..") or "\x00" in str(source):
+        raise ValueError("The selected path changed or contains a symbolic link.")
     try:
-        source = args.path
-        if not source.is_absolute() or source.parent.resolve(strict=True) != source.parent:
+        if source.parent.resolve(strict=True) != source.parent:
             raise ValueError("The selected path changed or contains a symbolic link.")
-        if site_config.is_excluded(source):
-            raise ValueError("This file is in an excluded folder and cannot be changed here.")
+    except (FileNotFoundError, NotADirectoryError):
+        raise ValueError("The selected file is no longer there. Rescan before trying again.") from None
+    if not site_config.managed(source):
+        raise ValueError("This file is not in a library or downloads folder set in Settings, or that folder is unavailable.")
+    if site_config.is_excluded(source):
+        raise ValueError("This file is in an excluded folder and cannot be changed here.")
+
+
+def unchanged(source, fingerprint):
+    """True when source passes the location checks and still has exactly this fingerprint."""
+    try:
+        check_location(source)
         parent_fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"
-            if not queue.exists():
-                # No encode queue has been created, so no encode can be using the file.
-                checked_file(source, parent_fd, args.fingerprint)
-                os.unlink(source.name, dir_fd=parent_fd)
-                print(f"Deleted {source}.")
-                return 0
-            with closing(sqlite3.connect(f"{queue.as_uri()}?mode=rw", uri=True)) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").fetchone() and \
-                        db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN ('queued', 'running', 'cancelling')",
-                                   (str(source),)).fetchone():
-                    raise ValueError("Cancel this file's queued or running encode before deleting it.")
-                checked_file(source, parent_fd, args.fingerprint)
-                os.unlink(source.name, dir_fd=parent_fd)
-                print(f"Deleted {source}.")
-                return 0
+            checked_file(source, parent_fd, fingerprint)
         finally:
             os.close(parent_fd)
+        return True
+    except (OSError, ValueError):
+        return False
 
+
+def delete(source, fingerprint, torrents, still_kept=None):
+    """Delete one file after every check. still_kept, when given, is called just before the file is removed."""
+    check_location(source)
+    if site_config.in_downloads(source):
+        torrents.check(source)
+    parent_fd = os.open(source.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"
+        if not queue.exists():
+            # No encode queue has been created, so no encode can be using the file.
+            if still_kept:
+                still_kept()
+            checked_file(source, parent_fd, fingerprint)
+            os.unlink(source.name, dir_fd=parent_fd)
+            return
+        with closing(sqlite3.connect(f"{queue.as_uri()}?mode=rw", uri=True)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").fetchone() and \
+                    db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN ('queued', 'running', 'cancelling')",
+                               (str(source),)).fetchone():
+                raise ValueError("Cancel this file's queued or running encode before deleting it.")
+            if still_kept:
+                still_kept()
+            checked_file(source, parent_fd, fingerprint)
+            os.unlink(source.name, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def parse_group(line):
+    """Validate a delete-group request: lists of {path, fingerprint}, nothing listed twice."""
+    if len(line) > MAX_REQUEST:
+        raise ValueError("Request too large.")
+    request = json.loads(line)
+    if not isinstance(request, dict) or set(request) != {"keep", "delete"}:
+        raise ValueError("Invalid request.")
+    lists = {}
+    for key in ("keep", "delete"):
+        items = request[key]
+        if not isinstance(items, list) or not 1 <= len(items) <= MAX_FILES:
+            raise ValueError("Keep at least one file in the group and choose at least one copy to delete.")
+        for item in items:
+            if not isinstance(item, dict) or set(item) != {"path", "fingerprint"} \
+                    or not isinstance(item["path"], str) or not 0 < len(item["path"]) <= 4096 \
+                    or not isinstance(item["fingerprint"], str) or not FINGERPRINT.fullmatch(item["fingerprint"]):
+                raise ValueError("Invalid request.")
+        lists[key] = [(Path(item["path"]), item["fingerprint"]) for item in items]
+    paths = [path for path, _ in lists["keep"] + lists["delete"]]
+    if len(set(paths)) != len(paths):
+        raise ValueError("A file is listed twice in the request.")
+    return lists["keep"], lists["delete"]
+
+
+def delete_group(keep, remove, torrents=None):
+    """Delete the copies in remove one by one, only while a file in keep is still there unchanged."""
+    torrents = torrents or Torrents()
+
+    def still_kept():
+        if not any(unchanged(path, fingerprint) for path, fingerprint in keep):
+            raise ValueError(NOTHING_KEPT)
+
+    try:
+        still_kept()
+    except ValueError:
+        raise ValueError("None of the files to keep is still there unchanged, so nothing was deleted. "
+                         "Rescan before trying again.") from None
+    results = []
+    for source, fingerprint in remove:
+        try:
+            delete(source, fingerprint, torrents, still_kept)
+            results.append({"path": str(source), "deleted": True, "message": f"Deleted {source}."})
+        except (OSError, ValueError, sqlite3.Error) as error:
+            results.append({"path": str(source), "deleted": False, "message": str(error)})
+    return {"results": results}
+
+
+def main(args):
+    try:
+        if len(args) == 3 and args[0] == "delete":
+            if not FINGERPRINT.fullmatch(args[2]):
+                raise ValueError("The selected file changed. Rescan before trying again.")
+            source = Path(args[1])
+            delete(source, args[2], Torrents())
+            print(f"Deleted {source}.")
+            return 0
+        if args == ["delete-group"]:
+            keep, remove = parse_group(sys.stdin.buffer.readline(MAX_REQUEST + 1))
+            print(json.dumps(delete_group(keep, remove)))
+            return 0
+        raise ValueError("Usage: cockpit-disk-usage-actions delete PATH FINGERPRINT | delete-group")
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
