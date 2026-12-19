@@ -265,7 +265,11 @@ def is_picture(stream):
             and tags.get("duration") == "00:00:00.000000000")
 
 
-def technical(path, size, command):
+def media_facts(path, size, command):
+    """The probed facts the technical tag is built from (see technical() and rename_tags).
+
+    Raises the same errors as technical(): one video stream and at least one audio stream are
+    needed, and the default audio track (else the first) is the primary one."""
     executable, cwd = command
     result = subprocess.run(
         [executable, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
@@ -303,10 +307,26 @@ def technical(path, size, command):
     video_codec = VIDEO_CODECS.get(video_name, video_name.upper())
     if video_name == "mpeg4" and stream.get("codec_tag_string", "").lower() == "xvid":
         video_codec = "XviD"
-    transfer = stream.get("color_transfer")
-    video_codec += {"smpte2084": " HDR", "arib-std-b67": " HLG"}.get(transfer, "")
-    audio_codec = AUDIO_CODECS.get(audio_name, audio_name.upper())
-    return f"[{resolution}p-{video_codec}-{audio_codec}-{size * 8 / duration / 1e6:.1f}Mbps]"
+    channels = primary.get("channels")
+    return {
+        "resolution": resolution,
+        "videoCodec": video_codec,
+        "transfer": stream.get("color_transfer"),
+        "sideData": " ".join(str(item.get("side_data_type", ""))
+                             for item in stream.get("side_data_list", [])).lower(),
+        "audioCodec": AUDIO_CODECS.get(audio_name, audio_name.upper()),
+        "audioName": audio_name,
+        "audioProfile": str(primary.get("profile") or ""),
+        "channels": channels if isinstance(channels, int) and channels > 0 else None,
+        "channelLayout": str(primary.get("channel_layout") or ""),
+        "bitrate": size * 8 / duration,
+    }
+
+
+def technical(path, size, command):
+    facts = media_facts(path, size, command)
+    video_codec = facts["videoCodec"] + {"smpte2084": " HDR", "arib-std-b67": " HLG"}.get(facts["transfer"], "")
+    return f"[{facts['resolution']}p-{video_codec}-{facts['audioCodec']}-{facts['bitrate'] / 1e6:.1f}Mbps]"
 
 
 def sidecar_owners(videos, sidecars):
