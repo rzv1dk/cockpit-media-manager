@@ -65,11 +65,25 @@ with tempfile.TemporaryDirectory() as folder:
         "eac3": video("eac3.mkv", "1280x720", "libx264", "eac3", ("-ac", "2")),
         "pq": video("pq.mkv", "3840x2160", "libx265", "aac",
                     ("-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-                     "-colorspace", "bt2020nc", "-x265-params", "log-level=error"), "0.3"),
+                     "-colorspace", "bt2020nc",
+                     "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"), "0.3"),
         "hlg": video("hlg.mkv", "1280x720", "libx265", "aac",
                      ("-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67",
-                      "-colorspace", "bt2020nc", "-x265-params", "log-level=error"), "0.3"),
+                      "-colorspace", "bt2020nc",
+                      "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc"), "0.3"),
     }
+
+    # Some FFmpeg builds don't record the HDR transfer in a generated file. Then the real-file HDR
+    # checks can't run here (the canned ffprobe output below still covers HDR detection).
+    def transfer(path):
+        import json, subprocess
+        data = json.loads(subprocess.run([probe[0], "-v", "error", "-select_streams", "v:0", "-show_streams",
+                                          "-of", "json", str(path)], cwd=probe[1], capture_output=True,
+                                         text=True, check=True).stdout)
+        return data["streams"][0].get("color_transfer")
+    real_hdr = transfer(files["pq"]) == "smpte2084" and transfer(files["hlg"]) == "arib-std-b67"
+    if not real_hdr:
+        print("Note: this FFmpeg didn't mark the generated HDR files, so the real-file HDR checks are skipped.")
 
     # The defaults give exactly the tag earlier versions gave, SDR and HDR alike.
     for key, path in files.items():
@@ -81,8 +95,9 @@ with tempfile.TemporaryDirectory() as folder:
         assert rename_options.validate({})["technical"] == defaults
     assert tag(files["avc"])[0].startswith("[1080p-AVC-AAC-") and tag(files["avc"])[0].endswith("Mbps]")
     assert tag(files["xvid"])[0].startswith("[240p-XviD-AC3-")
-    assert tag(files["pq"])[0].startswith("[2160p-HEVC HDR-AAC-"), tag(files["pq"])[0]
-    assert tag(files["hlg"])[0].startswith("[720p-HEVC HLG-AAC-"), tag(files["hlg"])[0]
+    if real_hdr:
+        assert tag(files["pq"])[0].startswith("[2160p-HEVC HDR-AAC-"), tag(files["pq"])[0]
+        assert tag(files["hlg"])[0].startswith("[720p-HEVC HLG-AAC-"), tag(files["hlg"])[0]
 
     # Fields: the old four as before, plus {hdr} ("SDR" without HDR) and {audioChannels}.
     assert rename_tags.FIELDS == {"technical", "resolution", "videoCodec", "audioCodec", "bitrate", "hdr", "audioChannels"}
@@ -92,17 +107,19 @@ with tempfile.TemporaryDirectory() as folder:
     assert all(fields.values()), "no field is empty, so a template using any of them is not refused"
     _, fields = tag(files["xvid"])
     assert fields["audioChannels"] == "5.1" and fields["videoCodec"] == "XviD"
-    _, fields = tag(files["pq"])
-    assert fields["hdr"] == "HDR10" and fields["videoCodec"] == "HEVC HDR"
-    _, fields = tag(files["hlg"])
-    assert fields["hdr"] == "HLG" and fields["videoCodec"] == "HEVC HLG"
+    if real_hdr:
+        _, fields = tag(files["pq"])
+        assert fields["hdr"] == "HDR10" and fields["videoCodec"] == "HEVC HDR"
+        _, fields = tag(files["hlg"])
+        assert fields["hdr"] == "HLG" and fields["videoCodec"] == "HEVC HLG"
     assert tag(files["eac3"])[1]["audioChannels"] == "2.0" and tag(files["eac3"])[1]["audioCodec"] == "EAC3"
 
     # Parts: choose and order.
     every = ["resolution", "hdr", "videoCodec", "audioCodec", "audioChannels", "bitrate"]
-    text, fields = tag(files["pq"], {"parts": every, "hdrStyle": "part"})
-    assert text == f"[2160p-HDR10-HEVC-AAC-1.0-{fields['bitrate']}]", text
-    assert fields["videoCodec"] == "HEVC", "the HDR type is not added to the codec when it is its own part"
+    if real_hdr:
+        text, fields = tag(files["pq"], {"parts": every, "hdrStyle": "part"})
+        assert text == f"[2160p-HDR10-HEVC-AAC-1.0-{fields['bitrate']}]", text
+        assert fields["videoCodec"] == "HEVC", "the HDR type is not added to the codec when it is its own part"
     text, fields = tag(files["xvid"], {"parts": ["audioChannels", "audioCodec", "resolution"]})
     assert text == "[5.1-AC3-240p]", text
     # An SDR file has no HDR part in the tag, but {hdr} is still "SDR".
@@ -111,8 +128,9 @@ with tempfile.TemporaryDirectory() as folder:
     # Nothing to show: an empty tag, so a template using {technical} is refused as unverified.
     assert tag(files["avc"], {"parts": ["hdr"], "hdrStyle": "part"})[0] == ""
     # HDR off: no HDR anywhere in the tag.
-    text, fields = tag(files["pq"], {"hdrStyle": "off"})
-    assert text.startswith("[2160p-HEVC-AAC-") and fields["videoCodec"] == "HEVC" and fields["hdr"] == "HDR10"
+    if real_hdr:
+        text, fields = tag(files["pq"], {"hdrStyle": "off"})
+        assert text.startswith("[2160p-HEVC-AAC-") and fields["videoCodec"] == "HEVC" and fields["hdr"] == "HDR10"
 
     # Brackets and separators.
     parts = {"parts": ["resolution", "videoCodec", "audioCodec"]}
@@ -124,7 +142,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     # Resolution style: 4K only changes 2160p.
     text, fields = tag(files["pq"], {"resolutionStyle": "4K"})
-    assert text.startswith("[4K-HEVC HDR-") and fields["resolution"] == "4K"
+    assert text.startswith("[4K-HEVC HDR-" if real_hdr else "[4K-HEVC-") and fields["resolution"] == "4K"
     assert tag(files["avc"], {"resolutionStyle": "4K"})[1]["resolution"] == "1080p"
 
     # Bitrate unit: whole kilobits per second.
