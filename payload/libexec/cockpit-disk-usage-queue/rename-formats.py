@@ -405,7 +405,18 @@ def undo(request):
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("The undo record for this rename is not a regular file.")
     paths = [Path(path) for move in entry.get("moves", []) for path in move[:2]]
-    if not paths or any(site_config.library_of(path) is None or not site_config.available(site_config.library_of(path)[0])
+    if not paths:
+        raise ValueError("These files are no longer in an available library.")
+    # The journal names its own root, and undo moves files anywhere below it: that root must be in a
+    # library too, so an altered journal can't move files outside the libraries set in Settings.
+    try:
+        with journal.open() as handle:
+            journal_root = json.loads(handle.readline(65536))["root"]
+        paths.append(Path(journal_root))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("The undo record for this rename could not be read.") from None
+    if any(not path.is_absolute() or ".." in path.parts
+                        or site_config.library_of(path) is None or not site_config.available(site_config.library_of(path)[0])
                         or site_config.in_downloads(path) for path in paths):
         raise ValueError("These files are no longer in an available library.")
     output, problems = io.StringIO(), io.StringIO()

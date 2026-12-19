@@ -119,6 +119,25 @@ with tempfile.TemporaryDirectory() as folder:
     assert str(paths[0]) in result["kept"][0]
     assert not Path(three["backup"]).exists() and Path(one["backup"]).exists()
 
+    # Restore brings an original back only from the rollback folder beside the video: an altered record
+    # naming another file is refused, and that file stays where it is.
+    outside = base / "home/private.mkv"
+    outside.write_bytes(b"not part of any library")
+    forged = {**one, "id": "forged1", "backup": str(outside), "original": audio.identity(outside),
+              "replacement": audio.identity(paths[0])}
+    audio.journal(forged)
+    refused({"action": "restore", "id": "forged1"}, "expected rollback folder")
+    assert outside.read_bytes() == b"not part of any library" and paths[0].read_bytes().endswith(b"changed")
+    # A genuine record still restores.
+    fresh = films / "Four (2004)/Four (2004).mkv"
+    fresh.parent.mkdir()
+    video(fresh)
+    preview = call({"action": "scan", "folders": [str(fresh.parent)], "keep": "English"})
+    audio.replace(preview["entries"][0], preview["keep"], codes)
+    four = {row["path"]: row for row in call({"action": "history"})}[str(fresh)]
+    assert call({"action": "restore", "id": four["id"]}) == {"path": str(fresh)}
+    assert not Path(four["backup"]).exists() and fresh.exists()
+
     # Records from before "at" was saved use the copy's change time as its age.
     legacy = {key: value for key, value in one.items() if key not in ("at", "keptSince", "originalSize")}
     assert abs(audio.kept_since(legacy) - time.time()) < 120

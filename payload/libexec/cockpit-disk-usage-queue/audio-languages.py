@@ -617,6 +617,10 @@ def restore(key):
     source, saved = Path(row["path"]), Path(row["backup"])
     config = configuration()
     layout(library_for(source, config)["path"], source, config)
+    # The original comes back only from the rollback folder beside the video (as delete_original
+    # checks), so an altered record can't move another file into the library.
+    if saved.parent != source.parent / ORIGINALS or saved.name.startswith("."):
+        raise ValueError("The original is not in the expected rollback folder.")
     if downloads(row) and torrent_checks([row])[row["path"]] != "clear":
         raise ValueError("Downloads must be verified clear of the torrent queue before restoring.")
     with closing(encode_database()) as db, db:

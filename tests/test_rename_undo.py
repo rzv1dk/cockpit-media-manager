@@ -136,6 +136,28 @@ with tempfile.TemporaryDirectory() as folder:
     Path(moves[0][1]).rename(original)
     Path(moves[1][1]).rename(sidecar)
 
+    # An altered undo record can't move files outside the libraries: its root must be in one. Here a file
+    # outside every library would be "restored" into the movie folder.
+    ident, moves = scan_and_apply()
+    journal = naming.journal_folder() / f"{ident}.jsonl"
+    genuine = journal.read_text()
+    outside = base / "private.txt"
+    outside.write_text("not media")
+    info = outside.lstat()
+    forged = movie_folder / "copied-out.txt"
+    journal.write_text(json.dumps({"version": naming.RELOCATE, "root": str(base)}) + "\n" + json.dumps(
+        {"moves": [[str(forged), str(outside), [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]]],
+         "created": [], "removed": []}) + "\n")
+    refused({"action": "undo", "id": ident}, "no longer in an available library")
+    assert outside.exists() and not forged.exists(), "nothing outside a library is moved"
+    journal.write_text(json.dumps({"version": 1, "root": "/"}) + "\n" + genuine.split("\n", 1)[1])
+    refused({"action": "undo", "id": ident}, "no longer in an available library")
+    journal.write_text("not json\n")
+    refused({"action": "undo", "id": ident}, "could not be read")
+    journal.write_text(genuine)
+    assert call({"action": "undo", "id": ident})["restored"] == 2 and original.exists() and sidecar.exists()
+    outside.unlink()
+
     # A single file's Rename button adds its rename to the same list, and it undoes the same way.
     fingerprint = ":".join(map(str, encode_queue.encoder.fingerprint(original)))
     # The helper's own process would read the system configuration, so run its main() here.
