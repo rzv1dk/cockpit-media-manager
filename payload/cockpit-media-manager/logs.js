@@ -7,6 +7,9 @@ const search = document.getElementById("log-search");
 const detail = document.getElementById("log-detail");
 let entries = [];
 let zone = "";
+let shown = 0;  // which Details request is current, so a slow earlier one can't replace a later one
+/* Change records are root-only: read them with administrative access when it is on, as the signed-in user otherwise. */
+const READ = { err: "message", superuser: "try" };
 
 function cell(text, className) {
     const td = document.createElement("td");
@@ -19,11 +22,17 @@ function draw() {
     const list = entries.filter(e => !q || `${e.title} ${e.message}`.toLowerCase().includes(q));
     if (!list.length) {
         const tr = document.createElement("tr");
-        tr.append(cell("Nothing in this time range.", "empty"));
+        tr.append(cell(entries.length ? "Nothing matches the search." : "Nothing in this time range.", "empty"));
         tr.firstChild.colSpan = 4;
         rows.replaceChildren(tr);
         return;
     }
+    const more = list.length > 500 ? [(() => {
+        const tr = document.createElement("tr");
+        tr.append(cell(`Showing the newest 500 of ${list.length}. Choose a shorter time or search to narrow them.`, "empty"));
+        tr.firstChild.colSpan = 4;
+        return tr;
+    })()] : [];
     rows.replaceChildren(...list.slice(0, 500).map(e => {
         const tr = document.createElement("tr");
         const when = new Date(e.at * 1000).toLocaleString([], { timeZone: zone || undefined, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -46,24 +55,31 @@ function draw() {
             const button = document.createElement("button");
             button.type = "button";
             button.textContent = "Details";
+            button.setAttribute("aria-label", `Details of ${e.title}`);
             button.addEventListener("click", async () => {
+                const mine = ++shown;
                 detail.hidden = false;
                 detail.textContent = "Loading…";
-                try { detail.textContent = JSON.parse(await cockpit.spawn([...MM_ENTRY, "log", e.ref], { err: "message" })).text }
-                catch (error) { detail.textContent = error.message || String(error) }
+                let text;
+                try { text = JSON.parse(await cockpit.spawn([...MM_ENTRY, "log", e.ref], READ)).text }
+                catch (error) { text = error.message || String(error) }
+                if (mine === shown) detail.textContent = text;
             });
             act.append(button);
         }
         tr.append(cell(when, "nowrap"), type, what, act);
         return tr;
-    }));
+    }), ...more);
 }
 async function load() {
     try {
-        const reply = JSON.parse(await cockpit.spawn([...MM_ENTRY, "logs", hours.value], { err: "message" }));
-        entries = reply.entries;
+        const reply = JSON.parse(await cockpit.spawn([...MM_ENTRY, "logs", hours.value], READ));
+        entries = Array.isArray(reply.entries) ? reply.entries : [];
         zone = reply.timezone || "";
-        document.getElementById("log-zone").textContent = zone ? `Times are in the server's time zone, ${zone}.` : "";
+        document.getElementById("log-zone").textContent = [zone ? `Times are in the server's time zone, ${zone}.` : "",
+            reply.recordsHidden ? "Changes to settings are shown only with administrative access: turn it on to see them." : ""].filter(Boolean).join(" ");
+        shown++;
+        detail.hidden = true;
     } catch (error) {
         entries = [];
         rows.replaceChildren();

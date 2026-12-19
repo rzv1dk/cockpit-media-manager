@@ -64,9 +64,15 @@ const PluginUpdate = (() => {
     }
 
     async function update() {
-        if (!st.user) st.user = (await cockpit.user()).name;
+        if (st.run?.running) return;
         st.run = { output: "", running: true, ok: null };
         draw();
+        try { if (!st.user) st.user = (await cockpit.user()).name } catch (_) { /* checked below */ }
+        if (!st.user) {
+            st.run = { output: "Couldn't tell which Cockpit account is signed in, so the update didn't start. Reload the page and try again.", running: false, ok: false };
+            draw();
+            return;
+        }
         const process = cockpit.spawn([INSTALLER, "--user", st.user, "--only", opts.installer],
             { superuser: "require", err: "out", environ: ["LC_ALL=C.UTF-8"] });
         process.stream(chunk => { st.run.output += chunk; draw() });
@@ -138,7 +144,7 @@ const PluginUpdate = (() => {
                 el("div", { class: "pu-facts" },
                     el("div", {}, el("div", { class: "pu-sub" }, "Installed"), el("div", { class: "pu-v" }, `v${current}`)),
                     el("div", {}, el("div", { class: "pu-sub" }, "On GitHub"),
-                        el("div", { class: "pu-v" }, latest ? `v${latest.version}` : "—",
+                        el("div", { class: "pu-v" }, latest ? `v${latest.version}` : st.checking ? "checking" : "unknown",
                             latest ? el("span", { class: "pu-sub" }, ` · release ${latest.release ? `v${latest.release}` : "none"} · main branch ${latest.main ? `v${latest.main}` : "?"}`) : null)),
                     el("div", {}, el("div", { class: "pu-sub" }, "Status"), status)),
                 el("span", { class: "pu-spacer" }),

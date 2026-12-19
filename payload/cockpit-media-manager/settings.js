@@ -30,9 +30,10 @@ async function helper(argv, payload, { superuser = false } = {}) {
 /* A change record, with who made it (shown in Logs and in Updates > Logs). Never includes keys or passwords. */
 async function recordChange(action, details = "") {
     try {
-        const user = (await cockpit.user()).name;
+        // The helper works out who made the change on the server; this name is only its last resort.
+        const user = await cockpit.user().then(u => u.name || "", () => "");
         const process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "record"],
-            { superuser: "require", err: "message", environ: [`COCKPIT_MEDIA_MANAGER_USER=${user}`] });
+            { superuser: "require", err: "message", environ: user ? [`COCKPIT_MEDIA_MANAGER_USER=${user}`] : [] });
         process.input(JSON.stringify({ action, details }));
         await process;
     } catch (_) { /* a missing record never blocks the change */ }
