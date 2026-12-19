@@ -39,6 +39,7 @@ jobs:
           python3 tests/test_tvshows.py
           python3 tests/test_tvshows_services.py
           python3 tests/test_encode_queue.py
+          python3 tests/test_youtube.py
           python3 tests/test_install.py
           cmp VERSION payload/VERSION  # the version, in one place for the Overview's check and in the release archive
           shellcheck install.sh package-release
