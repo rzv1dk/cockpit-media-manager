@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     def scan_and_apply():
         preview = call({"action": "scan", "formats": formats.DEFAULTS, "libraries": [str(films)]})
-        assert len(preview["entries"]) == 1, preview
+        assert len(preview["entries"]) == 1 and preview["entries"][0]["folder"] is None, preview
         result = call({"action": "apply", "revision": preview["revision"], "ids": [preview["entries"][0]["id"]]})
         outcome = result["outcomes"][0]
         assert outcome.get("journal") and outcome["undo"] is True, outcome

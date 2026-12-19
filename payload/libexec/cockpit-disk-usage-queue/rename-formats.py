@@ -242,7 +242,7 @@ def scan(request):
         emit({"progress": "Loading matching titles and episode details from Emby…"})
         mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
         try:
-            names = naming.emby_names(naming.emby_items(config["embyUrl"], token), wanted, mappings)
+            names = naming.emby_names(list(naming.emby_items(config["embyUrl"], token)), wanted, mappings)
         except (OSError, RuntimeError, ValueError):
             raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
     # Look FFprobe up once, and stop with a clear message rather than skipping every video.
@@ -260,21 +260,35 @@ def scan(request):
                 moves = group(source, root, kind, templates[kind], values, ownership, probe, options)
                 if moves:
                     candidates.append({"source": str(source), "root": str(root), "kind": kind,
-                                       "values": values, "moves": records(moves)})
+                                       "values": values, "moves": records(moves),
+                                       "folder": rename_folders.describe(source, moves, root)})
             except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
                 reason = str(error) if isinstance(error, ValueError) else "File could not be read or probed."
                 skipped[reason] += 1
     destinations = Counter(move[1] for item in candidates for move in item["moves"])
-    preview = {}
-    visible = []
+    unique = []
     for item in candidates:
         if any(destinations[move[1]] > 1 for move in item["moves"]):
             skipped["Two videos or sidecars would receive the same name."] += 1
-            continue
+        else:
+            unique.append(item)
+    candidates = unique
+    # A folder that every proposed move leaves is removed once it is empty (with tidy on).
+    leaving = {Path(move[0]) for item in candidates for move in item["moves"]}
+    preview = {}
+    visible = []
+    for item in candidates:
+        folder = item.pop("folder")
+        if folder and options["folders"]["tidy"] and folder["from"]:
+            old = Path(item["source"]).parent
+            if rename_folders.leaves_empty(old, leaving):
+                folder["removes"] = folder["from"]
+            else:
+                folder["notes"].append(f"Other files in {folder['from']} stay there, so it is kept.")
         identity = secrets.token_hex(12)
         preview[identity] = item
         visible.append({"id": identity, "source": item["source"],
-                        "moves": [move[:2] for move in item["moves"]]})
+                        "moves": [move[:2] for move in item["moves"]], "folder": folder})
     revision = secrets.token_hex(12)
     write(PREVIEW, {"revision": revision, "formats": templates, "options": options, "entries": preview})
     return {"revision": revision, "checked": checked, "entries": visible, "skipped": dict(skipped)}
@@ -302,13 +316,19 @@ def apply(request):
                 if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN (?, ?, ?)",
                               (str(source), *queue.ACTIVE)).fetchone():
                     raise ValueError("This video has an active or queued encode.")
+                options = rename_options.validate(preview.get("options"))
                 moves = group(source, root, kind, preview["formats"][kind], item["values"], probe=probe,
-                              options=rename_options.validate(preview.get("options")))
+                              options=options)
                 if not moves or records(moves) != item["moves"]:
                     raise ValueError("The rename plan changed. Scan again before applying.")
-                with naming.open_journal(source.parent, None) as journal:
-                    naming.write_journal(journal, item["moves"])
-                    naming.apply_group(moves, rename)
+                if any(move.source.parent != move.target.parent for move in moves):
+                    # Moving into another folder: journal version 4 records the folders made and removed.
+                    with naming.open_journal(root, None, version=naming.RELOCATE) as journal:
+                        naming.apply_relocation(journal, moves, root, rename, options["folders"]["tidy"])
+                else:
+                    with naming.open_journal(source.parent, None) as journal:
+                        naming.write_journal(journal, item["moves"])
+                        naming.apply_group(moves, rename)
                 outcomes.append({"id": identity, "journal": Path(journal.name).stem,
                                  "undo": naming.remember_applied(journal.name, item["moves"], "batch")})
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
@@ -337,6 +357,11 @@ def undo_problem(lines):
         reason = f"another file now has the previous name {name()}"
     elif "renamed file changed" in text or "file changed since" in text:
         reason = f"{name()} was changed, moved or replaced after the rename"
+    elif "now holds other files" in text:
+        reason = (f"a folder this rename created now holds other files, such as {name()}. "
+                  "Undo later renames into that folder first")
+    elif "created folder was replaced" in text:
+        reason = "a folder this rename created was replaced"
     elif "No such file or directory" in text:
         reason = "a renamed file is no longer there"
     elif "excluded" in text:
