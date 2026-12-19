@@ -32,7 +32,7 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from urllib.request import Request
 
 HERE = Path(__file__).resolve().parent
@@ -288,8 +288,13 @@ class Services:
             return "magnet", magnet
         url = release.get("downloadUrl")
         server, _ = self.prowlarr
-        if not isinstance(url, str) or urlsplit(url).netloc != urlsplit(server).netloc:
+        # Prowlarr's link carries its API key: fetch it only from the saved server, and only over
+        # HTTPS (a link Prowlarr wrote as http:// for the same server and port is fetched as https://).
+        parts = urlsplit(url) if isinstance(url, str) and len(url) <= 8192 else None
+        if (not parts or parts.scheme not in ("http", "https") or parts.netloc != urlsplit(server).netloc
+                or re.search(r"[\x00-\x20\x7f]", url)):
             raise ValueError("Prowlarr gave no download link for this release.")
+        url = urlunsplit(("https", *parts[1:]))
         try:
             import ssl
             from urllib.request import HTTPSHandler, ProxyHandler, build_opener
@@ -541,23 +546,51 @@ def info_hash(kind, value):
     return hashlib.sha1(value[span[0]:span[1]]).hexdigest() if span else None
 
 
+BENCODE_DEPTH = 64  # lists and dictionaries nested deeper than this are refused
+BENCODE_INTEGER = re.compile(rb"-?\d{1,20}")
+BENCODE_LENGTH = re.compile(rb"\d{1,10}")
+
+
 def bencode_info_span(data):
+    """Where the top-level "info" value of a .torrent starts and ends, or None. The .torrent comes
+    from an indexer through Prowlarr, so it is read without recursion, and every length and
+    integer is checked: each step moves forward, so no input can loop or nest without end."""
     def skip(i):
-        c = data[i:i + 1]
-        if c == b"i":
-            return data.index(b"e", i) + 1
-        if c in (b"l", b"d"):
-            i += 1
-            while data[i:i + 1] != b"e":
-                i = skip(i)
-            return i + 1
-        colon = data.index(b":", i)
-        return colon + 1 + int(data[i:colon])
+        depth = 0
+        while True:
+            c = data[i:i + 1]
+            if c in (b"l", b"d"):
+                depth += 1
+                if depth > BENCODE_DEPTH:
+                    raise ValueError("nested too deeply")
+                i += 1
+                continue
+            if c == b"e" and depth:
+                depth -= 1
+                i += 1
+            elif c == b"i":
+                end = data.index(b"e", i + 1)
+                if not BENCODE_INTEGER.fullmatch(data[i + 1:end]):
+                    raise ValueError("invalid integer")
+                i = end + 1
+            elif c.isdigit():
+                colon = data.index(b":", i)
+                if not BENCODE_LENGTH.fullmatch(data[i:colon]):
+                    raise ValueError("invalid length")
+                i = colon + 1 + int(data[i:colon])
+                if i > len(data):
+                    raise ValueError("string runs past the end")
+            else:
+                raise ValueError("unexpected byte")
+            if not depth:
+                return i
     try:
         if data[:1] != b"d":
             return None
         i = 1
         while data[i:i + 1] != b"e":
+            if not data[i:i + 1].isdigit():
+                return None  # dictionary keys are strings
             key_end = skip(i)
             key = data[data.index(b":", i) + 1:key_end]
             value_end = skip(key_end)

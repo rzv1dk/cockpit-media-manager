@@ -87,6 +87,52 @@ info = b"d6:lengthi5e4:name3:abc12:piece lengthi16384e6:pieces20:" + b"x" * 20 +
 torrent = b"d8:announce3:url4:info" + info + b"e"
 assert tv.info_hash("torrent", torrent) == hashlib.sha1(info).hexdigest()
 assert tv.info_hash("torrent", b"d4:junki1ee") is None
+# A hostile .torrent from an indexer: refused quickly, never looping, recursing or reading past the end.
+started = time.monotonic()
+for hostile in (b"d1:a-3:xxxe", b"d1:a+3:xxxe", b"d1:a 3:xxxe", b"d1:a1_0:xxxe", b"d4:infol" + b"l" * 100000,
+                b"d4:info" + b"d" * 100000, b"d" + b"l" * 100000, b"d4:info99:short", b"d4:infoi1x2e",
+                b"di1e4:infoe", b"d4:info", b"d4:info" + b"9" * 5000 + b":x", b"d4:infoi" + b"9" * 5000 + b"e"):
+    assert tv.info_hash("torrent", hostile) is None, hostile[:20]
+assert time.monotonic() - started < 5, "hostile .torrent files are refused quickly"
+deep = b"d4:info" + b"l" * tv.BENCODE_DEPTH + b"e" * tv.BENCODE_DEPTH + b"e"
+assert tv.info_hash("torrent", deep) == hashlib.sha1(b"l" * tv.BENCODE_DEPTH + b"e" * tv.BENCODE_DEPTH).hexdigest()
+
+
+# The .torrent link Prowlarr gives carries its API key: only the saved Prowlarr server is asked, over HTTPS.
+class Opened(Exception):
+    pass
+
+
+def opened_url(link, server="https://prowlarr.test:9696"):
+    import urllib.request
+    services = object.__new__(tv.Services)
+    services.prowlarr = (server, "0" * 32)
+    services.pr = type("pr", (), {"SERVER_CERT": Path(folder.name) / "no-cert.pem", "NoRedirect": urllib.request.HTTPRedirectHandler})
+    real = urllib.request.build_opener
+
+    class Opener:
+        def open(self, request, timeout):
+            raise Opened(request.full_url)
+    urllib.request.build_opener = lambda *handlers: Opener()
+    try:
+        services.fetch_torrent({"downloadUrl": link})
+    except Opened as sent:
+        return str(sent)
+    except ValueError:
+        return None
+    finally:
+        urllib.request.build_opener = real
+    raise AssertionError("fetch_torrent neither fetched nor refused")
+
+
+assert opened_url("https://prowlarr.test:9696/1/download?apikey=k&link=x") == "https://prowlarr.test:9696/1/download?apikey=k&link=x"
+assert opened_url("http://prowlarr.test:9696/1/download?apikey=k") == "https://prowlarr.test:9696/1/download?apikey=k", \
+    "an http:// link to the saved server is fetched over HTTPS, so the key never travels in the clear"
+for refused in ("https://elsewhere.test:9696/1/download?apikey=k", "https://prowlarr.test/1/download",
+                "file://prowlarr.test:9696/etc/passwd", "ftp://prowlarr.test:9696/x", "https://prowlarr.test:9696/a b",
+                "https://user@prowlarr.test:9696/x", None, 42):
+    assert opened_url(refused) is None, refused
+assert opened_url("file://localhost/etc/passwd", "https://localhost") is None, "a local file is never read"
 
 
 # What to search for: a season pack when more than half the aired season is missing.
