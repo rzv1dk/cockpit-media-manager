@@ -64,9 +64,18 @@ const PluginUpdate = (() => {
     }
 
     async function update() {
-        if (!st.user) st.user = (await cockpit.user()).name;
+        if (st.run?.running) return;  // one update at a time: a second click or confirm waits for the first
         st.run = { output: "", running: true, ok: null };
         draw();
+        if (!st.user) {
+            try { st.user = (await cockpit.user())?.name || null } catch (_) { st.user = null }
+        }
+        if (!st.user) {
+            st.run.output = "Update failed: the signed-in Cockpit account could not be read, so the update was not started. Reload Cockpit and try again.";
+            st.run.ok = false; st.run.running = false;
+            draw();
+            return;
+        }
         const process = cockpit.spawn([INSTALLER, "--user", st.user, "--only", opts.installer],
             { superuser: "require", err: "out", environ: ["LC_ALL=C.UTF-8"] });
         process.stream(chunk => { st.run.output += chunk; draw() });
