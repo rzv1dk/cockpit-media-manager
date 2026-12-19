@@ -2,6 +2,8 @@
 import datetime
 import importlib.machinery
 import importlib.util
+import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -52,4 +54,50 @@ with tempfile.TemporaryDirectory() as folder:
     assert (m.LOGS / "notes.txt").exists() and (m.LOGS / "README.json").exists(), "only records are deleted"
     (m.LOGS / ".keep-days").write_text("nonsense")
     assert m.keep_days() == 90
-print("Log retention: automatic deletion of old records, Keep logs, Clear logs tests passed.")
+
+    # Who made a change comes from the server (sudo, pkexec, then the login uid); the page's name is the last resort.
+    import pwd
+    me = pwd.getpwuid(0).pw_name
+    other = next((p for p in pwd.getpwall() if p.pw_uid != 0), None)
+    loginuid = Path(folder) / "loginuid"
+    m.LOGINUID = loginuid
+    loginuid.write_text("4294967295")  # not set: ignored
+    page = {"COCKPIT_MEDIA_MANAGER_USER": "pat"}
+    assert m.change_user({"SUDO_USER": "sam", **page}, euid=0) == "sam"
+    assert m.change_user({"PKEXEC_UID": "0", **page}, euid=0) == me
+    assert m.change_user({"SUDO_USER": "sam", "PKEXEC_UID": "0"}, euid=0) == "sam", "sudo first"
+    assert m.change_user({"SUDO_USER": "sam", **page}, euid=1000) == "pat (reported by page)", "the sudo user only counts as root"
+    assert m.change_user({"PKEXEC_UID": "999999999"}, euid=0) == "an administrator", "an unknown uid names no one"
+    assert m.change_user({}, euid=0) == "an administrator"
+    assert m.change_user(page, euid=0) == "pat (reported by page)"
+    loginuid.write_text("0\n")
+    assert m.change_user(page, euid=0) == me and m.change_user(page, euid=1000) == me, "the login uid before the page's name"
+    assert m.change_user({"SUDO_USER": me, **page}, euid=0) == me
+    if other:
+        assert m.change_user({"SUDO_USER": other.pw_name}, euid=0) == f"{other.pw_name} (signed in as {me})", "a disagreement is shown"
+    loginuid.unlink()
+    assert m.change_user({"SUDO_USER": "sam\nBy: x"}, euid=0) == "an administrator", "a name with a line break is not taken from sudo"
+    long = m.change_user({"COCKPIT_MEDIA_MANAGER_USER": "a\x1b[31m" + "b" * 100}, euid=0)
+    assert len(long) <= 64 and long.endswith(" (reported by page)") and "\x1b" not in long, long
+    assert m.change_user({"COCKPIT_MEDIA_MANAGER_USER": "\t\n"}, euid=0) == "an administrator"
+
+    # A real record: the name is on the "By:" line, and an action can't add lines of its own.
+    loader.exec_module(m)  # the real record(), replaced above
+    m.LOGS, m.LOGINUID = Path(folder) / "records", loginuid
+    saved = {k: os.environ.pop(k, None) for k in ("SUDO_USER", "PKEXEC_UID", "COCKPIT_MEDIA_MANAGER_USER", "COCKPIT_MEDIA_MANAGER_LOGS")}
+    os.environ["COCKPIT_MEDIA_MANAGER_USER"] = "pat"
+    os.environ["COCKPIT_MEDIA_MANAGER_LOGS"] = str(m.LOGS)
+    try:
+        ident = m.record({"action": "saved\nBy: someone else", "details": "x"})["id"]
+    finally:
+        for key, value in saved.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
+    text = (m.LOGS / f"{ident}.log").read_text().splitlines()
+    assert text[0] == "saved By: someone else" and text[1] == "By: pat (reported by page)", text
+    assert sum(t.startswith("By:") for t in text) == 1, text
+    assert json.loads((m.LOGS / f"{ident}.json").read_text())["user"] == text[1][4:]
+    listed = m.logs(1)
+    assert listed["recordsHidden"] is False and any(e.get("ref") == ident for e in listed["entries"]), listed
+print("Log retention (automatic deletion, Keep logs, Clear logs) and change-record user tests passed.")

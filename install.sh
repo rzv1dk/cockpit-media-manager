@@ -3,6 +3,7 @@
 #
 #   sudo sh install.sh [--user NAME] [--version X.Y.Z] [--from FOLDER] [--no-deps] [--no-services]
 #   sudo sh install.sh --uninstall [--user NAME]
+#   sh install.sh --status [--user NAME]
 #
 # --user        Cockpit account that runs the background workers (default: the sudo user)
 # --version     release to install (default: the latest stable release)
@@ -10,6 +11,14 @@
 # --no-deps     do not install packages with apt
 # --no-services do not install or start the background workers
 # --uninstall   stop the workers and remove the links; releases, settings and media stay
+# --status      show the installed release and the state of the four background units
+#               for --user (default: the sudo user, else you); needs no sudo
+#
+# The background units, one set per --user:
+#   cockpit-media-encode@NAME.service   encode queue worker
+#   cockpit-media-audio@NAME.service    audio language jobs worker
+#   cockpit-media-youtube@NAME.timer    hourly YouTube shortcuts check
+#   cockpit-media-tvshows@NAME.timer    hourly TV Shows check
 #
 # Each release's files are checked against its SHA256SUMS before anything is installed.
 # Settings, credentials, queues and media are never changed by this script.
@@ -29,9 +38,14 @@ BASE="$ROOT/opt/cockpit-media-manager"
 CONFIG="$ROOT/etc/cockpit-media-manager"
 HELPER="${MM_TEST_HELPER:-$SBIN/$UPDATER}"
 
-user="${SUDO_USER:-}" version="" from="" deps=1 services=1 uninstall=0
+user="${SUDO_USER:-}" version="" from="" deps=1 services=1 uninstall=0 status=0
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+# The four background units of one user, in the order they are started.
+units_for() {
+    printf '%s\n' "cockpit-media-encode@$1.service" "cockpit-media-audio@$1.service" \
+        "cockpit-media-youtube@$1.timer" "cockpit-media-tvshows@$1.timer"
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,15 +55,23 @@ while [ $# -gt 0 ]; do
         --no-deps) deps=0 ;;
         --no-services) services=0 ;;
         --uninstall) uninstall=1 ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        --status) status=1 ;;
+        -h|--help) sed -n '/^set -eu/q;2,$p' "$0"; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
     shift
 done
 
-[ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || die "run with sudo"
+[ "$status" = 0 ] || [ "$uninstall" = 0 ] || die "choose one of --status and --uninstall"
+if [ "$status" = 1 ] && [ -z "$user" ] && [ "$(id -u)" != 0 ]; then
+    user=$(id -un)
+fi
+[ -n "$ROOT" ] || [ "$status" = 1 ] || [ "$(id -u)" = 0 ] || die "run with sudo"
 case "$user" in
     ""|root)
+        if [ "$status" = 1 ]; then
+            die "choose the Cockpit account whose background units to show with --user NAME (not root)"
+        fi
         if [ "$services" = 1 ] && [ "$uninstall" = 0 ]; then
             die "choose the Cockpit account that runs the workers with --user NAME (not root)"
         fi
@@ -77,10 +99,57 @@ link() {
     fi
 }
 
+if [ "$status" = 1 ]; then
+    # Read-only: the installed release, then each unit's enabled and active state (and a timer's last run).
+    installed=$("$HELPER" status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("installed") or "")' 2>/dev/null || true)
+    if [ -n "$installed" ]; then
+        say "Media Manager $installed is installed in $BASE."
+    else
+        say "Media Manager is not installed in $BASE."
+    fi
+    say "Background units for $user:"
+    problems=0
+    for name in $(units_for "$user"); do
+        enabled=$(systemctl is-enabled "$name" 2>/dev/null || true)
+        active=$(systemctl is-active "$name" 2>/dev/null || true)
+        [ -f "$UNITS/${name%%@*}@.${name##*.}" ] || enabled="not installed"
+        extra=""
+        case "$name" in
+            *.timer)
+                result=$(systemctl show --property=Result --value "${name%.timer}.service" 2>/dev/null || true)
+                [ -z "$result" ] || extra="  last run: $result" ;;
+        esac
+        [ "$enabled" = enabled ] && [ "$active" = active ] || problems=$((problems + 1))
+        printf '  %-40s %-14s %-10s%s\n' "$name" "${enabled:-unknown}" "${active:-unknown}" "$extra"
+    done
+    if [ "$problems" = 0 ]; then
+        say "All four are enabled and active."
+        exit 0
+    fi
+    say "$problems of the four are not enabled and active. Rerun: sudo sh install.sh --user $user --from FOLDER (or without --from)."
+    exit 3
+fi
+
 if [ "$uninstall" = 1 ]; then
-    if [ -n "$user" ]; then
-        systemctl_ disable --now "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service" \
-            "cockpit-media-youtube@$user.timer" "cockpit-media-tvshows@$user.timer" || true
+    # This user's units, and those of any other user that an earlier install enabled.
+    set --
+    seen=" "
+    for name in $( [ -z "$user" ] || units_for "$user"; for path in "$UNITS"/*.wants/cockpit-media-*@*; do [ -L "$path" ] && basename "$path"; done; true ); do
+        case "$name" in
+            cockpit-media-encode@*.service|cockpit-media-audio@*.service|cockpit-media-youtube@*.timer|cockpit-media-tvshows@*.timer) ;;
+            *) continue ;;
+        esac
+        instance=${name#*@}; instance=${instance%.*}
+        case "$instance" in ""|*[!a-z0-9_-]*) continue ;; esac
+        case "$seen" in *" $name "*) continue ;; esac
+        seen="$seen$name "
+        set -- "$@" "$name"
+    done
+    if [ $# -gt 0 ]; then
+        systemctl_ disable --now "$@" || true
+        say "Stopped and disabled: $*"
+    else
+        say "No background units were enabled."
     fi
     rm -f "$UNITS/cockpit-media-encode@.service" "$UNITS/cockpit-media-audio@.service" \
           "$UNITS/cockpit-media-youtube@.service" "$UNITS/cockpit-media-youtube@.timer" \
@@ -91,7 +160,7 @@ if [ "$uninstall" = 1 ]; then
         case "$(readlink "$path" 2>/dev/null || true)" in "$BASE"/*) rm -f "$path" ;; esac
     done
     rm -f "$SBIN/$UPDATER"
-    say "Removed the Media Manager links and workers. Releases in $BASE, settings in $CONFIG and"
+    say "Removed the Media Manager links and the encode, audio, YouTube and TV Shows units. Releases in $BASE, settings in $CONFIG and"
     say "each user's saved state were kept; delete them yourself if you no longer need them."
     exit 0
 fi
@@ -195,7 +264,7 @@ User=%i
 ExecStart=/usr/bin/python3 $LIBEXEC/cockpit-youtube/youtube.py scheduled
 NoNewPrivileges=yes"
     unit cockpit-media-youtube@.timer "[Unit]
-Description=Daily check for Media Manager YouTube shortcuts for %i
+Description=Hourly check for Media Manager YouTube shortcuts for %i
 
 [Timer]
 OnCalendar=hourly
@@ -223,9 +292,15 @@ Persistent=true
 [Install]
 WantedBy=timers.target"
     systemctl_ daemon-reload
-    systemctl_ enable --now "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service" \
-        "cockpit-media-youtube@$user.timer" "cockpit-media-tvshows@$user.timer"
+    # shellcheck disable=SC2046  # four checked unit names, no spaces
+    systemctl_ enable --now $(units_for "$user")
     systemctl_ restart "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service"
+    say "Background units for $user are enabled and running:"
+    say "  cockpit-media-encode@$user.service (encode queue), cockpit-media-audio@$user.service (audio languages),"
+    say "  cockpit-media-youtube@$user.timer (YouTube shortcuts, hourly), cockpit-media-tvshows@$user.timer (TV Shows, hourly)."
+    say "Check them any time with: sh install.sh --status --user $user"
+else
+    say "The background units (encode, audio, YouTube and TV Shows) were not installed or changed (--no-services)."
 fi
 
 installed=$("$HELPER" status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("installed") or "")' || true)

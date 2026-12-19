@@ -3,10 +3,12 @@
 
 Usage: cockpit-media-manager TOOL [ARGUMENTS...]. Standard input and output pass straight through.
 Only the tools below can be run; each runs as it always has (same interpreter flags and arguments).
-Also: cockpit-media-manager logs HOURS | log ID | record   (change records, for the Logs page)."""
+Also: cockpit-media-manager logs HOURS | log ID | record   (change records, for the Logs page).
+A record names who made the change as the server sees it: the sudo user, the pkexec caller or the login uid."""
 import datetime
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -87,7 +89,9 @@ def logs(hours):
                         "title": str(r.get("action", "")).removeprefix("Media Manager: ")[:200],
                         "message": f"by {r['user']}" if r.get("user") else "", "ref": r.get("id")})
     entries.sort(key=lambda e: e["at"], reverse=True)
-    return {"entries": entries[:1000], "hours": hours, "timezone": server_timezone()}
+    # Change records are in a root-only folder: say so, rather than showing none, when administrative access is off.
+    hidden = LOGS.is_dir() and not os.access(LOGS, os.R_OK | os.X_OK)
+    return {"entries": entries[:1000], "hours": hours, "timezone": server_timezone(), "recordsHidden": hidden}
 
 
 def server_timezone():
@@ -180,6 +184,62 @@ def needs_root():
     return os.geteuid() != 0 and "COCKPIT_MEDIA_MANAGER_LOGS" not in os.environ
 
 
+# ---------- Who made a change: worked out on the server, not taken from the page ----------
+LOGINUID = Path("/proc/self/loginuid")
+USER_LIMIT = 64
+PAGE_SUFFIX = " (reported by page)"
+
+
+def clean_name(text):
+    """A name safe to show in a record: no control characters, single spaces, at most USER_LIMIT characters."""
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(text))
+    return " ".join(text.split())[:USER_LIMIT]
+
+
+def account_name(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except (KeyError, OverflowError, ValueError):
+        return ""
+
+
+def login_user():
+    """The account that signed in, from the kernel's login uid (Cockpit's session sets it; sudo and pkexec keep it)."""
+    try:
+        text = LOGINUID.read_text().strip()
+    except OSError:
+        return ""
+    if not text.isdigit() or int(text) == 4294967295:  # (uid_t)-1: no login uid was set
+        return ""
+    return account_name(int(text))
+
+
+def change_user(environ=None, euid=None):
+    """Who made a change. Running as root through Cockpit's administrative access: the sudo user (SUDO_USER), else
+    the pkexec caller (PKEXEC_UID), else the login uid of this process. Only when none of these names an account is
+    the name the page sent (COCKPIT_MEDIA_MANAGER_USER) used, and then it is marked as reported by the page."""
+    environ = os.environ if environ is None else environ
+    euid = os.geteuid() if euid is None else euid
+    login = login_user()
+    name = ""
+    if euid == 0:
+        sudo = environ.get("SUDO_USER", "")
+        pkexec = environ.get("PKEXEC_UID", "")
+        if sudo and clean_name(sudo) == sudo:
+            name = sudo
+        elif pkexec.isdigit():
+            name = account_name(int(pkexec))
+    if name:
+        # The environment comes with the request; the login uid does not. Show both if they ever disagree.
+        return clean_name(name if not login or login == name else f"{name} (signed in as {login})")
+    if login:
+        return clean_name(login)
+    page = clean_name(environ.get("COCKPIT_MEDIA_MANAGER_USER", ""))
+    if page:
+        return page[:USER_LIMIT - len(PAGE_SUFFIX)].rstrip() + PAGE_SUFFIX
+    return "an administrator"
+
+
 def record(data):
     if needs_root():
         fail("Administrative access is required.")
@@ -188,8 +248,9 @@ def record(data):
     LOGS.mkdir(parents=True, exist_ok=True, mode=0o750)
     now = datetime.datetime.now(datetime.timezone.utc)
     ident = now.strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:8]
-    user = str(os.environ.get("COCKPIT_MEDIA_MANAGER_USER") or "an administrator")[:64]
-    action, details = str(data["action"])[:200], str(data.get("details", ""))[:20000]
+    user = change_user()
+    # The action is one line of the record (and its title in Logs), so it can't add lines such as a second "By:".
+    action, details = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(data["action"])).split())[:200], str(data.get("details", ""))[:20000]
     (LOGS / f"{ident}.log").write_text(f"{action}\nBy: {user}\nAt: {now.astimezone().isoformat(timespec='seconds')}\n\n{details}\n")
     (LOGS / f"{ident}.json").write_text(json.dumps({"id": ident, "action": f"Media Manager: {action}", "status": data.get("status", "ok"),
                                                     "started": now.isoformat(), "finished": now.isoformat(), "user": user}))

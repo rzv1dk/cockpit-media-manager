@@ -51,6 +51,69 @@ with tempfile.TemporaryDirectory() as folder:
             raise AssertionError("installed an archive that failed its checksum")
         except ValueError as error:
             assert "SHA-256" in str(error)
+
+        # list and rollback: kept releases, the newest older one by default, or a named one, with the same checks.
+        base = tmp / "helper-base"
+        releases = base / "releases"
+        older, oldest, broken = "0.0.2", "0.0.1", "0.0.3"
+        for name in (older, oldest, broken):
+            shutil.copytree(releases / version, releases / name, symlinks=True)
+            (releases / name / "VERSION").write_text(f"{name}\n")
+        (releases / broken / "libexec/cockpit-disk-usage").unlink()
+        (releases / "not-a-release").mkdir()
+        listed = helper.main(["list"])
+        assert listed["current"] == version and [r["version"] for r in listed["releases"]] == [version, broken, older, oldest], listed
+        assert [r["current"] for r in listed["releases"]] == [True, False, False, False]
+
+        def refused(args, text):
+            before = os.readlink(base / "current")
+            try:
+                helper.main(args)
+            except ValueError as error:
+                assert text in str(error), (args, str(error))
+            else:
+                raise AssertionError(f"{args} was not refused")
+            assert os.readlink(base / "current") == before, "a refused rollback leaves the pointer alone"
+
+        refused(["rollback"], "can't be used")  # the newest older release is incomplete: refused, not skipped
+        shutil.rmtree(releases / broken)
+        assert helper.main(["rollback"]) == {"installed": older, "previous": version}
+        assert os.readlink(base / "current") == f"releases/{older}" and (base / "current/VERSION").read_text().strip() == older
+        assert not list(base.glob(".swap-*")), "the swap folder is cleaned up"
+        assert helper.main(["status"]) == {"installed": older}
+        assert helper.main(["rollback"]) == {"installed": oldest, "previous": older}
+        refused(["rollback"], "No release older than")
+        refused(["rollback", oldest], "already the current release")
+        refused(["rollback", "9.9.9"], "is not kept")
+        refused(["rollback", "../x"], "Invalid release version")
+        (releases / "9.9.8").symlink_to(releases / version)
+        refused(["rollback", "9.9.8"], "is not kept")
+        (releases / older / "VERSION").write_text("0.0.9\n")
+        refused(["rollback", older], "does not match")
+        (releases / older / "VERSION").write_text(f"{older}\n")
+        (releases / older).chmod(0o777)
+        refused(["rollback", older], "can be changed by others")
+        (releases / older).chmod(0o755)
+        try:
+            helper.main(["install-local", str(dist)])
+            raise AssertionError("installed over a kept release")
+        except ValueError as error:
+            assert f"rollback {version}" in str(error), "a kept newer release is switched to, not unpacked again"
+        assert helper.main(["rollback", version]) == {"installed": version, "previous": oldest}, "a named release can be newer"
+        with (base / "update.lock").open("a") as lock:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            refused(["rollback", older], "Another install or rollback is running")
+        os.geteuid = lambda: 1000
+        refused(["rollback", older], "needs root")
+        assert helper.main(["list"])["current"] == version, "anyone can list"
+        os.geteuid = lambda: 0
+        try:
+            load_helper(tmp / "empty-base").main(["rollback"])
+            raise AssertionError("rolled back with nothing installed")
+        except ValueError as error:
+            assert "nothing to roll back" in str(error)
+        assert load_helper(tmp / "empty-base").main(["list"]) == {"current": None, "releases": []}
     finally:
         os.geteuid = real_euid
 
@@ -100,6 +163,43 @@ except ValueError as error:
     log = (test_root / "systemctl.log").read_text()
     assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-youtube@alice.timer cockpit-media-tvshows@alice.timer" in log
     assert "is installed" in result.stdout
+    for unit in ("cockpit-media-encode@alice.service", "cockpit-media-audio@alice.service",
+                 "cockpit-media-youtube@alice.timer", "cockpit-media-tvshows@alice.timer"):
+        assert unit in result.stdout, f"the install message names {unit}"
+
+    # The retired helpers stay in the layout as stubs that say where their work went.
+    for name in ("cockpit-disk-usage", "cockpit-disk-usage-encoder.py"):
+        stub = subprocess.run([sys.executable, str(libexec / name), "100", "size", "/"], capture_output=True, text=True)
+        assert stub.returncode == 2 and "retired" in stub.stderr and "Encode" in stub.stderr and not stub.stdout, (name, stub)
+
+    # --status: read-only, no sudo, each unit's state from systemctl (a stand-in here) and whether its file is installed.
+    fake_bin = tmp / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "systemctl").write_text("""#!/bin/sh
+case "$1 $2" in
+    "is-enabled cockpit-media-audio@alice.service") echo disabled; exit 1 ;;
+    is-enabled*) echo enabled ;;
+    "is-active cockpit-media-audio@alice.service") echo inactive; exit 3 ;;
+    is-active*) echo active ;;
+    show*) echo success ;;
+esac
+""")
+    (fake_bin / "systemctl").chmod(0o755)
+    status_env = {**env, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    status = lambda *args: subprocess.run(["sh", str(root / "install.sh"), "--status", *args], env=status_env,  # noqa: E731
+                                          capture_output=True, text=True)
+    result = status("--user", "alice")
+    assert result.returncode == 3 and f"Media Manager {version} is installed" in result.stdout, result.stdout + result.stderr
+    lines = {line.split()[0]: line.split()[1:] for line in result.stdout.splitlines() if line.startswith("  cockpit-media-")}
+    assert lines["cockpit-media-encode@alice.service"] == ["enabled", "active"], lines
+    assert lines["cockpit-media-audio@alice.service"] == ["disabled", "inactive"], lines
+    assert lines["cockpit-media-youtube@alice.timer"] == ["enabled", "active", "last", "run:", "success"], lines
+    assert lines["cockpit-media-tvshows@alice.timer"][:2] == ["enabled", "active"] and "1 of the four" in result.stdout, lines
+    result = status("--user", "bob")
+    assert result.returncode == 0 and "All four are enabled and active" in result.stdout, result.stdout
+    assert status("--user", "root").returncode != 0 and status("--user", "../x").returncode != 0
+    assert run("--status", "--uninstall", "--user", "alice").returncode != 0
+    assert "systemctl is-" not in (test_root / "systemctl.log").read_text(), "--status changes nothing"
 
     # Running it again is safe, and a tampered helper is refused before anything changes.
     result = run("--user", "alice", "--from", str(dist), "--no-deps")
@@ -113,12 +213,24 @@ except ValueError as error:
     for bad_user in ("root", "../x", "Alice Smith"):
         assert run("--user", bad_user, "--from", str(dist), "--no-deps").returncode != 0, bad_user
 
-    # Uninstall removes links and workers but keeps releases, settings and hand-installed files.
+    result = run("--user", "alice", "--from", str(dist), "--no-deps", "--no-services")
+    assert result.returncode == 0 and "were not installed or changed (--no-services)" in result.stdout, result.stdout
+
+    # Uninstall removes links and workers but keeps releases, settings and hand-installed files. Units another
+    # install enabled for a different user are stopped too.
+    wants = units / "timers.target.wants"
+    wants.mkdir()
+    (wants / "cockpit-media-tvshows@bob.timer").symlink_to(units / "cockpit-media-tvshows@.timer")
+    (wants / "cockpit-media-other@bob.timer").symlink_to(units / "cockpit-media-tvshows@.timer")
     result = run("--uninstall", "--user", "alice")
     assert result.returncode == 0, result.stderr
     assert not (cockpit / "cockpit-media-manager").exists() and not (cockpit / "disk-usage").exists() and not (units / "cockpit-media-encode@.service").exists()
     assert not any((libexec / name).is_symlink() for name in os.listdir(libexec))
     assert (libexec / "qbittorrent-cockpit.before-media-manager").exists()
     assert (base / "current/VERSION").exists()
-    assert "disable --now cockpit-media-encode@alice.service" in (test_root / "systemctl.log").read_text()
-print("Offline install, checksum refusal, installer links, worker units, rerun and uninstall tests passed.")
+    disabled = (test_root / "systemctl.log").read_text().splitlines()
+    assert ("systemctl disable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service "
+            "cockpit-media-youtube@alice.timer cockpit-media-tvshows@alice.timer cockpit-media-tvshows@bob.timer") in disabled, disabled
+    assert "cockpit-media-other@bob.timer" not in "\n".join(disabled), "only the four units are touched"
+    assert "Stopped and disabled:" in result.stdout and "TV Shows units" in result.stdout, result.stdout
+print("Offline install, checksum refusal, list and rollback, retired stubs, installer links, worker units, --status, rerun and uninstall tests passed.")
