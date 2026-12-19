@@ -6,6 +6,7 @@ const queueRefreshMs = 8000;
 let torrents = [];
 let selectedHash;
 const selected = new Set(); // torrents ticked for bulk actions
+let shown = new Set(); // torrents the filters show
 let queueRequest = 0;
 let queueRequestsPending = 0;
 let detailsRequest = 0;
@@ -42,6 +43,12 @@ function status(id, text, state = false) {
     if (element.textContent !== text) element.textContent = text;
     element.classList.toggle("error", state === true || state === "error");
     element.classList.toggle("ok", state === "ok");
+}
+
+/* The kit's styled confirm, or the browser's if the kit didn't load. */
+function confirmChange(title, message, confirmLabel, danger = false) {
+    if (typeof Kit !== "undefined" && Kit.confirm) return Kit.confirm({ title, message, confirmLabel, danger });
+    return Promise.resolve(window.confirm(`${title}\n\n${message}`));
 }
 
 function button(text, action, label) {
@@ -101,9 +108,10 @@ const states = {
     downloading: "Downloading", forcedDL: "Forced download", stalledDL: "Stalled download",
     queuedDL: "Queued download", metaDL: "Fetching metadata", forcedMetaDL: "Fetching metadata",
     uploading: "Seeding", forcedUP: "Forced seeding", stalledUP: "Stalled seeding", queuedUP: "Queued to seed",
-    stoppedDL: "Stopped", stoppedUP: "Completed · stopped", checkingDL: "Checking files",
+    stoppedDL: "Stopped", stoppedUP: "Completed · stopped", pausedDL: "Stopped", pausedUP: "Completed · stopped",
+    checkingDL: "Checking files", queuedForChecking: "Queued for checking",
     checkingUP: "Checking files", checkingResumeData: "Checking resume data",
-    error: "Error", missingFiles: "Missing files", moving: "Moving files", allocating: "Allocating",
+    error: "Error", missingFiles: "Missing files", moving: "Moving files", allocating: "Allocating", unknown: "Unknown",
 };
 const isStopped = state => ["stoppedDL", "stoppedUP", "pausedDL", "pausedUP"].includes(state);
 const tags = torrent => (torrent.tags || "").split(",").map(tag => tag.trim()).filter(Boolean);
@@ -168,6 +176,7 @@ function renderQueue(focus) {
             ? left - right : compare.compare(left, right));
     });
     for (const hash of [...selected]) if (!torrents.some(row => row.hash === hash)) selected.delete(hash);
+    shown = new Set(visible.map(row => row.hash));
     updateBulk();
     get("count").textContent = `Showing ${visible.length} of ${torrents.length} torrents`;
     if (!visible.length) {
@@ -214,7 +223,7 @@ function renderQueue(focus) {
         const toggle = button(verb, () => mutate({ action: verb.toLowerCase(), hash: row.hash },
             `${verb} request accepted for ${row.name}.`), `${verb}: ${row.name}`);
         toggle.disabled = working;
-        const remove = button("Remove", () => removeTorrent(row), `Remove torrent: ${row.name}`);
+        const remove = button("Remove", () => void removeTorrent(row), `Remove torrent: ${row.name}`);
         remove.classList.add("remove-torrent");
         remove.disabled = working;
         const details = button("Details", () => showDetails(row.hash), `Details: ${row.name}`);
@@ -346,15 +355,22 @@ async function mutate(payload, success, followup) {
     }
 }
 
+/* Ticked torrents the filters hide: bulk actions still apply to them, so the bar says how many. */
+function hiddenSelected() {
+    return [...selected].filter(hash => !shown.has(hash)).length;
+}
+
 function updateBulk() {
     const count = selected.size;
-    get("bulk-count").textContent = count ? `${count} selected` : "Tick torrents to act on several at once.";
+    const hidden = count ? hiddenSelected() : 0;
+    get("bulk-count").textContent = count
+        ? `${count} selected${hidden ? ` (${hidden} hidden by the filters)` : ""}` : "Tick torrents to act on several at once.";
     for (const id of ["bulk-start", "bulk-stop", "bulk-remove", "bulk-delete", "bulk-clear"]) {
         get(id).disabled = working || !connection?.configured || count === 0;
     }
 }
 
-function bulk(action, deleteFiles = false) {
+async function bulk(action, deleteFiles = false) {
     if (working || !connection) return;
     const chosen = torrents.filter(row => selected.has(row.hash));
     if (!chosen.length) return;
@@ -362,12 +378,16 @@ function bulk(action, deleteFiles = false) {
     const noun = count === 1 ? "torrent" : "torrents";
     const names = chosen.slice(0, 12).map(row => `• ${row.name}`).join("\n") +
         (count > 12 ? `\n…and ${count - 12} more` : "");
+    const hidden = hiddenSelected();
+    const hiddenNote = hidden ? `\n\n${hidden} of them ${hidden === 1 ? "is" : "are"} hidden by the current filters.` : "";
     if (action === "remove") {
-        const question = deleteFiles
-            ? `Delete ${count} ${noun} AND their downloaded files from disk?\n\nThe files are deleted permanently. This can't be undone.`
-            : `Remove ${count} ${noun} from qBittorrent?\n\nDownloaded files stay on disk. Downloading and seeding stop.`;
-        if (!window.confirm(`${question}\n\n${names}`)) return;
-    }
+        const [title, question, label] = deleteFiles
+            ? [`Delete ${count} ${noun} and their files?`, "The downloaded files are deleted from disk permanently. This can't be undone.", "Delete with files"]
+            : [`Remove ${count} ${noun} from qBittorrent?`, "Downloaded files stay on disk. Downloading and seeding stop.", "Remove"];
+        if (!await confirmChange(title, `${question}${hiddenNote}\n\n${names}`, label, true)) return;
+    } else if (hidden && !await confirmChange(`${action === "start" ? "Start" : "Stop"} ${count} ${noun}?`,
+        `${hidden} of the selected torrents ${hidden === 1 ? "is" : "are"} hidden by the current filters.\n\n${names}`,
+        action === "start" ? "Start" : "Stop")) return;
     const done = { start: `Started ${count} ${noun}.`, stop: `Stopped ${count} ${noun}.`,
         remove: deleteFiles ? `Deleted ${count} ${noun} and their files.` : `Removed ${count} ${noun} from the queue. Files kept.` }[action];
     void mutate({ action, hashes: chosen.map(row => row.hash), deleteFiles }, done, () => {
@@ -377,10 +397,10 @@ function bulk(action, deleteFiles = false) {
     });
 }
 
-function removeTorrent(torrent) {
+async function removeTorrent(torrent) {
     if (working || !connection) return;
     const stateNote = isStopped(torrent.state) ? "" : " Any downloading or seeding for this torrent will stop.";
-    if (!window.confirm(`Remove this torrent from qBittorrent?\n\n${torrent.name}\n\nFiles on disk will be kept.${stateNote}`)) return;
+    if (!await confirmChange("Remove this torrent from qBittorrent?", `${torrent.name}\n\nFiles on disk will be kept.${stateNote}`, "Remove", true)) return;
     void mutate({ action: "remove", hash: torrent.hash }, `Removed ${torrent.name} from the queue. Files kept.`, () => {
         if (selectedHash === torrent.hash) get("close-details").click();
         selected.delete(torrent.hash);
@@ -388,6 +408,41 @@ function removeTorrent(torrent) {
 }
 
 const priorities = { 0: "Skip", 1: "Normal", 6: "High", 7: "Maximum" };
+
+function duration(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    return seconds < 60 ? `${seconds}s` : eta(seconds);
+}
+
+/* The torrent's state and transfer totals at a glance, as a two-column table (empty values are
+   shown as the table's usual placeholder). */
+function facts(torrent, properties) {
+    const date = seconds => seconds > 0 ? new Date(seconds * 1000).toLocaleString() : null;
+    const of = (have, total) => Number.isFinite(have) && have >= 0
+        ? `${have}${Number.isFinite(total) && total >= 0 ? ` of ${total}` : ""}` : null;
+    const rows = [
+        ["State", states[torrent.state] ?? torrent.state],
+        ["Progress", progress(torrent.progress)],
+        ["Size", size(torrent.size)],
+        ["Remaining", size(torrent.amount_left)],
+        ["Downloaded", size(properties?.total_downloaded)],
+        ["Uploaded", size(properties?.total_uploaded)],
+        ["Ratio", Number.isFinite(torrent.ratio) ? torrent.ratio.toFixed(2) : null],
+        ["Seeds", of(properties?.seeds ?? torrent.num_seeds, properties?.seeds_total)],
+        ["Peers", of(properties?.peers ?? torrent.num_leechs, properties?.peers_total)],
+        ["Pieces", of(properties?.pieces_have, properties?.pieces_num)],
+        ["Time active", duration(properties?.time_elapsed)],
+        ["Seeding time", duration(properties?.seeding_time)],
+        ["Added", date(torrent.added_on)],
+        ["Completed", date(torrent.completion_on)],
+        ["Category", torrent.category || null],
+        ["Tags", torrent.tags || null],
+    ];
+    if (torrent.has_metadata === false) rows.splice(1, 0, ["Metadata", "Still fetching: files appear once it arrives"]);
+    const wrapper = table(["Detail", "Value"], rows);
+    wrapper.classList.add("facts");
+    return wrapper;
+}
 const trackerStates = ["Disabled", "Not contacted", "Working", "Updating", "Not working"];
 async function showDetails(hash) {
     const sequence = ++detailsRequest;
@@ -400,12 +455,17 @@ async function showDetails(hash) {
         if (sequence !== detailsRequest) return;
         status("details-status", "");
         const target = get("details");
-        target.append(node("h3", data.torrent.name), node("p", `Save path: ${data.torrent.save_path}`, "path"));
+        const torrent = data.torrent;
+        target.append(node("h3", torrent.name), node("p", `Save path: ${torrent.save_path}`, "path"));
+        target.append(facts(torrent, data.properties));
+        if (data.properties?.comment) target.append(node("p", `Comment: ${data.properties.comment}`, "path muted"));
         target.append(node("h3", "Trackers"));
-        target.append(data.trackers.length ? table(["Host", "Status", "Seeds", "Leeches"], data.trackers.map(row => [
-            row.host, trackerStates[row.status] ?? "Unknown", row.num_seeds >= 0 ? row.num_seeds : "—",
-            row.num_leeches >= 0 ? row.num_leeches : "—",
-        ])) : node("p", "No trackers reported."));
+        target.append(data.trackers.length ? table(["Host", "Status", "Seeds", "Leeches", "Message"], data.trackers.map(row => {
+            const state = node("span", trackerStates[row.status] ?? "Unknown");
+            if (row.status === 4) state.className = "error";
+            return [row.host, state, row.num_seeds >= 0 ? row.num_seeds : null, row.num_leeches >= 0 ? row.num_leeches : null,
+                row.message || null];
+        })) : node("p", "No trackers reported."));
         target.append(node("h3", "Files"));
         if (!data.files.length) {
             target.append(node("p", "No files available yet. Magnet links need metadata before files can be selected."));
@@ -476,26 +536,45 @@ get("refresh").addEventListener("click", () => {
     void refresh();
     if (selectedHash) void showDetails(selectedHash);
 });
+/* Shows the API key or the username and password fields, for the chosen sign-in. */
+function showAuth() {
+    for (const group of document.querySelectorAll("#connection-form [data-auth]")) group.hidden = group.dataset.auth !== get("auth").value;
+}
+
 function showConnection(settings) {
     connection = settings;
+    const password = settings.auth === "password";
     get("open-server").hidden = !settings.configured;
     if (settings.configured) get("open-server").href = `${settings.server}/`;
     get("server-url").value = settings.server || "";
+    get("auth").value = password ? "password" : "key";
+    get("username").value = settings.username || "";
     get("api-key").value = "";
-    get("api-key").placeholder = settings.configured ? "Saved key · enter a replacement" : "";
-    get("connection-mode").textContent = settings.configured
-        ? `Saved ${new URL(settings.server).protocol === "https:" ? "HTTPS" : "HTTP"} Web API connection. The API key is stored on this server for your account.`
-        : "No connection is saved yet. Enter qBittorrent's Web UI URL and API key below.";
+    get("password").value = "";
+    // Saved secrets are never shown again; the placeholder says one is kept.
+    get("api-key").placeholder = settings.configured && !password ? "Saved key · enter a replacement" : "";
+    get("password").placeholder = settings.configured && password ? "Saved password · enter a replacement" : "";
+    showAuth();
+    const scheme = settings.configured && new URL(settings.server).protocol === "https:" ? "HTTPS" : "HTTP";
+    get("connection-mode").textContent = !settings.configured
+        ? "No connection is saved yet. Enter qBittorrent's Web UI URL and how to sign in below."
+        : password
+            ? `Saved ${scheme} Web API connection, signing in as ${settings.username}. The password is stored on this server for your account.`
+            : `Saved ${scheme} Web API connection with an API key. The key is stored on this server for your account.`;
     updateBulk();
 }
 
 async function connectionAction(action) {
     if (working) return;
-    const controls = ["test-connection", "save-connection", "server-url", "api-key"];
-    const payload = { action, server: get("server-url").value.trim(), key: get("api-key").value.trim() };
+    const controls = ["test-connection", "save-connection", "server-url", "auth", "api-key", "username", "password"];
+    const auth = get("auth").value;
+    const payload = auth === "password"
+        ? { action, server: get("server-url").value.trim(), auth, username: get("username").value.trim(), password: get("password").value }
+        : { action, server: get("server-url").value.trim(), auth, key: get("api-key").value.trim() };
     const testing = action === "test-connection";
-    if (payload.key && /^http:\/\//i.test(payload.server)
-            && !window.confirm("HTTP sends your qBittorrent API key unencrypted. Continue with this HTTP connection?")) return;
+    const secret = auth === "password" ? "password" : "API key";
+    if ((payload.key || payload.password) && /^http:\/\//i.test(payload.server)
+            && !await confirmChange(`Send the ${secret} unencrypted?`, `HTTP sends your qBittorrent ${secret} unencrypted. Use HTTPS unless this is a private network.`, "Continue", true)) return;
     working = true;
     for (const id of controls) get(id).disabled = true;
     status("connection-result", testing ? "Testing connection…" : "Saving connection…");
@@ -524,15 +603,16 @@ async function connectionAction(action) {
     }
 }
 
+get("auth").addEventListener("change", showAuth);
 get("test-connection").addEventListener("click", () => void connectionAction("test-connection"));
 get("connection-form").addEventListener("submit", event => {
     event.preventDefault();
     void connectionAction("save-connection");
 });
-get("bulk-start").addEventListener("click", () => bulk("start"));
-get("bulk-stop").addEventListener("click", () => bulk("stop"));
-get("bulk-remove").addEventListener("click", () => bulk("remove"));
-get("bulk-delete").addEventListener("click", () => bulk("remove", true));
+get("bulk-start").addEventListener("click", () => void bulk("start"));
+get("bulk-stop").addEventListener("click", () => void bulk("stop"));
+get("bulk-remove").addEventListener("click", () => void bulk("remove"));
+get("bulk-delete").addEventListener("click", () => void bulk("remove", true));
 get("bulk-clear").addEventListener("click", () => { selected.clear(); renderQueue() });
 get("filter").addEventListener("input", () => renderQueue());
 for (const id of ["state", "category", "tag"]) get(id).addEventListener("change", () => renderQueue());

@@ -426,12 +426,28 @@ const services = {
         run: payload => helper(["/usr/bin/timeout", "82s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "qbittorrent", "--cockpit"], payload),
         load: async () => {
             const result = await services.qbittorrent.run({ action: "connection" });
-            return { server: result.server, hasKey: result.configured };
+            return { server: result.server, hasKey: result.configured, auth: result.auth || "key", username: result.username || "" };
         },
-        test: (server, key) => services.qbittorrent.run({ action: "test-connection", server, key })
+        // An API key (qBittorrent 5.2 or newer), or the Web UI username and password for older ones.
+        secret: form => {
+            const value = name => form.querySelector(`[data-secret=${name}]`).value;
+            const auth = value("auth");
+            return auth === "password"
+                ? { auth, username: value("username").trim(), password: value("password") }
+                : { auth, key: value("key").trim() };
+        },
+        sends: secret => Boolean(secret.key || secret.password),
+        secretName: secret => secret.auth === "password" ? "password" : "API key",
+        saved: connection => ({ auth: connection.auth, username: connection.username }),
+        show: (form, connection) => {
+            form.querySelector("[data-secret=auth]").value = connection.auth || "key";
+            form.querySelector("[data-secret=username]").value = connection.username || "";
+            showAuth(form);
+        },
+        test: (server, secret) => services.qbittorrent.run({ action: "test-connection", server, ...secret })
             .then(data => `Connected to qBittorrent ${data.version}`),
-        save: (server, key) => services.qbittorrent.run({ action: "save-connection", server, key })
-            .then(result => ({ server: result.server, hasKey: result.configured })),
+        save: (server, secret) => services.qbittorrent.run({ action: "save-connection", server, ...secret })
+            .then(result => ({ server: result.server, hasKey: result.configured, auth: result.auth, username: result.username })),
     },
     prowlarr: {
         run: payload => helper(["/usr/bin/timeout", "87s", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "prowlarr"], payload),
@@ -446,29 +462,42 @@ const services = {
     },
 };
 
+/* Shows the fields for the chosen sign-in (elements marked data-auth) and hides the others. */
+function showAuth(form) {
+    const auth = form.querySelector("[data-secret=auth]")?.value;
+    for (const field of form.querySelectorAll("[data-auth]")) field.hidden = field.dataset.auth !== auth;
+}
+
 function showConnection(form, connection) {
     form.querySelector("input[type=url]").value = connection.server || "";
-    const key = form.querySelector("input[type=password]");
-    key.value = "";
-    key.placeholder = connection.hasKey ? "Saved · enter a new key to replace it" : "";
+    services[form.dataset.service].show?.(form, connection);
+    for (const secret of form.querySelectorAll("input[type=password]")) {
+        secret.value = "";
+        // A saved key or password is never shown again; the placeholder says one is kept.
+        const kept = connection.hasKey && (!secret.dataset.auth || secret.dataset.auth === (connection.auth || "key"));
+        secret.placeholder = kept ? `Saved · enter a new ${secret.dataset.secret === "password" ? "password" : "key"} to replace it` : "";
+    }
 }
 
 for (const form of document.querySelectorAll("form[data-service]")) {
     const service = services[form.dataset.service];
     const label = form.closest("section").querySelector("h2").textContent;
     const status = form.querySelector(".mm-status");
+    form.querySelector("[data-secret=auth]")?.addEventListener("change", () => showAuth(form));
     async function act(kind) {
         const server = form.querySelector("input[type=url]").value.trim();
-        const key = form.querySelector("input[type=password]").value.trim();
-        if (/^http:\/\//i.test(server) && key
-                && !await Kit.confirm({ title: "Send the API key unencrypted?", message: `HTTP sends your ${label} API key unencrypted. Use HTTPS unless this is a private network.`, confirmLabel: "Continue", danger: true })) return;
-        for (const control of form.querySelectorAll("button, input")) control.disabled = true;
+        const secret = service.secret ? service.secret(form) : form.querySelector("input[type=password]").value.trim();
+        const sends = service.sends ? service.sends(secret) : Boolean(secret);
+        const what = service.secretName ? service.secretName(secret) : "API key";
+        if (/^http:\/\//i.test(server) && sends
+                && !await Kit.confirm({ title: `Send the ${what} unencrypted?`, message: `HTTP sends your ${label} ${what} unencrypted. Use HTTPS unless this is a private network.`, confirmLabel: "Continue", danger: true })) return;
+        for (const control of form.querySelectorAll("button, input, select")) control.disabled = true;
         setStatus(status, kind === "test" ? "Testing…" : "Saving…");
         try {
-            if (kind === "test") setStatus(status, `${await service.test(server, key)}. Nothing was saved.`, "ok");
+            if (kind === "test") setStatus(status, `${await service.test(server, secret)}. Nothing was saved.`, "ok");
             else {
                 // Each helper tests the connection before saving it, so a save means it works.
-                const saved = await service.save(server, key);
+                const saved = await service.save(server, secret);
                 void recordChange(`saved the ${label} connection`, `Server: ${server}`);
                 showConnection(form, saved);
                 setStatus(status, saved.message ? `Saved. ${saved.message}.` : "Saved and connected.", "ok");
@@ -476,7 +505,7 @@ for (const form of document.querySelectorAll("form[data-service]")) {
         } catch (error) {
             setStatus(status, error.message, "error");
         } finally {
-            for (const control of form.querySelectorAll("button, input")) control.disabled = false;
+            for (const control of form.querySelectorAll("button, input, select")) control.disabled = false;
         }
     }
     form.addEventListener("submit", event => { event.preventDefault(); void act("save") });
@@ -487,7 +516,7 @@ for (const form of document.querySelectorAll("form[data-service]")) {
         if (!connection.server || !connection.hasKey) return;
         setStatus(status, "Checking the saved connection…");
         try {
-            setStatus(status, `${await service.test(connection.server, "")}.`, "ok");
+            setStatus(status, `${await service.test(connection.server, service.saved ? service.saved(connection) : "")}.`, "ok");
         } catch (error) {
             setStatus(status, `Not working: ${error.message}`, "error");
         }
