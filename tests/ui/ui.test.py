@@ -284,10 +284,15 @@ with tempfile.TemporaryDirectory() as folder:
         # Settings: the three connection cards line up, whatever their help text's length.
         page.goto(f"{url}/settings.html")
         page.wait_for_selector("#prowlarr-form button[data-action=test]", timeout=10000)
+        page.wait_for_load_state("networkidle")  # each card fills in its saved connection when it loads
         for width in (1280, 1700):
             page.set_viewport_size({"width": width, "height": 900})
-            tops = page.locator(".mm-connections button[data-action=test]").evaluate_all(
-                "buttons => buttons.map(b => Math.round(b.getBoundingClientRect().top))")
+            for _ in range(50):  # until the cards have settled (slower machines draw them one at a time)
+                tops = page.locator(".mm-connections button[data-action=test]").evaluate_all(
+                    "buttons => buttons.map(b => Math.round(b.getBoundingClientRect().top))")
+                if len(set(tops)) == 1:
+                    break
+                page.wait_for_timeout(100)
             assert len(tops) == 3 and len(set(tops)) == 1, f"Test buttons at {tops} for width {width}"
         page.set_viewport_size({"width": 1280, "height": 900})
         page.goto(f"{url}/tree-size.html")
