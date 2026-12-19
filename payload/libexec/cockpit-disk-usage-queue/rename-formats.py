@@ -108,7 +108,21 @@ def validate_source(source, root):
         raise ValueError("Samples and extras need separate review.")
 
 
-def metadata(source, kind, emby_name):
+def strip_tag(text, options):
+    """text without a technical tag at its end, in the default shape or the shape options build."""
+    head, _, tail = text.rpartition(" - ")
+    if head and (naming.DEFAULT_TAG.fullmatch(tail) or rename_tags.matches(tail, options["technical"])):
+        return head
+    return text
+
+
+def emby_clean(text):
+    """Emby titles keep their characters here; the character rules clean the finished name."""
+    return " ".join(text.split()).rstrip(".")
+
+
+def metadata(source, kind, emby_name, options=None):
+    options = rename_options.defaults() if options is None else options
     if kind == "movies":
         candidate = emby_name
         if not candidate:
@@ -132,7 +146,7 @@ def metadata(source, kind, emby_name):
             code = f"S{int(number[1]):02d}E{int(number[2]):02d}"
             if number[3]:
                 code += f"-E{int(number[3]):02d}"
-            tail = re.fullmatch(r"\s+-\s+(.+?)(?: - \[\d+p-[^]]+\])?", source.stem[number.end():])
+            tail = re.fullmatch(r"\s+-\s+(.+)", strip_tag(source.stem[number.end():], options))
             return {"show": show[1], "year": show[2],
                     "episodeCode": code, "season": f"{int(number[1]):02d}", "episode": f"{int(number[2]):02d}",
                     "episodeTitle": tail[1] if tail else None}
@@ -242,7 +256,10 @@ def scan(request):
         emit({"progress": "Loading matching titles and episode details from Emby…"})
         mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
         try:
-            names = naming.emby_names(list(naming.emby_items(config["embyUrl"], token)), wanted, mappings)
+            names = naming.emby_names(list(naming.emby_items(config["embyUrl"], token)), wanted, mappings,
+                                      clean=emby_clean,
+                                      is_tag=lambda tail: bool(naming.DEFAULT_TAG.fullmatch(tail)
+                                                               or rename_tags.matches(tail, options["technical"])))
         except (OSError, RuntimeError, ValueError):
             raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
     # Look FFprobe up once, and stop with a clear message rather than skipping every video.
@@ -256,7 +273,7 @@ def scan(request):
             if checked == 1 or checked % 10 == 0:
                 emit({"progress": f"Checking {checked:,} of {total:,} videos · {len(candidates):,} proposed changes"})
             try:
-                values = metadata(source, kind, names.get(source))
+                values = metadata(source, kind, names.get(source), options)
                 moves = group(source, root, kind, templates[kind], values, ownership, probe, options)
                 if moves:
                     candidates.append({"source": str(source), "root": str(root), "kind": kind,

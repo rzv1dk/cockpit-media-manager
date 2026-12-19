@@ -181,18 +181,26 @@ def naming_title(path, emby_title):
     return emby_title
 
 
-def identity(item, shows):
+DEFAULT_TAG = re.compile(r"\[\d+p-[^]]+-\d+(?:\.\d+)?\s*Mbps\]", re.I)
+
+
+def identity(item, shows, clean=None, is_tag=None):
+    """The Title (Year) or Show (Year) - S01E02 - Episode name Emby gives an item. clean tidies its
+    titles (clean_title unless the caller cleans the finished name itself); is_tag recognises a
+    technical tag at the end of a name (the default tag shape unless the caller's options differ)."""
+    clean = clean or clean_title
+    is_tag = is_tag or DEFAULT_TAG.fullmatch
     if item.get("ExtraType") not in (None, "", "None", 0) or item.get("IsVirtualItem"):
         return None
     kind = item.get("Type")
-    title = clean_title(item.get("Name") or "")
+    title = clean(item.get("Name") or "")
     if kind == "Movie":
         year = item.get("ProductionYear")
         if title and isinstance(year, int) and 1000 <= year <= 9999:
             return f"{title} ({year})"
     elif kind == "Episode":
         show = shows.get(item.get("SeriesId"), {})
-        show_title = clean_title(show.get("Name") or item.get("SeriesName") or "")
+        show_title = clean(show.get("Name") or item.get("SeriesName") or "")
         year = show.get("ProductionYear")
         season = item.get("ParentIndexNumber")
         episode = item.get("IndexNumber")
@@ -206,16 +214,16 @@ def identity(item, shows):
             # Emby sometimes uses the entire filename when it has no episode title.
             if EPISODE_NUMBER.search(title):
                 prefix = f"{show_title} ({year}) - {number} - "
-                tagged_title = re.fullmatch(r"(.+) - \[\d+p-[^]]+-\d+(?:\.\d+)?\s*Mbps\]",
-                                            title.removeprefix(prefix), re.I)
-                if not title.startswith(prefix) or not tagged_title:
+                rest = title.removeprefix(prefix)
+                head, _, tail = rest.rpartition(" - ")
+                if not title.startswith(prefix) or not head or not is_tag(tail):
                     return None
-                title = tagged_title[1]
+                title = head
             return f"{show_title} ({year}) - {number} - {title}"
     return None
 
 
-def emby_names(items, wanted, mappings):
+def emby_names(items, wanted, mappings, clean=None, is_tag=None):
     shows = {item["Id"]: item for item in items if item.get("Type") == "Series"}
     names = {}
     for item in items:
@@ -233,7 +241,7 @@ def emby_names(items, wanted, mappings):
                         path = mapped
                     break
             if path in wanted:
-                names.setdefault(path, set()).add(identity(item, shows))
+                names.setdefault(path, set()).add(identity(item, shows, clean, is_tag))
     return {path: next(iter(values)) for path, values in names.items() if len(values) == 1}
 
 
