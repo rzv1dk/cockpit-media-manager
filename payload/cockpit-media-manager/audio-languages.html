@@ -82,14 +82,25 @@
     </section>
     <section class="audio-panel">
       <details id="audio-history">
-        <summary>History and Restore</summary>
+        <summary>History, restore and kept originals</summary>
+        <p class="note">Each updated video's original is kept in a hidden .cockpit-audio-originals folder beside it, so you can restore it. It uses as much disk space as the video until you restore it or delete it. Deleting an original cannot be undone.</p>
+        <div class="actions">
+          <label>Kept for at least
+            <select id="audio-delete-age">
+              <option value="7">7 days</option>
+              <option value="30" selected>30 days</option>
+              <option value="90">90 days</option>
+            </select>
+          </label>
+          <button id="audio-delete-old" class="danger" type="button">Delete old originals</button>
+        </div>
         <p id="audio-history-status" role="status"></p>
         <ul id="audio-history-list"></ul>
       </details>
     </section>
     <section class="audio-panel" id="audio-results" hidden>
       <h2>Track removal preview</h2>
-      <p>Review the tracks and select the videos to update. Removal keeps protected and untagged audio. The plugin verifies the retained streams and chapters before it replaces a video, then keeps the original for restore.</p>
+      <p>Review the tracks and select the videos to update. Removal keeps protected and untagged audio. The plugin verifies the retained streams and chapters before it replaces a video, then keeps the original for restore until you delete it under History.</p>
       <div class="actions">
         <button id="audio-select" type="button">Select this page</button>
         <button id="audio-apply" class="primary" type="button" disabled>Remove tracks from selected videos</button>

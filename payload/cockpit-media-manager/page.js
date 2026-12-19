@@ -758,7 +758,45 @@ const renameMoves = document.getElementById("rename-moves");
 const renamePreview = document.getElementById("preview-rename");
 const renameApply = document.getElementById("apply-rename");
 const renameClose = document.getElementById("close-rename");
+// Undo for a rename applied in this dialog. Made here, so the Encode and Rename pages both get it.
+const renameUndo = document.createElement("button");
+renameUndo.type = "button";
+renameUndo.textContent = "Undo rename";
+renameUndo.hidden = true;
+renameApply.before(renameUndo);
 let renameSelection;
+
+function showRenameStep(applied) {
+    renamePreview.hidden = renameApply.hidden = applied;
+    renameUndo.hidden = !applied;
+    renameTitle.disabled = applied;
+}
+
+// Kit's confirm is drawn on the page, beneath a modal dialog, so the dialog steps aside while it is open.
+async function confirmFromDialog(dialog, options) {
+    dialog.close();
+    try {
+        return await Kit.confirm(options);
+    } finally {
+        dialog.showModal();
+    }
+}
+
+async function renameUndoCommand(id) {
+    const process = cockpit.spawn([
+        "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "rename-formats",
+    ], { err: "message" });
+    process.input(`${JSON.stringify({ action: "undo", id })}\n`);
+    const lines = (await process).trim().split("\n");
+    let reply;
+    try {
+        reply = JSON.parse(lines.pop());
+    } catch {
+        throw new Error("The rename helper returned an invalid response.");
+    }
+    if (reply.error) throw new Error(reply.error);
+    return reply.result;
+}
 
 function showRenamePlan(plan) {
     renameTitle.value = plan.title;
@@ -784,6 +822,7 @@ async function openRename(file, row) {
     document.getElementById("rename-source").textContent = file.path;
     renameTitle.value = "";
     renameMoves.replaceChildren();
+    showRenameStep(false);
     renamePreview.disabled = renameApply.disabled = true;
     renameStatus.textContent = "Reading filename and technical details…";
     renameDialog.showModal();
@@ -835,14 +874,48 @@ renameApply.addEventListener("click", async () => {
     try {
         const result = await renameCommand("apply", current, "--title", renameTitle.value,
             "--approval", current.plan.approval);
-        renameDialog.close();
+        current.applied = result;
         current.row.remove();
+        const count = `${result.moves.length} ${result.moves.length === 1 ? "file" : "files"}`;
+        const done = result.undo === false
+            ? `Renamed ${count}. It could not be added to Recent renames on the Rename page; its undo record is ${result.journal}.`
+            : `Renamed ${count}. Undo rename puts the previous names back; it is also under Recent renames on the Rename page.`;
+        renameStatus.textContent = done;
+        showRenameStep(true);
+        renameUndo.disabled = result.undo === false;
         actionStatus.hidden = false;
-        actionStatus.textContent = `Renamed ${result.moves.length} file(s). Undo journal: ${result.journal}`;
+        actionStatus.textContent = `Renamed ${count}.`;
         status.textContent = "Scan again to refresh the results.";
     } catch (error) {
         renameStatus.textContent = `${error.message || error} Preview again before retrying.`;
+        renamePreview.disabled = renameTitle.disabled = false;
     } finally {
-        renamePreview.disabled = renameTitle.disabled = renameClose.disabled = false;
+        renameClose.disabled = false;
+    }
+});
+renameUndo.addEventListener("click", async () => {
+    const current = renameSelection;
+    const moves = current?.applied?.moves ?? [];
+    if (!moves.length || !await confirmFromDialog(renameDialog, {
+        title: "Undo rename",
+        message: `${moves[0][1].split("/").pop()} goes back to ${moves[0][0].split("/").pop()}` +
+            (moves.length > 1 ? `, with ${moves.length - 1} matching ${moves.length === 2 ? "sidecar" : "sidecars"}. ` : ". ") +
+            "Nothing is changed if a file was modified since the rename or a previous name is in use.",
+        confirmLabel: "Undo rename",
+    })) return;
+    renameUndo.disabled = renameClose.disabled = true;
+    renameStatus.textContent = "Restoring the previous names…";
+    try {
+        const result = await renameUndoCommand(current.applied.journal);
+        renameStatus.textContent = result.restored ? "Previous names restored." : "The files already had their previous names.";
+        renameMoves.replaceChildren();
+        actionStatus.hidden = false;
+        actionStatus.textContent = "Rename undone. Previous names restored.";
+        status.textContent = "Scan again to refresh the results.";
+    } catch (error) {
+        renameStatus.textContent = error.message || String(error);
+        renameUndo.disabled = false;
+    } finally {
+        renameClose.disabled = false;
     }
 });

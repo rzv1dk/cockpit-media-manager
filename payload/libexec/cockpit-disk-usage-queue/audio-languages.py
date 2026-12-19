@@ -15,12 +15,16 @@ import uuid
 
 import sqlite3
 
+import encoder
 import site_config
 
 STATE = Path.home() / ".local/state/cockpit-disk-usage/audio-languages"
 FORMATS = {".mkv", ".mp4", ".m4v", ".mov"}
 TOOLS = ["/usr/bin/ionice", "-c", "3", "/usr/bin/nice", "-n", "15"]
-PROBE = TOOLS + ["/usr/bin/ffprobe", "-v", "error"]
+MKVMERGE = "/usr/bin/mkvmerge"
+# Rollback copies are kept here, beside each updated video, until restored or deleted.
+ORIGINALS = ".cockpit-audio-originals"
+DELETE_AGES = (7, 30, 90)
 PROTECTED = re.compile(r"\b(?:commentary|audio description|descriptive audio|original audio|"
                        r"bilingual|multilingual|dual[ -]audio)\b", re.I)
 IGNORED_TAGS = re.compile(r"^(?:encoder$|duration(?:-|$)|_statistics_|bps(?:-|$)|"
@@ -83,8 +87,18 @@ def encode_database():
     return sqlite3.connect(STATE.parent / "queue.sqlite3", timeout=10)
 
 
-def run(args, timeout=7200):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+def media_tools():
+    """(ffmpeg, ffprobe, folder to run them in) from the shared FFmpeg lookup: PATH, else
+    an Emby install folder from Settings."""
+    try:
+        return encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFmpeg and FFprobe were not found. Install FFmpeg, "
+                         "or add an Emby install folder in Settings.") from None
+
+
+def run(args, timeout=7200, cwd=None):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     if result.returncode or result.stderr:
         raise ValueError((result.stderr or result.stdout).strip()[-1000:] or "Media command failed.")
     return result.stdout
@@ -118,7 +132,9 @@ def layout(root, path, config=None):
 def probe(path, quick=False):
     entries = ["-read_intervals", "%+#1"] if quick else ["-show_chapters", "-show_format",
                                                        "-show_data_hash", "sha256"]
-    return json.loads(run(PROBE + entries + ["-show_streams", "-of", "json", str(path)], 60))
+    _, ffprobe, cwd = media_tools()
+    return json.loads(run(TOOLS + [ffprobe, "-v", "error"] + entries + ["-show_streams", "-of", "json", str(path)],
+                          60, cwd))
 
 
 def track_plan(data, keep, codes):
@@ -405,11 +421,12 @@ def stream_info(stream):
 def packets(path, streams):
     digests = {stream["index"]: (hashlib.sha256(), hashlib.sha256()) for stream in streams}
     seen = set()
+    _, ffprobe, cwd = media_tools()
     with tempfile.TemporaryFile() as errors:
-        command = ["/usr/bin/timeout", "7200s", *PROBE, "-show_packets", "-show_data_hash", "sha256",
+        command = ["/usr/bin/timeout", "7200s", *TOOLS, ffprobe, "-v", "error", "-show_packets", "-show_data_hash", "sha256",
                            "-show_entries", "packet=stream_index,pts,dts,duration,flags,data_hash:packet_side_data",
                            "-of", "compact=p=1:nk=0", str(path)]
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as child:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, cwd=cwd) as child:
             current = None
             pending = b""
             try:
@@ -471,7 +488,8 @@ def validate(source, output, before, streams, default):
 
 
 def remux(source, output, streams, default):
-    command = TOOLS + ["/usr/bin/ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n",
+    ffmpeg, _, cwd = media_tools()
+    command = TOOLS + [ffmpeg, "-v", "error", "-nostdin", "-xerror", "-n",
                        "-copyts", "-i", str(source)]
     for index, stream in enumerate(streams):
         flags = {name for name, enabled in stream["disposition"].items() if enabled}
@@ -480,11 +498,11 @@ def remux(source, output, streams, default):
         command += ["-map", f"0:{stream['index']}", f"-disposition:{index}",
                     "+".join(sorted(flags)) or "0"]
     run(command + ["-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
-                   "-copy_unknown", "-avoid_negative_ts", "disabled", str(output)])
+                   "-copy_unknown", "-avoid_negative_ts", "disabled", str(output)], cwd=cwd)
 
 
 def remux_matroska(source, output, before, dropped, default, codes):
-    command = TOOLS + ["/usr/bin/mkvmerge"]
+    command = TOOLS + [MKVMERGE]
     info = json.loads(run(command + ["-J", str(source)], 60))
     if info.get("errors") or info.get("warnings"):
         raise ValueError("Matroska reported identification problems.")
@@ -613,6 +631,92 @@ def restore(key):
     return {"path": str(source)}
 
 
+def kept_since(row):
+    """When the rollback copy was made: the record's time, else the copy's change time (the moment it
+    was linked), which every record holds in its identity."""
+    if isinstance(row.get("at"), int):
+        return row["at"]
+    try:
+        return int(row["original"].rsplit(":", 1)[1]) // 10**9
+    except (KeyError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def delete_original(row):
+    """Delete one rollback copy. Only for an updated video that is still exactly the replacement
+    this plugin wrote, with the copy unchanged in its own folder beside it. Returns bytes freed."""
+    if row.get("status") != "updated" or "backup" not in row or "replacement" not in row:
+        raise ValueError("Only the original of an updated video can be deleted.")
+    source, saved = Path(row["path"]), Path(row["backup"])
+    config = configuration()
+    layout(library_for(source, config)["path"], source, config)
+    if saved.parent != source.parent / ORIGINALS or saved.name.startswith("."):
+        raise ValueError("The original is not in the expected rollback folder.")
+    # The video must be the same file, size and modification time as the replacement this plugin
+    # wrote (its change time may move, for example when tags are read into extended attributes).
+    if (identity(source).rsplit(":", 1)[0] != row["replacement"].rsplit(":", 1)[0]
+            or saved.resolve(strict=True) != saved or identity(saved) != row["original"]):
+        raise ValueError("The video or its original changed since the update, so the original was kept.")
+    size = saved.lstat().st_size
+    saved.unlink()
+    sync_directory(saved.parent)
+    journal({**row, "status": "original deleted", "deletedAt": int(time.time())})
+    folder = saved.parent
+    try:
+        if {child.name for child in folder.iterdir()} <= {".ignore"}:
+            (folder / ".ignore").unlink(missing_ok=True)
+            folder.rmdir()
+            sync_directory(source.parent)
+    except OSError:
+        pass  # Another copy appeared, or the folder is in use; it stays.
+    return size
+
+
+def delete_originals(request):
+    """Delete one rollback copy by record id, or every one kept for at least N days."""
+    records = history()
+    if "days" in request:
+        days = request["days"]
+        if days not in DELETE_AGES:
+            raise ValueError("Choose 7, 30 or 90 days.")
+        cutoff = time.time() - days * 86400
+        rows = [row for row in records.values() if row.get("status") == "updated"
+                and kept_since(row) is not None and kept_since(row) <= cutoff]
+    else:
+        row = records.get(request.get("id"))
+        if not row or row.get("status") != "updated":
+            raise ValueError("This record has no original that can be deleted.")
+        rows = [row]
+    deleted = freed = 0
+    problems = []
+    for row in rows:
+        try:
+            freed += delete_original(row)
+            deleted += 1
+        except (OSError, ValueError) as error:
+            problems.append((row["path"], "The video or its original is no longer there, so nothing was deleted."
+                             if isinstance(error, FileNotFoundError) else str(error)))
+    if "id" in request and problems:
+        raise ValueError(problems[0][1])
+    return {"deleted": deleted, "freed": freed, "keptCount": len(problems),
+            "kept": [f"{path}: {reason}" for path, reason in problems[:30]]}
+
+
+def history_rows():
+    """Recent outcomes for the page, with when and how big each kept original is."""
+    rows = []
+    for row in list(reversed(list(history().values())))[:100]:
+        row = dict(row)
+        if row.get("status") == "updated":
+            row["keptSince"] = kept_since(row)
+            try:
+                row["originalSize"] = int(row["original"].split(":")[2])
+            except (KeyError, ValueError, IndexError, AttributeError):
+                pass
+        rows.append(row)
+    return rows
+
+
 def replace(item, keep, codes):
     source = Path(item["path"])
     match(source, item)
@@ -633,6 +737,8 @@ def replace(item, keep, codes):
             except ValueError as first:
                 if source.suffix.lower() != ".mkv":
                     raise
+                if not Path(MKVMERGE).is_file():
+                    raise ValueError(f"{first} (MKVToolNix is not installed, so no second method was tried.)") from first
                 output.unlink(missing_ok=True)
                 try:
                     remux_matroska(source, output, before, dropped, default, codes)
@@ -652,7 +758,7 @@ def replace(item, keep, codes):
                 if active_encode(db, source):
                     raise ValueError("This video has an active or queued encode.")
                 match(source, item)
-                backups = source.parent / ".cockpit-audio-originals"
+                backups = source.parent / ORIGINALS
                 backups.mkdir(mode=0o700, exist_ok=True)
                 if (backups.resolve(strict=True) != backups or backups.stat().st_uid != os.getuid()
                         or stat.S_IMODE(backups.stat().st_mode) & 0o077):
@@ -665,7 +771,7 @@ def replace(item, keep, codes):
                         identity(source).rsplit(":", 1)[0] != item["fingerprint"].rsplit(":", 1)[0]):
                     raise ValueError("The source changed while saving the original.")
                 sync_directory(backups)
-                record = {"id": uuid.uuid4().hex, "status": "prepared", "path": str(source),
+                record = {"id": uuid.uuid4().hex, "at": int(time.time()), "status": "prepared", "path": str(source),
                           "root": item["root"], "backup": str(saved), "removed": removed,
                           "original": identity(saved), "replacement": identity(output)}
                 journal(record)
@@ -722,7 +828,7 @@ def run_job(job, codes):
             outcome = replace(item, job["keep"], codes)
         except (OSError, ValueError, subprocess.SubprocessError, KeyError) as error:
             outcome = {"error": str(error)}
-            journal({"id": uuid.uuid4().hex, "status": "skipped", "path": item["path"], **outcome})
+            journal({"id": uuid.uuid4().hex, "at": int(time.time()), "status": "skipped", "path": item["path"], **outcome})
         job["outcomes"].append({"id": item["id"], "path": item["path"], **outcome})
         write_json(path, job)
     else:
@@ -757,7 +863,7 @@ def main(request):
     if action == "job":
         return read_json(STATE / "job.json")
     if action == "history":
-        return list(reversed(list(history().values())))[:100]
+        return history_rows()
     if action == "cancel":
         job = read_json(STATE / "job.json", {})
         if job.get("status") in ("queued", "running") and job["id"] == request.get("id"):
@@ -809,6 +915,8 @@ def main(request):
             return enqueue(request)
         if action == "restore":
             return restore(request["id"])
+        if action == "delete-originals":
+            return delete_originals(request)
     raise ValueError("Invalid audio-language request.")
 
 

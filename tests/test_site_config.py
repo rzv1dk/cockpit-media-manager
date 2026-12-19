@@ -84,6 +84,10 @@ with tempfile.TemporaryDirectory() as folder:
     assert site_config.library_of(base / "elsewhere.mkv") is None
     assert site_config.in_downloads(downloads / "a.mkv") and not site_config.in_downloads(movies / "a.mkv")
     assert not site_config.is_excluded(downloads / "working" / "part.mkv"), "no folder is excluded unless configured"
+    # Media Manager's own rollback and working folders are always excluded (Encode's and Audio Languages').
+    for name in (".cockpit-originals", ".cockpit-encode-x1", ".cockpit-audio-originals", ".cockpit-audio-x1"):
+        assert site_config.is_excluded(movies / "Film (2020)" / name / "a.mkv"), name
+    assert not site_config.is_excluded(movies / "Film (2020)" / ".cockpit-audio" / "a.mkv")
     assert site_config.managed(movies / "Film (2020)") and not site_config.managed(base / "empty" / "x")
     described = site_config.describe(site_config.CONFIG_DATA)
     assert [s["available"] for s in described["libraries"]] == [True, True, False]

@@ -1,20 +1,24 @@
 """Scan and apply filename templates for the Cockpit Rename tab."""
 
 from collections import Counter
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 from string import Formatter
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import encoder
 import library_naming as naming
 import queue
 import site_config
@@ -28,6 +32,7 @@ DEFAULTS = {
     "tvshows": "{show} ({year}) - {episodeCode} - {episodeTitle} - {technical}",
 }
 COMMON = {"technical", "resolution", "videoCodec", "audioCodec", "bitrate", "year"}
+TECHNICAL = COMMON - {"year"}
 FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
@@ -133,14 +138,23 @@ def metadata(source, kind, emby_name):
             "season": f"{int(match[4]):02d}", "episode": f"{int(match[5]):02d}", "episodeTitle": match[6]}
 
 
-def group(source, root, kind, template, values, ownership=None):
+def ffprobe():
+    """(ffprobe, folder to run it in) from the shared FFmpeg lookup."""
+    try:
+        _, probe, cwd = encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFprobe was not found. Install FFmpeg, or add an Emby install folder in Settings.") from None
+    return probe, cwd
+
+
+def group(source, root, kind, template, values, ownership=None, probe=None):
     validate_source(source, root)
     tokens = fields(template, kind)
     if kind == "tvshows" and "-E" in values["episodeCode"] and "episodeCode" not in tokens:
         raise ValueError("Use {episodeCode} to preserve both episode numbers in a multi-episode file.")
     before = naming.file_fingerprint(source)
-    if tokens & (COMMON - {"year"}):
-        tag = naming.technical(source, before[2], ("/usr/bin/ffprobe", None))
+    if tokens & TECHNICAL:
+        tag = naming.technical(source, before[2], probe or ffprobe())
         resolution, video, audio, bitrate = tag[1:-1].split("-", 3)
         values = {**values, "technical": tag, "resolution": resolution, "videoCodec": video,
                   "audioCodec": audio, "bitrate": bitrate}
@@ -221,6 +235,8 @@ def scan(request):
             names = naming.emby_names(naming.emby_items(config["embyUrl"], token), wanted, mappings)
         except (OSError, RuntimeError, ValueError):
             raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
+    # Look FFprobe up once, and stop with a clear message rather than skipping every video.
+    probe = ffprobe() if any(fields(templates[kind], kind) & TECHNICAL for _, kind, _, _ in inventories) else None
     candidates = []
     checked = 0
     for root, kind, videos, sidecars in inventories:
@@ -231,7 +247,7 @@ def scan(request):
                 emit({"progress": f"Checking {checked:,} of {total:,} videos · {len(candidates):,} proposed changes"})
             try:
                 values = metadata(source, kind, names.get(source))
-                moves = group(source, root, kind, templates[kind], values, ownership)
+                moves = group(source, root, kind, templates[kind], values, ownership, probe)
                 if moves:
                     candidates.append({"source": str(source), "root": str(root), "kind": kind,
                                        "values": values, "moves": records(moves)})
@@ -263,6 +279,8 @@ def apply(request):
         raise ValueError("Select up to 50 entries from the current preview.")
     outcomes = []
     rename = naming.no_replace_renamer()
+    probe = ffprobe() if any(fields(template, kind) & TECHNICAL
+                             for kind, template in preview["formats"].items()) else None
     for identity in dict.fromkeys(selected):
         item = preview["entries"][identity]
         try:
@@ -274,16 +292,98 @@ def apply(request):
                 if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN (?, ?, ?)",
                               (str(source), *queue.ACTIVE)).fetchone():
                     raise ValueError("This video has an active or queued encode.")
-                moves = group(source, root, kind, preview["formats"][kind], item["values"])
+                moves = group(source, root, kind, preview["formats"][kind], item["values"], probe=probe)
                 if not moves or records(moves) != item["moves"]:
                     raise ValueError("The rename plan changed. Scan again before applying.")
                 with naming.open_journal(source.parent, None) as journal:
                     naming.write_journal(journal, item["moves"])
                     naming.apply_group(moves, rename)
-                    outcomes.append({"id": identity, "journal": journal.name})
+                outcomes.append({"id": identity, "journal": Path(journal.name).stem,
+                                 "undo": naming.remember_applied(journal.name, item["moves"], "batch")})
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
             outcomes.append({"id": identity, "error": str(error)})
     return {"outcomes": outcomes}
+
+
+def recent():
+    """Applied renames, newest first, and whether each can still be undone here."""
+    rows = []
+    for row in reversed(naming.applied_renames()[-50:]):
+        moves = [move[:2] for move in row.get("moves", []) if isinstance(move, list) and len(move) >= 2]
+        status = row.get("status") if row.get("status") in ("applied", "undone") else "applied"
+        if status == "applied" and not (naming.journal_folder() / f"{row['id']}.jsonl").is_file():
+            status = "unavailable"
+        rows.append({"id": row["id"], "at": row.get("at"), "origin": row.get("origin", "batch"),
+                     "status": status, "undoneAt": row.get("undoneAt"), "moves": moves})
+    return {"renames": rows}
+
+
+def undo_problem(lines):
+    """A plain reason from library_naming.undo's BLOCKED report."""
+    text = " ".join(lines)
+    name = lambda: Path(text.rsplit(": ", 1)[-1].strip("'\"")).name  # noqa: E731
+    if "original path is occupied" in text:
+        reason = f"another file now has the previous name {name()}"
+    elif "renamed file changed" in text or "file changed since" in text:
+        reason = f"{name()} was changed, moved or replaced after the rename"
+    elif "No such file or directory" in text:
+        reason = "a renamed file is no longer there"
+    elif "excluded" in text:
+        reason = "the folder is now excluded from renaming"
+    else:
+        reason = text.split(": ", 1)[-1] if text else "a file could not be checked"
+    return f"Undo was refused because {reason}. Nothing was changed."
+
+
+def undo(request):
+    ident = request.get("id")
+    if not isinstance(ident, str) or not naming.JOURNAL_ID.fullmatch(ident):
+        raise ValueError("Choose a rename from Recent renames.")
+    entry = next((row for row in naming.applied_renames() if row["id"] == ident), None)
+    if entry is None:
+        raise ValueError("This rename is not in Recent renames.")
+    if entry.get("status") == "undone":
+        raise ValueError("This rename was already undone.")
+    journal = naming.journal_folder() / f"{ident}.jsonl"
+    try:
+        info = journal.lstat()
+    except FileNotFoundError:
+        raise ValueError("The undo record for this rename no longer exists.") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("The undo record for this rename is not a regular file.")
+    paths = [Path(path) for move in entry.get("moves", []) for path in move[:2]]
+    if not paths or any(site_config.library_of(path) is None or not site_config.available(site_config.library_of(path)[0])
+                        or site_config.in_downloads(path) for path in paths):
+        raise ValueError("These files are no longer in an available library.")
+    output, problems = io.StringIO(), io.StringIO()
+    with closing(queue.connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute(f"SELECT 1 FROM jobs WHERE path IN ({','.join('?' * len(paths))}) AND status IN (?, ?, ?)",
+                      (*map(str, paths), *queue.ACTIVE)).fetchone():
+            raise ValueError("Cancel the queued or running encode for this video before undoing its rename.")
+        try:
+            with redirect_stdout(output), redirect_stderr(problems):
+                naming.undo(journal, True)
+        except BlockingIOError:
+            raise ValueError("This rename is still being applied. Try again in a moment.") from None
+        except ValueError as error:
+            if "root unavailable" in str(error):
+                raise ValueError("The folder that held these files is no longer available.") from None
+            raise ValueError(f"The undo record could not be used: {error}.") from None
+        except RuntimeError:
+            raise RuntimeError("Undo stopped part way and could not put every file back. "
+                               "Check the folder before renaming anything else: " + str(paths[0].parent)) from None
+    blocked = [line for line in problems.getvalue().splitlines() if line.startswith("BLOCKED ")]
+    if blocked:
+        raise ValueError(undo_problem(blocked))
+    restored = sum(line.startswith("RESTORED ") for line in output.getvalue().splitlines())
+
+    def mark(records):
+        for row in records:
+            if row["id"] == ident:
+                row.update(status="undone", undoneAt=int(time.time()))
+    naming.applied_renames(mark)
+    return {"id": ident, "restored": restored}
 
 
 def emby_url(value):
@@ -383,14 +483,16 @@ def main(request):
         saved["formats"] = formats(request)
         write(SETTINGS, saved)
         return {"emby": bool(saved.get("embyKey"))}
-    if action in {"scan", "apply"}:
+    if action == "recent":
+        return recent()
+    if action in {"scan", "apply", "undo"}:
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (STATE / "rename.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ValueError("Another rename scan or apply is running.") from None
-            return scan(request) if action == "scan" else apply(request)
+                raise ValueError("Another rename scan, apply or undo is running. Try again when it finishes.") from None
+            return {"scan": scan, "apply": apply, "undo": undo}[action](request)
     raise ValueError("Invalid rename request.")
 
 
