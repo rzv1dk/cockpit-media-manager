@@ -175,8 +175,13 @@ def logs_clear():
     return {**logs_info(), "removed": removed}
 
 
+def needs_root():
+    """Records live in a root-only folder. A test that points LOGS at its own folder runs without root."""
+    return os.geteuid() != 0 and "COCKPIT_MEDIA_MANAGER_LOGS" not in os.environ
+
+
 def record(data):
-    if os.geteuid() != 0:
+    if needs_root():
         fail("Administrative access is required.")
     if not isinstance(data, dict) or not data.get("action"):
         fail("Invalid record.")
@@ -198,7 +203,7 @@ def main(args):
     if args == ["logs-info"]:
         reply(logs_info())
     if args[:1] in (["logs-keep"], ["logs-clear"]):
-        if os.geteuid() != 0:
+        if needs_root():
             fail("Administrative access is required.")
         try:
             reply(logs_keep(args[1]) if args[0] == "logs-keep" and len(args) == 2 else logs_clear())
