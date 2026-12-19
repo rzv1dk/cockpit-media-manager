@@ -18,8 +18,9 @@
     --storage-danger: #ab283a;
     --storage-ok-text: #145c2a; --storage-ok-bg: #e7f6ec; --storage-ok-line: #a9dcb8; --storage-ok-dot: #1f8a43;
     --storage-bad-text: #8f1d2e; --storage-bad-bg: #fcebee; --storage-bad-line: #f0b8c1; --storage-bad-dot: #c62f45;
-    --storage-button: #0f5fb5;
-    --storage-remove: #ab283a;
+    --storage-button: #1673d6;  /* the shared kit's colours (cockpit-layout.css), so buttons match the other plugins */
+    --storage-button-hi: #0f5fb5;
+    --storage-remove: #d03b3b;
     --storage-warning: #795600;
     --storage-shadow: 0 1px 2px #1020380f, 0 2px 8px #1020380f;
     --text: var(--storage-text);
@@ -28,6 +29,8 @@
 }
 .media-manager.media-dark {
     color-scheme: dark;
+    --storage-button: #3d93ec;
+    --storage-button-hi: #63a9f2;
     --storage-bg: #151a21;
     --storage-panel: #1d232c;
     --storage-subtle: #222a34;
@@ -222,22 +225,33 @@
     font: inherit;
 }
 .media-service section :is(button, .button):not(.sort) { border-color: var(--storage-line); }
+/* Buttons as in the shared kit: outlined; primary filled blue; Remove and Delete red text; hover outlines in colour. */
+.media-manager main :is(button, .button):not(.sort) { font-weight: 400; background: var(--storage-panel); color: var(--storage-text); border: 1px solid var(--storage-line); padding: 0 12px; }
+.media-manager main :is(button, .button):disabled { opacity: .5; }
+.media-manager main :is(button.remove-torrent, button.danger, .button.danger) { color: var(--storage-remove); }
 .media-manager :is(button.primary, #search-button, #save-settings, #save-connection, #add-button) {
     background: var(--storage-button);
     border-color: var(--storage-button);
     color: #fff;
-    font-weight: 600;
 }
-.media-manager main :is(button:enabled, a.button[href]):not(.sort, .remove-torrent, .danger):hover {
-    background: var(--storage-button);
+.media-manager main :is(button:enabled, a.button[href]):not(.sort, .remove-torrent, .danger, .primary, #search-button, #save-settings, #save-connection, #add-button):hover {
+    background: var(--storage-panel);
     border-color: var(--storage-button);
-    color: #fff;
+    color: var(--storage-button-hi);
+    box-shadow: none;
     text-decoration: none;
 }
-.media-manager main button:is(.remove-torrent, .danger):enabled:hover {
-    background: var(--storage-remove);
-    border-color: var(--storage-remove);
+.media-manager main :is(button.primary, #search-button, #save-settings, #save-connection, #add-button):enabled:hover {
+    background: var(--storage-button-hi);
+    border-color: var(--storage-button-hi);
     color: #fff;
+    box-shadow: none;
+}
+.media-manager main button:is(.remove-torrent, .danger):enabled:hover {
+    background: var(--storage-panel);
+    border-color: var(--storage-remove);
+    color: var(--storage-remove);
+    box-shadow: none;
     text-decoration: none;
 }
 .media-manager main :is(button, a, summary, select, input, textarea):focus-visible {

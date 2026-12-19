@@ -7,9 +7,11 @@
 .ck-dialog.danger .ck-head { background: linear-gradient(90deg, #8f1d1d, #b42727); }
 .ck-body { padding: 16px 18px; line-height: 1.45; white-space: pre-line; }
 .ck-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line, #dbe1e9); background: var(--panel-2, #f6f8fb); }
-.ck-btn { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line, #c9d1dc); background: var(--panel, #fff); color: var(--text, #1f2937); cursor: pointer; }
-.ck-btn:hover { border-color: var(--accent, #1673d6); }
+/* The dialog's buttons look like every other button (.btn in cockpit-layout.css). */
+.ck-btn { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; font: inherit; border-radius: 4px; border: 1px solid var(--line, #c9d1dc); background: var(--panel, #fff); color: var(--text, #1f2937); cursor: pointer; white-space: nowrap; }
+.ck-btn:hover { border-color: var(--accent, #1673d6); color: var(--accent-hi, #0f5fb5); }
 .ck-btn.ck-ok { background: var(--accent, #1673d6); border-color: var(--accent, #1673d6); color: #fff; }
+.ck-btn.ck-ok:hover { background: var(--accent-hi, #0f5fb5); color: #fff; }
 .ck-dialog.danger .ck-btn.ck-ok { background: var(--bad, #c62828); border-color: var(--bad, #c62828); }
 .ck-btn:focus-visible { outline: 2px solid var(--accent, #1673d6); outline-offset: 2px; }
 .ck-toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 1001; }

@@ -1,7 +1,14 @@
-/* cockpit-layout 1.0.0: the page layout every plugin in this collection shares (top bar, sidebar, panels, tables,
+/* cockpit-layout 1.1.0: the page layout every plugin in this collection shares (top bar, sidebar, panels, tables,
    forms, buttons, badges, light and dark colours). Part of the shared kit: a copy is kept in each plugin, the same
    bytes everywhere (checked by kit.sha256). A plugin's own app.css, loaded after it, holds only what is its own.
-   The rules keep the order they had in each plugin, so which one wins is unchanged. */
+   The rules keep the order they had in each plugin, so which one wins is unchanged.
+
+   Buttons, the same in every plugin:
+   - .btn outlined; .btn.primary filled blue, one per area (Add, Create, Save); .btn.danger red text for Delete and
+     Remove; .btn.danger.solid only to confirm something that can't be undone.
+   - A panel's toolbar: view controls (tabs, filter) on the left, a .spacer, then actions, the primary one last.
+   - A table row's buttons: in the last cell (td.act), small text buttons on one line, right-aligned, Delete last.
+   - Forms in a panel: Save under the fields. Dialogs: Cancel, then the primary button, at the bottom right. */
 /* Shared palette and layout for the plugins in this collection. No external fonts or assets. */
 :root {
     --bg: #eef1f5;
@@ -106,7 +113,7 @@ svg.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); flex-wrap: wrap; }
 .toolbar .spacer { flex: 1; }
 .search { position: relative; }
-.search input { padding-left: 28px; width: 220px; }
+.search input, .search input[type=search] { padding-left: 28px; width: 220px; }
 .search svg.ic { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--muted); width: 14px; height: 14px; }
 table.grid { width: 100%; border-collapse: collapse; }
 table.grid th, table.grid td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
@@ -337,6 +344,9 @@ table.grid td.act .row { flex-wrap: nowrap; justify-content: flex-end; }
 .install-log { margin: 0; padding: 12px 16px; max-height: 360px; overflow: auto; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-2); border-top: 1px solid var(--line); }
 .row-actions { display: inline-flex; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; white-space: nowrap; }
+/* Row buttons: one size, on one line, Delete last (see the note at the top). */
+table.grid td.act .btn { height: 28px; padding: 0 10px; }
+table.grid td.act > .btn + .btn, table.grid td.act > .btn + a.btn, table.grid td.act > a.btn + .btn { margin-left: 6px; }
 .core-page { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .btn.slot { visibility: hidden; }
 .topbar .brand .sub { font-weight: 400; opacity: .8; font-size: 13px; }

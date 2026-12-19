@@ -1,11 +1,11 @@
 "use strict";
-/* cockpit-kit 1.3.0: the parts every plugin in this collection shares, so they look and behave the same:
+/* cockpit-kit 1.4.0: the parts every plugin in this collection shares, so they look and behave the same:
    a styled confirm dialog, toasts, the administrative-access lock screen and its watcher, and the Overview's
    status tiles.
    The master copy is in rzv1dk/cockpit-updates (kit/); each plugin carries an identical copy, checked in CI.
    It uses the host page's colours (--panel, --text, --accent ...) and falls back to its own. */
 const Kit = (() => {
-    const VERSION = "1.3.0";
+    const VERSION = "1.4.0";
     function el(tag, attrs, ...children) {
         const node = document.createElement(tag);
         for (const [k, v] of Object.entries(attrs || {})) {
