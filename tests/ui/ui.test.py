@@ -42,6 +42,7 @@ def shots(page, name, ready="h1"):
     page.set_viewport_size({"width": 1280, "height": 900})
 
 repo = Path(__file__).resolve().parents[2]
+BROWSER = os.environ.get("UI_BROWSER", "chrome")
 PAGES = {"index": "Overview", "encode": "Encode", "rename": "Rename", "audio-languages": "Audio Languages",
          "deduplication": "Deduplication", "tree-size": "Tree Size", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent",
          "youtube": "YouTube", "tvshows": "TV Shows", "logs": "Logs", "settings": "Settings"}
@@ -198,7 +199,11 @@ with tempfile.TemporaryDirectory() as folder:
                    else p.chromium.launch(channel="chrome", args=["--no-sandbox"]))
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.on("pageerror", lambda e: errors.append(f"{page.url}: {e}"))
-        page.on("console", lambda m: errors.append(f"{page.url}: {m.text}") if m.type == "error" else None)
+        # Playwright's WebKit adds a <style>body {}</style> of its own while taking a screenshot; the security policy
+        # refuses it, which is the policy working, not the page. Chrome adds none, so its run still catches every refusal.
+        playwright_style = "Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline'"
+        page.on("console", lambda m: errors.append(f"{page.url}: {m.text}") if m.type == "error"
+                and not (BROWSER == "webkit" and m.text.startswith(playwright_style)) else None)
         fonts = {}
         for name, heading in PAGES.items():
             page.goto(f"{url}/{name}.html")
