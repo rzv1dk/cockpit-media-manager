@@ -43,3 +43,7 @@
 .youtube-layout section .actions { margin-top: 12px; }
 .youtube-layout section .actions label { margin-top: 0; }
 .youtube-roster #youtube-channels { height: 60vh; }
+#youtube-plan-issues { overflow-wrap: anywhere; }
+#youtube-files small { display: block; color: var(--muted); }
+#youtube-last-badge:empty { display: none; }
+.youtube-layout section label > select { display: block; width: 100%; box-sizing: border-box; }
