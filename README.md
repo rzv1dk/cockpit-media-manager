@@ -5,7 +5,7 @@ Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-la
 ## Shared with the other plugins
 
 - **Version and one-click update in the title bar.** Next to the version number, the title bar shows whether it is the newest on GitHub (the latest release, or the main branch when that is newer). When it isn't, **Update to vX.Y.Z** installs it, with the progress in a dialog, then **Reload to finish update**. The check is kept for an hour. One-click updates need [Updates](https://github.com/rzv1dk/cockpit-updates), which installs the collection's installer.
-- **Keep logs.** Every change is recorded, with who made it, in `/var/log/cockpit-media-manager`. On the Logs page, choose how long records are kept (7 days to a year, or forever; 90 days unless changed): older ones are deleted automatically. **Clear logs** deletes them all now and keeps one record saying who cleared them.
+- **Keep logs.** Every change is recorded, with who made it, in `/var/log/cockpit-media-manager`. Who made it is worked out on the server: the sudo user, or the pkexec caller, or else the account the session signed in as; if these differ both are shown ("NAME (signed in as OTHER)"), and only when none is available is the name sent by the page used, marked "(reported by page)". The records folder is root-only, so turn on administrative access to see them. On the Logs page, choose how long records are kept (7 days to a year, or forever; 90 days unless changed): older ones are deleted automatically. **Clear logs** deletes them all now and keeps one record saying who cleared them.
 - **Export and import:** the library settings, on the Settings page.
 
 ## Install
@@ -32,9 +32,27 @@ Emby, qBittorrent and Prowlarr are reached only with the server URL and API key 
 
 ## Updates
 
-On an installation configured for managed releases, open **Updates → Plugins**, select **Check for updates**, then **Install update** next to Media Manager. This needs [Updates](https://github.com/rzv1dk/cockpit-updates), where plugin updates and other GitHub plugins are managed. Without Updates, an administrator can run `sudo cockpit-media-manager-update check` and `sudo cockpit-media-manager-update install VERSION`. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
+On an installation configured for managed releases, open **Updates → Plugins**, select **Check for updates**, then **Install update** next to Media Manager. This needs [Updates](https://github.com/rzv1dk/cockpit-updates), where plugin updates and other GitHub plugins are managed. Without Updates, an administrator can download the release files and run `sudo cockpit-media-manager-update install-local FOLDER`, or run `install.sh` again. Installation requires Cockpit administrative access. Reload Cockpit after the update. Active background workers may continue on the previous code until their next restart; restart them after their current jobs finish if a release changes worker behavior.
 
-The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive, so it is not an independent signature. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by an update.
+The updater downloads stable releases from this repository, verifies the archive against the release SHA-256 checksum, validates the archive layout, and switches a root-owned version pointer. The checksum is distributed alongside the archive, so it is not an independent signature. Previous releases are retained. Saved settings, credentials, queues, media, systemd units and site-specific connector setup live outside the release payload. The updater itself is a bootstrap component and is not replaced by an update: run `install.sh` again to get a newer updater, such as one with `rollback`.
+
+### Rolling back an update
+
+```sh
+cockpit-media-manager-update list                    # kept releases, and which is current
+sudo cockpit-media-manager-update rollback           # switch to the newest kept release older than the current one
+sudo cockpit-media-manager-update rollback 2.9.0     # switch to a named kept release (older or newer)
+```
+
+`rollback` takes the same lock as an install. Before switching it checks that the release has the expected files, helper layout and VERSION, is owned by root, and that its helpers compile, then swaps the `current` pointer in one step, so pages and helpers never see a half-switched install. Reload Cockpit afterwards. To return to a newer release you kept, run `rollback` with its version.
+
+### Checking the background units
+
+```sh
+sh install.sh --status --user NAME
+```
+
+This shows the installed release and, for that Cockpit account, whether each of the four background units is enabled and active, with the last run's result for the two timers. It changes nothing and needs no sudo, and exits 0 when all four are enabled and active, 3 otherwise. `--uninstall` stops and disables these units for every account an install enabled them for.
 
 ## Pages
 
@@ -106,7 +124,7 @@ Run `sh package-release dist`. To publish from this repository, update `VERSION`
 
 Updates come only through the collection's installer (Updates > Plugins, or `sudo cockpit-plugins-update --only media-manager`). Since 2.8.0, `cockpit-media-manager-update` only installs release files that were already downloaded and checked (`install-local`); its own `check` and `install` commands are retired.
 
-`install.sh` sets this up. To do it by hand, install the standalone `cockpit-media-manager-update` release asset at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755) after checking it with `sha256sum -c cockpit-media-manager-update.sha256`, then run it as an administrator with `install X.Y.Z`, or `install-local FOLDER` for release files you have already downloaded. Releases are installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link `/usr/local/share/cockpit/cockpit-media-manager`, `/usr/local/share/cockpit/disk-usage` and `/usr/local/share/cockpit/cockpit-plugins` to the folders of the same name under `current`, and each entry of `current/libexec` to the same name under `/usr/local/libexec`. The background services run `queue.py worker` and `audio-languages.py --worker` from `cockpit-disk-usage-queue`, and `youtube.py scheduled` from `cockpit-youtube` at least daily, as the Cockpit user.
+`install.sh` sets this up. To do it by hand, install the standalone `cockpit-media-manager-update` release asset at `/usr/local/sbin/cockpit-media-manager-update` (root-owned, mode 0755) after checking it with `sha256sum -c cockpit-media-manager-update.sha256`, then run it as an administrator with `install-local FOLDER` for release files you have already downloaded and checked. Releases are installed under `/opt/cockpit-media-manager/releases/<version>`, with `current` as the active version pointer. Link `/usr/local/share/cockpit/cockpit-media-manager`, `/usr/local/share/cockpit/disk-usage` and `/usr/local/share/cockpit/cockpit-plugins` to the folders of the same name under `current`, and each entry of `current/libexec` to the same name under `/usr/local/libexec`. The background services run `queue.py worker` and `audio-languages.py --worker` from `cockpit-disk-usage-queue`, `youtube.py scheduled` from `cockpit-youtube` and `tvshows.py scheduled` from `cockpit-disk-usage-queue` hourly, as the Cockpit user. The `cockpit-disk-usage` and `cockpit-disk-usage-encoder.py` helpers are retired stubs, kept only because installed updaters expect that file layout.
 
 ## Verifying a release
 
