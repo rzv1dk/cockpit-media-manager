@@ -135,7 +135,8 @@ function fileActions(controls, file, row) {
             !downloadFolders.some(folder => insideFolder(file.path, folder)) &&
             !excludedFolders.some(folder => insideFolder(file.path, folder)) &&
             !(encodedFolder && insideFolder(file.path, encodedFolder)) &&
-            !file.path.split("/").includes(".cockpit-originals")) {
+            !file.path.split("/").some(part => [".cockpit-originals", ".cockpit-audio-originals"].includes(part) ||
+                part.startsWith(".cockpit-encode-") || part.startsWith(".cockpit-audio-"))) {
             const rename = text("button", "Rename…");
             rename.type = "button";
             rename.addEventListener("click", () => openRename(file, row));
