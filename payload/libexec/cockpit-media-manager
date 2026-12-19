@@ -52,7 +52,7 @@ def journal_runs(since):
     """Media Manager's background jobs (encode, audio, YouTube, TV Shows) finishing or failing."""
     try:
         out = subprocess.run(["journalctl", "--no-pager", "-o", "json", "-n", "1500", f"--since=@{since}", "-u", "cockpit-media-*",
-                              "--output-fields=MESSAGE,UNIT,_SYSTEMD_UNIT,JOB_RESULT"], capture_output=True, text=True, timeout=60).stdout
+                              "--output-fields=MESSAGE,UNIT,_PID,JOB_RESULT"], capture_output=True, text=True, timeout=60).stdout
     except (OSError, subprocess.SubprocessError):
         return []
     entries = []
@@ -61,9 +61,14 @@ def journal_runs(since):
             e = json.loads(line)
         except ValueError:
             continue
-        unit, message = e.get("UNIT") or e.get("_SYSTEMD_UNIT") or "", e.get("MESSAGE") if isinstance(e.get("MESSAGE"), str) else ""
+        # Only systemd's own job messages: sent by PID 1 (a trusted field the sender can't set) about a unit (UNIT=).
+        # A service's output can hold text from outside (a YouTube title, a release name), and any account can
+        # write to the journal, so nothing else counts as a run finishing or failing.
+        unit, message = e.get("UNIT"), e.get("MESSAGE") if isinstance(e.get("MESSAGE"), str) else ""
+        if e.get("_PID") != "1" or not isinstance(unit, str) or not re.fullmatch(r"cockpit-media-[A-Za-z0-9@_.:\\-]{1,200}", unit):
+            continue
         failed = e.get("JOB_RESULT") == "failed" or "Failed with result" in message
-        if unit and (failed or (e.get("JOB_RESULT") == "done" and message.startswith("Finished"))):
+        if failed or (e.get("JOB_RESULT") == "done" and message.startswith("Finished")):
             name = re.sub(r"^cockpit-media-|\.service$", "", unit).replace("@", " · ")
             entries.append({"at": int(int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6), "type": "run", "level": "error" if failed else "info",
                             "title": f"{name} {'failed' if failed else 'finished'}", "message": message[:300]})
