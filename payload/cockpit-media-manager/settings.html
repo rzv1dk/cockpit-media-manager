@@ -51,9 +51,19 @@
         <form id="qbittorrent-form" class="mm-stack" autocomplete="off" data-service="qbittorrent">
           <label for="qbittorrent-url">Server URL</label>
           <input id="qbittorrent-url" type="url" maxlength="1000" required placeholder="https://host:port">
-          <label for="qbittorrent-key">API key</label>
-          <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password">
-          <span class="help">qBittorrent 5.2 or newer: Options, Web UI, API key.</span>
+          <label for="qbittorrent-auth">Sign in with</label>
+          <select id="qbittorrent-auth" data-secret="auth">
+            <option value="key">API key (qBittorrent 5.2 or newer)</option>
+            <option value="password">Username and password</option>
+          </select>
+          <label for="qbittorrent-key" data-auth="key">API key</label>
+          <input id="qbittorrent-key" type="password" maxlength="32" autocomplete="new-password" data-auth="key" data-secret="key">
+          <label for="qbittorrent-username" data-auth="password" hidden>Username</label>
+          <input id="qbittorrent-username" type="text" maxlength="200" autocomplete="off" spellcheck="false" data-auth="password" data-secret="username" hidden>
+          <label for="qbittorrent-password" data-auth="password" hidden>Password</label>
+          <input id="qbittorrent-password" type="password" maxlength="500" autocomplete="new-password" data-auth="password" data-secret="password" hidden>
+          <span class="help" data-auth="key">qBittorrent 5.2 or newer: Options, Web UI, API key.</span>
+          <span class="help" data-auth="password" hidden>The Web UI sign-in, for qBittorrent 4.1 to 5.1 or a newer one without an API key (Options, Web UI, Authentication).</span>
           <div class="actions">
             <button type="button" data-action="test">Test</button>
             <button class="primary" type="submit">Save</button>

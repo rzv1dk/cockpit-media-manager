@@ -5,12 +5,14 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import ssl
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -68,12 +70,23 @@ def api_request(server, key, endpoint, params=(), timeout=8, *, grab=None):
                 raise GrabUncertain("Prowlarr did not confirm the download. Check your download client before retrying.") from None
         if error.code in (401, 403):
             raise ApiError("Prowlarr rejected the server-side API key.") from None
+        if 300 <= error.code < 400:
+            raise ApiError("Prowlarr redirected the request. Check the server URL, including any base path.") from None
+        if error.code == 404:
+            raise ApiError("Prowlarr returned HTTP 404. Check the server URL, including any base path.") from None
         raise ApiError(f"Prowlarr returned HTTP {error.code}.") from None
     except URLError as error:
         if "CERTIFICATE_VERIFY_FAILED" in str(error.reason):
             raise ApiError("Cockpit could not verify the Prowlarr server’s HTTPS certificate.") from None
+        # Refused or unknown servers never received the request, so even a grab was not sent.
+        if isinstance(error.reason, ConnectionRefusedError):
+            raise ApiError("Prowlarr refused the connection. Check the server URL and port.") from None
+        if isinstance(error.reason, socket.gaierror):
+            raise ApiError("The Prowlarr server name could not be found. Check the server URL.") from None
         if grab is not None:
             raise GrabUncertain("The download could not be confirmed. Check your download client before retrying.") from None
+        if isinstance(error.reason, (TimeoutError, socket.timeout)):
+            raise ApiError(f"Prowlarr did not respond within {timeout} seconds.") from None
         raise ApiError("Prowlarr could not be reached or did not respond in time.") from None
     except OSError:
         if grab is not None:
@@ -129,7 +142,7 @@ def overview(get):
         "system": ("system/status", "version instanceName startTime"),
         "health": ("health", "type message"),
         "indexers": ("indexer", "id name enable protocol supportsSearch"),
-        "indexerStatus": ("indexerstatus", "indexerId disabledTill mostRecentFailure"),
+        "indexerStatus": ("indexerstatus", "indexerId disabledTill mostRecentFailure initialFailure"),
         "apps": ("applications", "id name implementationName enable syncLevel"),
         "activity": None,
     }
@@ -167,9 +180,24 @@ def search(get, request, server, cache):
     category_id = CATEGORIES[category]
     if category_id is not None:
         params["categories"] = category_id
+    before = failures(get)
     data = get("search", params, timeout=60)
     if not isinstance(data, list):
         raise ApiError("Prowlarr returned an unexpected search response.")
+    after = failures(get) if before is not None else None
+    # Prowlarr answers a search with what the working indexers found; indexers that failed
+    # show up only as a new failure in their status. Comparing before and after finds them.
+    # Indexers held back after earlier failures are skipped by Prowlarr without a new failure.
+    skipped = None if before is None else sorted(
+        indexer for indexer, (_, until) in before.items() if future(until) and (not ids or indexer in ids))
+    # Only a new failure time counts: a success clears an expired hold without failing.
+    failed = None if after is None else sorted(
+        indexer for indexer, (last, _) in after.items()
+        if last and last != before.get(indexer, (None, None))[0] and indexer not in skipped)
+    found = {}
+    for release in data:
+        if isinstance(release, dict) and type(release.get("indexerId")) is int:
+            found[release["indexerId"]] = found.get(release["indexerId"], 0) + 1
     if category_id is not None:
         # Prowlarr can include releases that an indexer did not categorize.
         data = [
@@ -180,7 +208,7 @@ def search(get, request, server, cache):
                     and category_id <= entry["id"] < category_id + 1000
                     for entry in release["categories"])
         ]
-    results = rows(data, "title indexer indexerId size ageMinutes protocol seeders", limit=500)
+    results = rows(data, "title indexer indexerId size ageMinutes protocol seeders leechers grabs", limit=500)
     if results:
         with release_cache(cache) as db:
             db.execute("DELETE FROM releases WHERE expires <= ?", (int(time.time()),))
@@ -197,7 +225,30 @@ def search(get, request, server, cache):
                         "SELECT token, state FROM releases WHERE server=? AND indexer=? AND guid=?",
                         (server, indexer, guid),
                     ).fetchone()
-    return {"results": results, "total": len(data)}
+    return {"results": results, "total": len(data), "failed": failed, "skipped": skipped,
+            "found": [{"indexerId": indexer, "count": count} for indexer, count in sorted(found.items())]}
+
+
+def failures(get):
+    """Each indexer's latest recorded failure, or None if Prowlarr's status can't be read."""
+    try:
+        data = get("indexerstatus")
+    except ApiError:
+        return None
+    if not isinstance(data, list):
+        return None
+    return {row["indexerId"]: (row.get("mostRecentFailure"), row.get("disabledTill"))
+            for row in data if isinstance(row, dict) and type(row.get("indexerId")) is int}
+
+
+def future(value):
+    """True for a Prowlarr time (UTC, like 2026-01-02T03:04:05Z) that hasn't come yet."""
+    found = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", value) if isinstance(value, str) else None
+    try:
+        moment = datetime.strptime(found[1], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) if found else None
+    except ValueError:
+        return False
+    return moment is not None and moment.timestamp() > time.time()
 
 
 def release_cache(path):

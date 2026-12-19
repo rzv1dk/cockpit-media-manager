@@ -12,6 +12,9 @@ let saving = false;
 let downloading = 0;
 let releases = [];
 let releaseTotal = null;
+let searchNote = "";
+let searchFailed = false;
+let indexerNames = new Map();
 let sortColumn = null;
 let sortDirection = 1;
 const releaseColumns = [
@@ -19,9 +22,20 @@ const releaseColumns = [
     ["Indexer", "indexer", release => release.indexer ?? `#${release.indexerId}`],
     ["Size", "size", release => size(release.size)],
     ["Age", "ageMinutes", release => age(release.ageMinutes)],
-    ["Protocol", "protocol", release => words(release.protocol)],
-    ["Seeders", "seeders", release => release.seeders],
+    ["Protocol", "protocol", release => protocolName(release.protocol)],
+    ["Seeders", "seeders", release => peers(release, release.seeders)],
+    ["Leechers", "leechers", release => peers(release, release.leechers)],
 ];
+/* Prowlarr names the protocol ("torrent", "usenet"); older versions send its number. */
+function protocolName(value) {
+    const name = { 1: "usenet", 2: "torrent" }[value] ?? value;
+    return name === "torrent" ? "Torrent" : name === "usenet" ? "Usenet" : "Unknown";
+}
+const isUsenet = release => protocolName(release.protocol) === "Usenet";
+function peers(release, value) {
+    if (isUsenet(release)) return "n/a";
+    return Number.isFinite(value) && value >= 0 ? value.toLocaleString() : null;  // the table shows its placeholder
+}
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const codecs = {
     h264: /(?:^|[^a-z0-9])(?:[hx][. -]?264|avc)(?=$|[^a-z0-9])/i,
@@ -56,7 +70,12 @@ async function request(payload) {
             ? "The request timed out."
             : "Could not run the local Prowlarr helper.");
     }
-    const response = JSON.parse(output);
+    let response;
+    try {
+        response = JSON.parse(output);
+    } catch {
+        throw new Error("The Prowlarr helper returned an invalid response.");
+    }
     if (response.error) {
         const error = new Error(response.error);
         error.uncertain = response.uncertain === true;
@@ -90,7 +109,8 @@ function age(minutes) {
     if (!Number.isFinite(minutes) || minutes < 0) return "—";
     if (minutes < 60) return `${Math.floor(minutes)} min`;
     if (minutes < 1440) return `${Math.floor(minutes / 60)} hr`;
-    return `${Math.floor(minutes / 1440).toLocaleString()} days`;
+    const days = Math.floor(minutes / 1440);
+    return `${days.toLocaleString()} ${days === 1 ? "day" : "days"}`;
 }
 
 /* state: true or "error" shows red, "ok" shows green (connected / working). */
@@ -193,6 +213,18 @@ function updateIndexerOptions(indexers) {
     updateControls();
 }
 
+/* An indexer's health from Prowlarr's status: failing while it is held back after failures,
+   a warning when it failed in the last day, otherwise working. */
+function indexerHealth(indexer, status, unavailable) {
+    if (!indexer.enable) return { text: "Disabled in Prowlarr", className: "" };
+    if (unavailable) return { text: "Unavailable", className: "" };
+    const until = Date.parse(status?.disabledTill ?? "");
+    if (until > Date.now()) return { text: `Failing: skipped until ${new Date(until).toLocaleString()}`, className: "error" };
+    const last = Date.parse(status?.mostRecentFailure ?? "");
+    if (last > Date.now() - 86400000) return { text: "Working, failed recently", className: "warning" };
+    return { text: "Working", className: "" };
+}
+
 function renderOverview(data) {
     const { system, health, indexers, indexerStatus, apps, activity } = data;
     const connected = !system.error;
@@ -210,21 +242,32 @@ function renderOverview(data) {
     renderHealth(connected ? health : system);
 
     const configured = indexers.data ?? [];
+    if (!indexers.error) indexerNames = new Map(configured.map(indexer => [indexer.id, indexer.name]));
     updateIndexerOptions(configured);
     if (indexers.error) {
         message(get("indexers"), indexers.error, true);
     } else {
         const statuses = new Map((indexerStatus.data ?? []).map(status => [status.indexerId, status]));
+        let failing = 0;
+        let recent = 0;
         const records = configured.map(indexer => {
             const status = statuses.get(indexer.id);
-            const until = status?.disabledTill;
-            const backoff = until && Date.parse(until) > Date.now();
-            return [indexer.name, words(indexer.protocol), indexer.enable ? "Enabled" : "Disabled",
-                indexerStatus.error ? "Unavailable" : backoff ? date(until) : "—",
+            const health = indexerHealth(indexer, status, indexerStatus.error);
+            if (health.className === "error") failing += 1;
+            if (health.className === "warning") recent += 1;
+            const cell = document.createElement("span");
+            cell.textContent = health.text;
+            if (health.className) cell.className = health.className;
+            return [indexer.name, protocolName(indexer.protocol), cell,
                 indexerStatus.error ? "Unavailable" : date(status?.mostRecentFailure)];
         });
-        table("indexers", ["Indexer", "Protocol", "State", "Backoff until", "Last failure"],
-            records, "No indexers configured.");
+        table("indexers", ["Indexer", "Protocol", "Health", "Last failure"], records, "No indexers configured.");
+        const enabled = configured.filter(indexer => indexer.enable).length;
+        message(get("indexer-summary"), indexerStatus.error ? `Indexer failures unavailable: ${indexerStatus.error}`
+            : failing ? `${failing} of ${enabled} enabled ${enabled === 1 ? "indexer is" : "indexers are"} failing. Prowlarr skips ${failing === 1 ? "it" : "them"} in searches until the time shown.`
+            : recent ? `All enabled indexers are working. ${recent} failed in the last day.`
+            : configured.length ? `All ${enabled} enabled ${enabled === 1 ? "indexer is" : "indexers are"} working.` : "",
+        indexerStatus.error || failing ? "error" : recent ? false : configured.length ? "ok" : false);
     }
 
     if (apps.error) {
@@ -284,6 +327,8 @@ async function search(event) {
     updateControls();
     releases = [];
     releaseTotal = null;
+    searchNote = "";
+    searchFailed = false;
     get("search-results").replaceChildren();
     message(get("download-status"), "");
     message(status, "Searching Prowlarr…");
@@ -292,8 +337,20 @@ async function search(event) {
             action: "search", query, category: get("category").value,
             indexerIds: allIndexers.checked ? [] : [...selected],
         });
+        const name = id => indexerNames.get(id) ?? `#${id}`;
+        const failed = (response.failed ?? []).map(name);
+        const skipped = (response.skipped ?? []).map(name);
+        const searched = allIndexers.checked ? searchable.length : selected.size;
+        const answered = (response.found ?? []).length;
+        searchFailed = failed.length > 0 || skipped.length > 0;
+        searchNote = [
+            failed.length ? `Failed during the search, so results may be incomplete: ${failed.join(", ")}.` : "",
+            skipped.length ? `Skipped because Prowlarr is holding ${skipped.length === 1 ? "it" : "them"} back after failures: ${skipped.join(", ")}.` : "",
+            response.failed && !searchFailed ? `${answered} of ${searched} ${searched === 1 ? "indexer" : "indexers"} returned releases; none failed.` : "",
+        ].filter(Boolean).map(text => ` ${text}`).join("");
+        if (failed.length) void refresh();  // the indexer status shows the new failures
         if (!response.results.length) {
-            message(status, "Prowlarr returned no releases. Check Recent activity or Indexer status for failures.");
+            message(status, `Prowlarr returned no releases.${searchNote || " Check Recent activity or Indexer status for failures."}`, searchFailed);
             return;
         }
         releases = response.results;
@@ -315,16 +372,29 @@ function renderReleases(focusColumn) {
     const maximum = get("max-size");
     const min = minimum.value === "" ? null : minimum.valueAsNumber;
     const max = maximum.value === "" ? null : maximum.valueAsNumber;
+    const seedersInput = get("min-seeders");
+    const ageInput = get("max-age");
+    const minSeeders = seedersInput.value === "" ? null : seedersInput.valueAsNumber;
+    const maxAge = ageInput.value === "" ? null : ageInput.valueAsNumber;
+    const protocol = get("protocol").value;
     const status = get("search-status");
     if (!minimum.validity.valid || !maximum.validity.valid || (min !== null && max !== null && min > max)) {
         get("search-results").replaceChildren();
         message(status, "Enter valid, non-negative sizes. Minimum size must not exceed maximum size.", true);
         return;
     }
+    if (!seedersInput.validity.valid || !ageInput.validity.valid) {
+        get("search-results").replaceChildren();
+        message(status, "Enter a whole, non-negative number of seeders and a non-negative age in days.", true);
+        return;
+    }
     const ordered = releases.filter(release => {
         const title = (release.title ?? "").replaceAll("_", " ");
         if (codec && !codecs[codec].test(title)) return false;
         if (resolution && !resolutions[resolution].test(title)) return false;
+        if (protocol && protocolName(release.protocol).toLowerCase() !== protocol) return false;
+        if (minSeeders !== null && !(Number.isFinite(release.seeders) && release.seeders >= minSeeders)) return false;
+        if (maxAge !== null && !(Number.isFinite(release.ageMinutes) && release.ageMinutes <= maxAge * 1440)) return false;
         if (min === null && max === null) return true;
         if (!Number.isFinite(release.size) || release.size <= 0) return false;
         const gib = release.size / 1024 ** 3;
@@ -352,22 +422,36 @@ function renderReleases(focusColumn) {
     const count = ordered.length.toLocaleString();
     const loaded = releases.length.toLocaleString();
     const total = releaseTotal.toLocaleString();
-    message(status, releaseTotal > releases.length
+    message(status, (releaseTotal > releases.length
         ? `Showing ${count} of ${loaded} loaded results. Prowlarr returned ${total}; narrow the search for more specific matches.`
-        : `Showing ${count} of ${total} results.`);
+        : `Showing ${count} of ${total} results.`) + searchNote, searchFailed);
     if (focusColumn) get("search-results").querySelector(`[data-column="${focusColumn}"]`)?.focus();
 }
 
+/* The Action cell: a Download button while the release can be sent, then what happened to it. */
 function downloadButton(release) {
+    const cell = document.createElement("div");
+    cell.className = "grab";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "download-button";
-    const labels = { ready: "Download", pending: "Check client", sending: "Sending…", sent: "Sent" };
+    const labels = { ready: release.downloadError ? "Try again" : "Download", pending: "Check client", sending: "Sending…", sent: "Sent ✓" };
     button.textContent = labels[release.downloadState] ?? "Unavailable";
     button.disabled = !release.downloadToken || release.downloadState !== "ready";
+    button.dataset.token = release.downloadToken ?? "";
     button.setAttribute("aria-label", `${button.textContent}: ${release.title ?? "release"}`);
     button.addEventListener("click", () => sendDownload(release));
-    return button;
+    cell.append(button);
+    const notes = {
+        pending: ["warning", "Sent, but not confirmed. Check your download client before trying again."],
+        sent: ["ok", "Sent to the download client."],
+    };
+    const [className, text] = release.downloadError && release.downloadState === "ready"
+        ? ["error", release.downloadError] : notes[release.downloadState] ?? [];
+    if (!release.downloadToken) cell.append(Object.assign(document.createElement("small"),
+        { className: "muted", textContent: "Prowlarr gave no release id to send." }));
+    else if (text) cell.append(Object.assign(document.createElement("small"), { className, textContent: text }));
+    return cell;
 }
 
 async function sendDownload(release) {
@@ -381,14 +465,17 @@ async function sendDownload(release) {
     try {
         await request({ action: "download", token: release.downloadToken });
         release.downloadState = "sent";
-        message(status, `Sent ${release.title} to Prowlarr’s download client.`);
+        release.downloadError = "";
+        message(status, `Sent ${release.title} to Prowlarr’s download client.`, "ok");
     } catch (error) {
         release.downloadState = error.uncertain === false ? "ready" : "pending";
+        release.downloadError = error.message;
         message(status, `${release.title}: ${error.message}`, true);
     } finally {
         downloading -= 1;
         updateControls();
         renderReleases();
+        get("search-results").querySelector(`button[data-token="${CSS.escape(release.downloadToken)}"]`)?.focus();
     }
 }
 
@@ -424,6 +511,8 @@ async function changeConnection(action) {
         allIndexers.checked = true;
         releases = [];
         releaseTotal = null;
+        searchNote = "";
+        searchFailed = false;
         get("search-results").replaceChildren();
         message(get("download-status"), "");
         message(get("search-status"), "Download sends the selected release to Prowlarr’s configured download client.");
@@ -442,7 +531,7 @@ get("refresh").addEventListener("click", refresh);
 get("search").addEventListener("submit", search);
 get("release-filters").addEventListener("input", () => renderReleases());
 get("clear-filters").addEventListener("click", () => {
-    for (const id of ["codec", "resolution", "min-size", "max-size"]) get(id).value = "";
+    for (const id of ["codec", "resolution", "min-size", "max-size", "min-seeders", "max-age", "protocol"]) get(id).value = "";
     renderReleases();
 });
 get("settings").addEventListener("submit", event => {

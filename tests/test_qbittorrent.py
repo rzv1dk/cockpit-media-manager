@@ -1,10 +1,15 @@
 #!/usr/bin/python3
 """qBittorrent helper against a local stand-in Web API: no real qBittorrent or network is used.
 Checks there is no built-in connection or key, that only a working connection is saved, and
-the bulk start, stop and remove actions (with and without deleting files)."""
+the bulk start, stop and remove actions (with and without deleting files). Then the username
+and password sign-in for older qBittorrent: the session cookie, signing in again once on 403,
+the pre-5.0 names (pause, resume and "paused"), and connection files saved before it existed."""
 import http.server
+import importlib.machinery
 import json
 import os
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +24,10 @@ HASHES = [c * 40 for c in "abcdef"]
 queue = {h: {"hash": h, "name": f"Torrent {h[0]}", "state": "stoppedDL", "save_path": "/srv/downloads"} for h in HASHES}
 calls = []
 maindata_fails = False
+USER, PASSWORD = "webui-user", "test-password-1234"
+sessions = set()
+logins, logouts = [], []
+fake = {"legacy": False, "drop_at": None, "refuse": False, "ban": False, "reject_401": False, "cookie_requests": 0}
 
 
 class Qbit(http.server.BaseHTTPRequestHandler):
@@ -33,24 +42,39 @@ class Qbit(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def authorised(self):
-        if self.headers.get("Authorization") != f"Bearer {KEY}":
-            self.reply(403, "Forbidden")
-            return False
-        return True
+        if self.headers.get("Authorization") == f"Bearer {KEY}" and not fake["legacy"]:
+            return True
+        cookies = dict(part.split("=", 1) for part in self.headers.get("Cookie", "").split("; ") if "=" in part)
+        if cookies.get("SID") in sessions:
+            fake["cookie_requests"] += 1
+            if fake["drop_at"] == fake["cookie_requests"]:
+                sessions.clear()  # the session timed out, or qBittorrent restarted
+            elif not fake["refuse"]:
+                return True
+        self.reply(403, "Forbidden")
+        return False
 
     def do_GET(self):
         if not self.authorised():
             return
         url = urlsplit(self.path)
         if url.path == "/api/v2/app/version":
-            return self.reply(200, "v5.2.0")
+            return self.reply(200, "v4.6.7" if fake["legacy"] else "v5.2.0")
+        if url.path == "/api/v2/app/webapiVersion":
+            return self.reply(200, "2.9.3" if fake["legacy"] else "2.11.4")
+        if url.path == "/api/v2/torrents/properties":
+            return self.reply(200, json.dumps({"total_downloaded": 5, "total_uploaded": 9, "seeds": 2, "peers": 1,
+                                               "comment": "Example comment", "pieces_have": 3, "pieces_num": 4}))
         if url.path == "/api/v2/torrents/info":
             wanted = parse_qs(url.query).get("hashes", [None])[0]
             rows = [row for row in queue.values() if not wanted or row["hash"] in wanted.split("|")]
             return self.reply(200, json.dumps(rows))
         if url.path == "/api/v2/torrents/files":
             name = parse_qs(url.query)["hash"][0][0]
-            return self.reply(200, json.dumps([{"index": 0, "name": f"{name}/video.mkv", "size": 1, "progress": 1, "priority": 1}]))
+            row = {"index": 0, "name": f"{name}/video.mkv", "size": 1, "progress": 1, "priority": 1}
+            if fake["legacy"]:
+                del row["index"]  # older Web API versions list files without an index
+            return self.reply(200, json.dumps([row]))
         if url.path == "/api/v2/transfer/info":
             return self.reply(200, json.dumps({"connection_status": "firewalled", "dht_nodes": 312}))
         if url.path == "/api/v2/sync/maindata":
@@ -60,18 +84,51 @@ class Qbit(http.server.BaseHTTPRequestHandler):
         self.reply(404)
 
     def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        path = urlsplit(self.path).path
+        action = path.rsplit("/", 1)[-1]
+        if path == "/api/v2/auth/login":
+            form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
+            logins.append(form.get("username"))
+            if fake["ban"]:
+                return self.reply(403, "Your IP address has been banned after too many failed authentication attempts.")
+            if form.get("username") != USER or form.get("password") != PASSWORD:
+                return self.reply(401 if fake["reject_401"] else 200, "Fails.")
+            sid = secrets.token_urlsafe(24)
+            sessions.add(sid)
+            data = b"Ok."
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"SID={sid}; HttpOnly; SameSite=Strict; path=/")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if not self.authorised():
             return
-        form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
-        action = urlsplit(self.path).path.rsplit("/", 1)[-1]
+        if path == "/api/v2/auth/logout":
+            logouts.append(1)
+            sessions.discard(dict(p.split("=", 1) for p in self.headers["Cookie"].split("; ")).get("SID"))
+            return self.reply(200, "")
+        if action == "add":
+            calls.append((action, body.decode(errors="replace")))
+            return self.reply(200, "Ok.")
+        form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
         calls.append((action, form))
+        if action == "createCategory":
+            return self.reply(200, "")
+        if action == "filePrio":
+            return self.reply(200, "")
+        known = ("pause", "resume") if fake["legacy"] else ("start", "stop")
+        if action not in (*known, "delete"):
+            return self.reply(404, "Not Found")
         hashes = form["hashes"].split("|")
         if action == "delete":
             for value in hashes:
                 queue.pop(value, None)
         else:
             for value in hashes:
-                queue[value]["state"] = "downloading" if action == "start" else "stoppedDL"
+                queue[value]["state"] = ("downloading" if action in ("start", "resume")
+                                         else "pausedDL" if fake["legacy"] else "stoppedDL")
         self.reply(200, "")
 
 
@@ -89,7 +146,7 @@ with tempfile.TemporaryDirectory() as home:
         return json.loads(done.stdout)
 
     # Nothing is built in: no server, no key, no other way to reach qBittorrent.
-    assert call(action="connection") == {"server": "", "configured": False, "revision": "none"}
+    assert call(action="connection") == {"server": "", "configured": False, "revision": "none", "auth": "key", "username": ""}
     assert "No qBittorrent connection is saved" in call(action="overview", revision="none")["error"]
     assert "Usage" in json.loads(subprocess.run([sys.executable, "-I", str(helper)], input='{"action":"overview"}\n',
                                                 capture_output=True, text=True, env=env).stdout)["error"]
@@ -101,7 +158,8 @@ with tempfile.TemporaryDirectory() as home:
     assert call(action="connection")["configured"] is False
 
     # Only a working connection is saved; the key never comes back.
-    assert "rejected the API key" in call(action="save-connection", server=url, key="qbt_" + "B2" * 14)["error"]
+    refused = call(action="save-connection", server=url, key="qbt_" + "B2" * 14)["error"]
+    assert "rejected the API key" in refused and "Username and password" in refused, refused
     assert call(action="test-connection", server=url, key=KEY) == {"version": "v5.2.0"}
     saved = call(action="save-connection", server=url, key=KEY)
     assert saved["configured"] and saved["server"] == url and KEY not in json.dumps(saved)
@@ -149,5 +207,90 @@ with tempfile.TemporaryDirectory() as home:
     assert list(checks.values()) == ["queued", "clear"], checks
     (config / "connection.json").unlink()
     assert list(audio.torrent_checks([{"path": "/srv/other.mkv"}]).values()) == ["unchecked"], "no connection: unchecked"
+
+    # A connection file saved before sign-in choices existed (an API key only) still works.
+    (config / "connection.json").write_text(json.dumps({"mode": "http", "server": url, "key": KEY, "revision": "old-file"}))
+    assert call(action="connection") == {"server": url, "configured": True, "revision": "old-file", "auth": "key", "username": ""}
+    assert len(call(action="overview", revision="old-file")["torrents"]) == 3
+
+    # Username and password (qBittorrent 4.1 to 5.1, or newer without an API key).
+    password = dict(server=url, auth="password", username=USER)
+    assert "rejected the username or password" in call(action="test-connection", **password, password="wrong-one")["error"]
+    fake["reject_401"] = True  # newer qBittorrent answers a wrong password with 401
+    assert "rejected the username or password" in call(action="test-connection", **password, password="wrong-one")["error"]
+    fake["reject_401"] = False
+    assert "Enter the qBittorrent Web UI username" in call(action="test-connection", server=url, auth="password", password=PASSWORD)["error"]
+    assert "Enter the qBittorrent Web UI password" in call(action="test-connection", **password)["error"], "no saved password yet"
+    assert "Choose how" in call(action="test-connection", server=url, auth="token", key=KEY)["error"]
+    assert call(action="test-connection", **password, password=PASSWORD) == {"version": "v5.2.0"}
+    saved = call(action="save-connection", **password, password=PASSWORD)
+    assert saved["auth"] == "password" and saved["username"] == USER and PASSWORD not in json.dumps(saved)
+    stored = json.loads((config / "connection.json").read_text())
+    assert stored["auth"] == "password" and stored["password"] == PASSWORD and "key" not in stored
+    assert stat.S_IMODE((config / "connection.json").stat().st_mode) == 0o600, "the saved password is private"
+    assert call(action="test-connection", **password) == {"version": "v5.2.0"}, "the saved password is reused"
+    assert "Enter the qBittorrent Web UI password" in call(action="test-connection", **{**password, "username": "other"})["error"], \
+        "a saved password is only reused for the same username"
+    revision = saved["revision"]
+    before = len(logins)
+    overview = call(action="overview", revision=revision)
+    assert len(overview["torrents"]) == 3 and len(logins) == before + 1, "one sign-in per run, its cookie reused"
+    assert not sessions, "the run signs out when it is done"
+    # A session that expires mid-run is signed in again once, and the request repeated.
+    fake.update(cookie_requests=0, drop_at=2)
+    before = len(logins)
+    assert len(call(action="overview", revision=revision)["torrents"]) == 3
+    assert len(logins) == before + 2, logins
+    fake.update(drop_at=None, refuse=True)
+    before = len(logins)
+    assert "refused the request after signing in" in call(action="overview", revision=revision)["error"]
+    assert len(logins) == before + 1, "a refusal straight after signing in is not retried"
+    fake["refuse"] = False
+    # qBittorrent 5.x names with a password sign-in.
+    assert call(action="stop", hashes=HASHES[3:5], revision=revision) == {"count": 2}
+    assert calls[-1] == ("stop", {"hashes": "|".join(HASHES[3:5])})
+    # Saved secrets never come back, even when qBittorrent echoes one.
+    queue[HASHES[5]]["name"] = f"Named {PASSWORD} by mistake"
+    assert PASSWORD not in json.dumps(call(action="overview", revision=revision))
+    queue[HASHES[5]]["name"] = "Torrent f"
+
+    # qBittorrent before 5.0: pause and resume, "paused" when adding, files without an index.
+    fake["legacy"] = True
+    assert "rejected the API key" in call(action="test-connection", server=url, key=KEY)["error"], "no API keys before 5.2"
+    assert call(action="test-connection", **password) == {"version": "v4.6.7"}
+    assert call(action="start", hashes=HASHES[3:5], revision=revision) == {"count": 2}
+    assert calls[-1] == ("resume", {"hashes": "|".join(HASHES[3:5])}) and queue[HASHES[3]]["state"] == "downloading"
+    assert call(action="stop", hash=HASHES[3], revision=revision) == {"count": 1}
+    assert calls[-1] == ("pause", {"hashes": HASHES[3]}) and queue[HASHES[3]]["state"] == "pausedDL"
+    assert call(action="add", magnet="magnet:?xt=urn:btih:" + "1" * 40, stopped=True, revision=revision) == {}
+    assert "paused=true" in calls[-1][1] and "stopped" not in calls[-1][1], calls[-1]
+    torrent = "ZDQ6bmFtZTE6eGU="  # base64 of a tiny bencoded dictionary
+    assert call(action="add", torrent=torrent, stopped=False, revision=revision) == {}
+    assert 'name="paused"\r\n\r\nfalse' in calls[-1][1] and 'name="stopped"' not in calls[-1][1]
+    details = call(action="details", hash=HASHES[4], revision=revision)
+    assert details["files"][0]["index"] == 0 and details["properties"]["total_uploaded"] == 9
+    assert details["properties"]["comment"] == "Example comment"
+    assert call(action="file-priority", hash=HASHES[4], indexes=[0], priority=0, revision=revision) == {}
+    assert calls[-1] == ("filePrio", {"hash": HASHES[4], "id": "0", "priority": "0"})
+
+    # TV Shows uses the helper as a module with the saved connection, whichever sign-in it is.
+    sys.modules.pop("qbittorrent_cockpit", None)
+    qb = importlib.machinery.SourceFileLoader("qbittorrent_cockpit", str(helper)).load_module()
+    saved = qb.connection(config / "connection.json")
+    qb.URL = saved["server"]
+    assert PASSWORD not in repr(saved["key"])
+    qb.api(saved["key"], "torrents/createCategory", form={"category": "TV", "savePath": ""})
+    qb.add(saved["key"], {"stopped": False, "category": "TV", "magnet": "magnet:?xt=urn:btih:" + "2" * 40})
+    assert "paused=false" in calls[-1][1] and "category=TV" in calls[-1][1]
+    assert {row["hash"] for row in qb.info(saved["key"])} == set(HASHES[3:])
+    sessions.clear()  # an expired session: the module signs in again by itself
+    assert len(qb.info(saved["key"])) == 3
+    fake["legacy"] = False
+
+    # Too many failed sign-ins: qBittorrent blocks the address, and the page says so.
+    fake["ban"] = True
+    assert "blocked sign-ins" in call(action="overview", revision=revision)["error"]
+    fake["ban"] = False
 server.shutdown()
-print("qBittorrent no built-in connection, saved connection, health facts, bulk start/stop/remove and refusal tests passed.")
+print("qBittorrent no built-in connection, saved connection, health facts, bulk start/stop/remove, refusal, "
+      "username and password sign-in, re-sign-in, pre-5.0 names and old saved file tests passed.")

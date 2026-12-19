@@ -43,10 +43,23 @@
                 <div class="actions">
                     <label for="server-url">Server URL</label>
                     <input id="server-url" type="url" maxlength="1000" required>
+                    <label for="auth">Sign in with</label>
+                    <select id="auth">
+                        <option value="key">API key (qBittorrent 5.2 or newer)</option>
+                        <option value="password">Username and password</option>
+                    </select>
+                </div>
+                <div class="actions" data-auth="key">
                     <label for="api-key">API key</label>
                     <input id="api-key" type="password" maxlength="32" autocomplete="new-password">
                 </div>
-                <p class="muted">Media Manager uses qBittorrent's Web API with an API key from qBittorrent 5.2 or newer (Options, Web UI, API key). Nothing is built in. Use HTTPS to encrypt the key in transit; HTTP sends it unencrypted. Testing does not save changes.</p>
+                <div class="actions" data-auth="password" hidden>
+                    <label for="username">Username</label>
+                    <input id="username" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+                    <label for="password">Password</label>
+                    <input id="password" type="password" maxlength="500" autocomplete="new-password">
+                </div>
+                <p class="muted">Media Manager uses qBittorrent's Web API. qBittorrent 5.2 or newer can use an API key (Options, Web UI, API key); older versions sign in with the Web UI username and password (Options, Web UI, Authentication). Nothing is built in. Use HTTPS to encrypt the key or password in transit; HTTP sends it unencrypted. Testing does not save changes.</p>
                 <div class="actions">
                     <button id="test-connection" type="button">Test connection</button>
                     <button id="save-connection" type="submit">Save</button>
