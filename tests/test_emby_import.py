@@ -33,6 +33,11 @@ class Emby(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             if ok:
                 self.wfile.write(json.dumps({"Version": "4.9.1.80", "ServerName": "media-box"}).encode())
+        elif self.path.startswith("/emby/Items?"):
+            items = [{"Id": str(n), "Type": "Movie", "Name": "x" * 100} for n in range(20)]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"Items": items, "TotalRecordCount": 20}).encode())
         elif self.path == "/notemby/emby/System/Info":
             self.send_response(200)
             self.end_headers()
@@ -91,5 +96,14 @@ with tempfile.TemporaryDirectory() as folder:
         raise AssertionError("saved a key Emby rejected")
     except ValueError:
         pass
+# Every item for Rename comes in pages, each read whole only up to a limit.
+import library_naming as naming  # noqa: E402
+assert len(list(naming.emby_items(url, "k" * 32))) == 20
+naming.EMBY_PAGE_LIMIT = 1000
+try:
+    list(naming.emby_items(url, "k" * 32))
+    raise AssertionError("read a page over the limit")
+except RuntimeError as error:
+    assert "more data than expected" in str(error), error
 server.shutdown()
-print("Emby version check, library import, URL validation and redirect refusal tests passed.")
+print("Emby version check, library import, URL validation, redirect refusal and page size tests passed.")

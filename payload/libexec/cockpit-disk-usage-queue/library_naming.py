@@ -95,6 +95,9 @@ def inventory(root):
             yield videos, sidecars
 
 
+EMBY_PAGE_LIMIT = 64 * 1024 * 1024  # one page of 250 items, read whole; far above any real page
+
+
 def emby_items(url, token):
     server = urlsplit(url)
     if (server.scheme not in {"http", "https"} or not server.hostname
@@ -117,7 +120,10 @@ def emby_items(url, token):
             with connection.getresponse() as response:
                 if response.status != 200:
                     raise RuntimeError(f"Emby /Items returned HTTP {response.status} {response.reason}")
-                data = json.load(response)
+                body = response.read(EMBY_PAGE_LIMIT + 1)
+                if len(body) > EMBY_PAGE_LIMIT:
+                    raise RuntimeError("Emby /Items returned more data than expected")
+                data = json.loads(body)
         finally:
             connection.close()
         items = data["Items"]
