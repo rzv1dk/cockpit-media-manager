@@ -589,12 +589,177 @@ def write_journal(handle, record):
     os.fsync(handle.fileno())
 
 
+# Journal version 4: a video and its sidecars moved between folders inside the library root
+# (the journal's root). Each line is {"moves": [[old, new, fingerprint], ...], "created": [folder, ...],
+# "removed": [[folder, [mode, uid, gid]], ...]}: the folders made for the moves (outermost first) and
+# the folders the moves left empty and that were removed (deepest first). Versions 1 to 3 are unchanged.
+RELOCATE = 4
+
+
+def folder_owner(path):
+    info = path.lstat()
+    return [stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid]
+
+
+def make_folder(path, owner):
+    """Create one folder with the given [mode, uid, gid]; the owner is kept only where allowed."""
+    mode, uid, gid = owner
+    os.mkdir(path, 0o700)
+    try:
+        os.chmod(path, mode)
+        try:
+            os.chown(path, uid, gid)
+        except PermissionError:
+            pass
+    except BaseException:
+        os.rmdir(path)
+        raise
+
+
+def missing_folders(folders, root):
+    """Folders strictly below root that do not exist yet, outermost first."""
+    result = []
+    for folder in folders:
+        if folder == root or not folder.is_relative_to(root):
+            raise ValueError(f"folder outside the media root: {folder}")
+        chain = []
+        for parent in (folder, *folder.parents):
+            if parent == root or os.path.lexists(parent):
+                break
+            chain.insert(0, parent)
+        result.extend(item for item in chain if item not in result)
+    return result
+
+
+def emptied_folders(moves, root):
+    """Folders that hold nothing once moves are done, deepest first: the source folders and then
+    their parents, never the root, a link, a mount point or a folder that a file moves into."""
+    keep = {parent for move in moves for parent in (move.target.parent, *move.target.parent.parents)}
+    gone = {move.source for move in moves}
+    removed = []
+    for folder in sorted({move.source.parent for move in moves}, key=lambda path: len(path.parts), reverse=True):
+        while (folder != root and folder.is_relative_to(root) and folder not in keep and folder not in removed
+               and not folder.is_symlink() and folder.is_dir() and not folder.is_mount() and ignored(folder) is None):
+            try:
+                if not set(folder.iterdir()) <= gone:
+                    break
+            except OSError:
+                break
+            removed.append(folder)
+            gone.add(folder)
+            folder = folder.parent
+    return removed
+
+
+def apply_relocation(handle, moves, root, rename, tidy):
+    """Apply one video's moves between folders inside root as a version 4 journal line: create
+    the missing target folders, move the files without replacing anything, then (with tidy) remove
+    the folders the moves left empty. Everything is journalled first, so undo can reverse it."""
+    created = missing_folders(dict.fromkeys(move.target.parent for move in moves), root)
+    removed = emptied_folders(moves, root) if tidy else []
+    write_journal(handle, {"moves": [[str(move.source), str(move.target), list(move.fingerprint)] for move in moves],
+                           "created": [str(folder) for folder in created],
+                           "removed": [[str(folder), folder_owner(folder)] for folder in removed]})
+    owner = folder_owner(moves[0].source.parent)
+    made = []
+    try:
+        for folder in created:
+            make_folder(folder, owner)
+            made.append(folder)
+        apply_group(moves, rename)
+    except BaseException:
+        for folder in reversed(made):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+        raise
+    for folder in removed:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass  # Something arrived since the check: the folder stays.
+    return created, removed
+
+
+def relocation_entry(record, root):
+    """Split and type-check one version 4 journal line."""
+    def inside(path):
+        return (isinstance(path, str) and Path(path).is_absolute() and Path(path).is_relative_to(root)
+                and Path(path) != root and ".." not in Path(path).parts)
+    if (not isinstance(record, dict) or set(record) != {"moves", "created", "removed"}
+            or not isinstance(record["moves"], list) or not isinstance(record["created"], list)
+            or not isinstance(record["removed"], list)
+            or not all(inside(folder) for folder in record["created"])
+            or not all(isinstance(item, list) and len(item) == 2 and inside(item[0]) and isinstance(item[1], list)
+                       and len(item[1]) == 3 and all(type(value) is int and value >= 0 for value in item[1])
+                       for item in record["removed"])):
+        raise ValueError("invalid folder move entry in journal")
+    return (record["moves"], [Path(folder) for folder in record["created"]],
+            [(Path(folder), tuple(owner)) for folder, owner in record["removed"]])
+
+
+def check_relocation(group, created, removed):
+    """Version 4 groups move regular files only; every folder made holds a moved file, every
+    folder removed held one, and no file moved into a folder that was removed."""
+    if (any(len(fp) != 5 for _, _, fp in group)
+            or any(not any(new.parent.is_relative_to(folder) for _, new, _ in group) for folder in created)
+            or any(not any(old.parent.is_relative_to(folder) for old, _, _ in group)
+                   or any(new.is_relative_to(folder) for _, new, _ in group) for folder, _ in removed)):
+        raise ValueError("invalid folder move entry in journal")
+
+
+def undo_relocation(moves, created, removed, rename):
+    """Reverse a version 4 group: recreate the removed folders, move the files back, then remove
+    the folders the rename made. Refuses (ValueError) before changing anything if a removed
+    folder's name is taken by something else, or a folder the rename made now holds other files."""
+    remake = []
+    for folder, owner in reversed(removed):
+        if os.path.lexists(folder):
+            if folder.is_symlink() or not folder.is_dir():
+                raise ValueError(f"original path is occupied: {folder}")
+        else:
+            remake.append((folder, owner))
+    leaving = {move.source for move in moves}
+    clear = []
+    for folder in sorted(created, key=lambda path: len(path.parts), reverse=True):
+        if not os.path.lexists(folder):
+            continue
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"created folder was replaced: {folder}")
+        others = sorted(set(folder.iterdir()) - leaving)
+        if others:
+            raise ValueError(f"a folder this rename created now holds other files: {others[0]}")
+        leaving.add(folder)
+        clear.append(folder)
+    if rename is None:
+        return
+    made = []
+    try:
+        for folder, owner in remake:
+            make_folder(folder, owner)
+            made.append(folder)
+        apply_group(moves, rename)
+    except BaseException:
+        for folder in reversed(made):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+        raise
+    for folder in clear:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+
+
 def undo(journal, apply):
     with journal.open() as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         header = json.loads(handle.readline())
         root = Path(header["root"])
-        if header["version"] not in (1, 2, 3) or not root.is_absolute() or not root.is_dir():
+        if header["version"] not in (1, 2, 3, RELOCATE) or not root.is_absolute() or not root.is_dir():
             raise ValueError("unsupported journal or media root unavailable")
         groups = []
         for line in handle:
@@ -602,7 +767,12 @@ def undo(journal, apply):
             if not line.endswith("\n"):
                 break
             group = []
-            for old, new, fingerprint in json.loads(line):
+            entries, created, removed = json.loads(line), [], []
+            if header["version"] == RELOCATE:
+                entries, created, removed = relocation_entry(entries, root)
+            elif not isinstance(entries, list):
+                raise ValueError("invalid rename entry in journal")
+            for old, new, fingerprint in entries:
                 original, renamed = Path(old), Path(new)
                 if (not original.is_relative_to(root) or not renamed.is_relative_to(root)
                         or ".." in (*original.parts, *renamed.parts) or original == renamed
@@ -613,7 +783,9 @@ def undo(journal, apply):
                 group.append((original, renamed, tuple(fingerprint)))
             if not group:
                 raise ValueError("empty rename group in journal")
-            if header["version"] == 3:
+            if header["version"] == RELOCATE:
+                check_relocation(group, created, removed)
+            elif header["version"] == 3:
                 if len(group) != 1 or any(
                     old.parent != root or new.parent != root or len(fp) != 3
                     for old, new, fp in group
@@ -627,13 +799,13 @@ def undo(journal, apply):
                     raise ValueError("invalid release folder entry in journal")
             elif any(old.parent != new.parent or len(fp) != 5 for old, new, fp in group):
                 raise ValueError("invalid in-place rename entry in journal")
-            groups.append(group)
+            groups.append((group, created, removed))
 
         rename = no_replace_renamer() if apply else None
         restored = 0
         blocked = 0
         already = 0
-        for group in reversed(groups):
+        for group, created, removed in reversed(groups):
             moves = []
             try:
                 if excluded := ignored(group[0][0].parent):
@@ -657,7 +829,9 @@ def undo(journal, apply):
                 if not moves:
                     already += 1
                     continue
-                if rename:
+                if created or removed:
+                    undo_relocation(moves, created, removed, rename)
+                elif rename:
                     apply_group(moves, rename)
             except (OSError, ValueError) as exc:
                 print(f"BLOCKED {group[0][0]}: {exc}", file=sys.stderr)

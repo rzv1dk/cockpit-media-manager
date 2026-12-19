@@ -56,6 +56,18 @@ function controls() {
 }
 
 const baseName = path => path.split("/").pop();
+const dirName = path => path.slice(0, path.lastIndexOf("/"));
+
+// The destination folder of a move that changes folders, relative to the part both paths share,
+// for example "Show (2020)/Season 01/"; empty when the file stays in its folder.
+function movedTo(from, to) {
+    if (dirName(from) === dirName(to)) return "";
+    const a = dirName(from).split("/");
+    const b = dirName(to).split("/");
+    let shared = 0;
+    while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared += 1;
+    return `${b.slice(shared).join("/") || baseName(dirName(to))}/`;
+}
 
 function undoButton(id, moves, status) {
     const button = document.createElement("button");
@@ -71,10 +83,13 @@ function undoButton(id, moves, status) {
 async function undoRename(id, moves, status) {
     const [from, to] = moves[0] ?? ["", ""];
     const others = moves.length - 1;
+    const folders = movedTo(from, to)
+        ? "Files go back to their previous folder, and folders the rename created are removed once empty. "
+        : "";
     if (busy || !await Kit.confirm({
         title: "Undo rename",
         message: `${baseName(to)} goes back to ${baseName(from)}${others ? `, and ${others} sidecar ${others === 1 ? "file goes" : "files go"} back to ${others === 1 ? "its" : "their"} previous ${others === 1 ? "name" : "names"}` : ""}. ` +
-            "Nothing is changed if a file was modified since the rename or a previous name is in use.",
+            folders + "Nothing is changed if a file was modified since the rename, a previous name is in use, or a folder the rename created now holds other files.",
         confirmLabel: "Undo rename",
     })) return;
     busy = true;
@@ -96,7 +111,28 @@ async function undoRename(id, moves, status) {
     }
 }
 
-function changeList(cell, moves, before, after) {
+function folderNote(text, className = "note") {
+    const line = document.createElement("div");
+    line.className = className;
+    line.textContent = text;
+    return line;
+}
+
+// folder: the preview's folder change ({ to, create, removes, notes }); without it (Recent
+// renames) the destination folder is worked out from the paths.
+function changeList(cell, moves, before, after, folder) {
+    const destination = folder?.to || (moves.length ? movedTo(moves[0][0], moves[0][1]) : "");
+    if (destination) {
+        const change = document.createElement("div");
+        change.className = "filename-change folder-change";
+        change.append(folderNote(`Moves to ${destination}`, "proposed-filename"));
+        if (folder?.create?.length) {
+            change.append(folderNote(`New ${folder.create.length === 1 ? "folder" : "folders"}: ${folder.create.join(", ")}`));
+        }
+        if (folder?.removes) change.append(folderNote(`Removes ${folder.removes} once it is empty`));
+        for (const note of folder?.notes ?? []) change.append(folderNote(note));
+        cell.append(change);
+    }
     for (const [from, to] of moves) {
         const change = document.createElement("div");
         change.className = "filename-change";
@@ -169,7 +205,7 @@ function listMatches() {
             controls();
         });
         row.insertCell().append(check);
-        changeList(row.insertCell(), entry.moves, "Current", "Proposed");
+        changeList(row.insertCell(), entry.moves, "Current", "Proposed", entry.folder);
         const outcome = outcomes.get(entry.id);
         const state = row.insertCell();
         if (!outcome) state.textContent = "Ready";
