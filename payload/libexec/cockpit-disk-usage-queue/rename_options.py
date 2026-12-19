@@ -6,7 +6,8 @@
     folders     rename_folders     whether videos are moved into Title (Year) and Season folders
 
 Missing sections or settings take their defaults, so settings saved by earlier versions keep
-working, and the defaults name files exactly as earlier versions did."""
+working. The defaults name videos exactly as earlier versions did; subtitles in English are named
+as before, and subtitles in other recognised languages now get a language code too."""
 
 import json
 from pathlib import Path

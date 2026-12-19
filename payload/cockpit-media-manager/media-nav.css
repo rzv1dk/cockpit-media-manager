@@ -280,6 +280,8 @@
 #connection-result:empty { display: none; }
 #format-settings label { margin-top: 8px; }
 #format-settings input { width: min(100%, 50rem); }
+#format-settings input[type=checkbox], #format-settings input[type=radio] { width: auto; min-height: auto; }
+#naming-options select { width: auto; }
 #format-settings details, #format-scan fieldset, #format-results .actions { margin-bottom: 12px; }
 #format-scan label { display: flex; align-items: center; }
 #format-scan input[type=checkbox], #format-rows input[type=checkbox] { min-height: auto; }
