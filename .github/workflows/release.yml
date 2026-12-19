@@ -34,6 +34,8 @@ jobs:
           python3 tests/test_dedup_qbittorrent.py
           python3 tests/test_library_rules.py
           python3 tests/test_rename_undo.py
+          python3 tests/test_rename_tags.py
+          python3 tests/test_rename_chars.py
           python3 tests/test_audio_originals.py
           python3 tests/test_emby_import.py
           python3 tests/test_qbittorrent.py
