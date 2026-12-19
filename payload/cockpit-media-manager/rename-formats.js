@@ -5,6 +5,7 @@ const movieFormat = field("movie-format");
 const tvFormat = field("tv-format");
 const scanStatus = field("format-scan-status");
 const rows = field("format-rows");
+const recentStatus = field("recent-status");
 const pageSize = 50;
 let scanProcess;
 let busy = false;
@@ -51,6 +52,103 @@ function controls() {
     field("cancel-format-scan").disabled = !scanProcess;
     field("format-apply").disabled = busy || !selected.size;
     field("format-select").disabled = busy;
+    for (const button of document.querySelectorAll(".undo-rename")) button.disabled = busy;
+}
+
+const baseName = path => path.split("/").pop();
+
+function undoButton(id, moves, status) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "undo-rename";
+    button.textContent = "Undo";
+    button.disabled = busy;
+    button.setAttribute("aria-label", `Undo rename of ${baseName(moves[0]?.[1] ?? "")}`);
+    button.addEventListener("click", () => undoRename(id, moves, status));
+    return button;
+}
+
+async function undoRename(id, moves, status) {
+    const [from, to] = moves[0] ?? ["", ""];
+    const others = moves.length - 1;
+    if (busy || !await Kit.confirm({
+        title: "Undo rename",
+        message: `${baseName(to)} goes back to ${baseName(from)}${others ? `, and ${others} sidecar ${others === 1 ? "file goes" : "files go"} back to ${others === 1 ? "its" : "their"} previous ${others === 1 ? "name" : "names"}` : ""}. ` +
+            "Nothing is changed if a file was modified since the rename or a previous name is in use.",
+        confirmLabel: "Undo rename",
+    })) return;
+    busy = true;
+    listMatches();
+    status.textContent = "Restoring the previous names…";
+    try {
+        const result = await call({ action: "undo", id });
+        status.textContent = result.restored
+            ? `Previous names restored for ${result.restored} ${result.restored === 1 ? "file" : "files"}.`
+            : "The files already had their previous names.";
+        for (const outcome of outcomes.values()) if (outcome.journal === id) outcome.undone = true;
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        busy = false;
+        listMatches();
+        if (status === recentStatus) recentStatus.dataset.keep = "1";
+        loadRecent();
+    }
+}
+
+function changeList(cell, moves, before, after) {
+    for (const [from, to] of moves) {
+        const change = document.createElement("div");
+        change.className = "filename-change";
+        const oldName = document.createElement("div");
+        oldName.textContent = `${before}: ${baseName(from)}`;
+        oldName.title = from;
+        const newName = document.createElement("div");
+        newName.className = "proposed-filename";
+        newName.textContent = `${after}: ${baseName(to)}`;
+        newName.title = to;
+        change.append(oldName, newName);
+        cell.append(change);
+    }
+}
+
+function renderRecent(renames) {
+    const body = field("recent-rows");
+    body.replaceChildren();
+    field("recent-table").hidden = !renames.length;
+    if (!recentStatus.dataset.keep) {
+        recentStatus.textContent = renames.length
+            ? `The ${renames.length} most recent ${renames.length === 1 ? "rename" : "renames"}, newest first.`
+            : "No renames yet. Renames you apply are listed here so you can undo them.";
+    }
+    delete recentStatus.dataset.keep;
+    for (const entry of renames) {
+        const row = body.insertRow();
+        const when = row.insertCell();
+        when.textContent = entry.at ? new Date(entry.at * 1000).toLocaleString() : "Unknown";
+        const origin = document.createElement("div");
+        origin.className = "note";
+        origin.textContent = entry.origin === "file" ? "Single file" : "Rename page";
+        when.append(origin);
+        changeList(row.insertCell(), entry.moves, "Before", "After");
+        const state = row.insertCell();
+        if (entry.status === "applied") {
+            state.append("Renamed ", undoButton(entry.id, entry.moves, recentStatus));
+        } else if (entry.status === "undone") {
+            state.textContent = `Undone${entry.undoneAt ? ` ${new Date(entry.undoneAt * 1000).toLocaleString()}` : ""}`;
+        } else {
+            state.textContent = "Renamed · the undo record was removed, so it cannot be undone here";
+        }
+    }
+    controls();
+}
+
+async function loadRecent() {
+    try {
+        renderRecent((await call({ action: "recent" })).renames);
+    } catch (error) {
+        recentStatus.textContent = `Could not load recent renames: ${error.message}`;
+    }
 }
 
 function listMatches() {
@@ -71,21 +169,14 @@ function listMatches() {
             controls();
         });
         row.insertCell().append(check);
-        const names = row.insertCell();
-        for (const [from, to] of entry.moves) {
-            const change = document.createElement("div");
-            change.className = "filename-change";
-            const oldName = document.createElement("div");
-            oldName.textContent = `Current: ${from.split("/").pop()}`;
-            oldName.title = from;
-            const newName = document.createElement("div");
-            newName.className = "proposed-filename";
-            newName.textContent = `Proposed: ${to.split("/").pop()}`;
-            change.append(oldName, newName);
-            names.append(change);
-        }
+        changeList(row.insertCell(), entry.moves, "Current", "Proposed");
         const outcome = outcomes.get(entry.id);
-        row.insertCell().textContent = outcome?.error ?? (outcome ? `Renamed · undo: ${outcome.journal}` : "Ready");
+        const state = row.insertCell();
+        if (!outcome) state.textContent = "Ready";
+        else if (outcome.error) state.textContent = `Not renamed: ${outcome.error}`;
+        else if (outcome.undone) state.textContent = "Undone · previous names restored";
+        else if (outcome.undo === false) state.textContent = "Renamed · could not be added to Recent renames";
+        else state.append("Renamed ", undoButton(outcome.journal, entry.moves, scanStatus));
     }
     field("format-back").disabled = busy || page === 0;
     field("format-next").disabled = busy || (page + 1) * pageSize >= entries.length;
@@ -173,13 +264,14 @@ field("format-apply").addEventListener("click", async () => {
         const result = await call({ action: "apply", revision: preview.revision, ids: [...selected] });
         for (const outcome of result.outcomes) outcomes.set(outcome.id, outcome);
         const count = result.outcomes.filter(outcome => outcome.journal).length;
-        scanStatus.textContent = `${count} renamed · ${result.outcomes.length - count} skipped. See each row for the outcome.`;
+        scanStatus.textContent = `${count} renamed · ${result.outcomes.length - count} not renamed. See each row for the outcome; Undo puts the previous names back.`;
         selected.clear();
     } catch (error) {
         scanStatus.textContent = error.message;
     } finally {
         busy = false;
         listMatches();
+        loadRecent();
     }
 });
 
@@ -229,4 +321,5 @@ function renderLibraries(libraries) {
         busy = false;
         controls();
     }
+    await loadRecent();
 })();

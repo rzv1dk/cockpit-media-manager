@@ -22,8 +22,15 @@ let jobPolling = false;
 const audioJobActive = () => ["queued", "running"].includes(currentAudioJob?.status);
 const audioReady = entry => (entry.torrent ?? "clear") === "clear";
 
+function audioSize(bytes) {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let value = bytes, unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
+    return `${value.toFixed(unit && value < 10 ? 1 : 0)} ${units[unit]}`;
+}
+
 function resultText(outcome) {
-    if (outcome.backup) return `Updated · original: ${outcome.backup}`;
+    if (outcome.backup) return `Updated · original kept for restore: ${outcome.backup}`;
     const reasons = [
         ["packet data and timing", "Packet data and timing mismatch"],
         ["packet data", "Packet data mismatch"],
@@ -466,7 +473,7 @@ audioField("apply").onclick = () => {
     audioField("confirm-summary").textContent = `Remove ${tracks} audio tracks from ${selected.length} videos?`;
     const list = audioField("confirm-list");
     list.replaceChildren();
-    addLines(list, selected.map(entry => `${entry.path} — ${entry.removed.map(describeTrack).join("; ")}`), "li");
+    addLines(list, selected.map(entry => `${entry.path}: ${entry.removed.map(describeTrack).join("; ")}`), "li");
     audioDialog.returnValue = "cancel";
     audioDialog.showModal();
 };
@@ -502,7 +509,7 @@ function renderAudioJob() {
     audioField("job-cancel").disabled = !audioJobActive();
     const results = audioField("job-results");
     results.replaceChildren();
-    addLines(results, job.outcomes.map(outcome => `${outcome.path} — ${resultText(outcome)}`), "li");
+    addLines(results, job.outcomes.map(outcome => `${outcome.path}: ${resultText(outcome)}`), "li");
     if (job.revision === audioPreview?.revision) {
         for (const outcome of job.outcomes) {
             audioOutcomes.set(outcome.id, outcome);
@@ -539,34 +546,100 @@ audioField("job-cancel").onclick = async () => {
     }
 };
 
-async function loadAudioHistory() {
+const historyLabels = {
+    updated: "Updated · original kept", restored: "Restored to the original", "original deleted": "Updated · original deleted",
+    skipped: "Unchanged", prepared: "Interrupted before replacement",
+};
+let historyBusy = false;
+
+function historyControls() {
+    for (const button of audioField("history").querySelectorAll("button")) button.disabled = historyBusy;
+    audioField("delete-age").disabled = historyBusy;
+}
+
+async function historyAction(payload, working) {
     const status = audioField("history-status");
-    status.textContent = "Loading history…";
+    historyBusy = true;
+    historyControls();
+    status.textContent = working;
+    try {
+        return await audioRequest(payload);
+    } finally {
+        historyBusy = false;
+        historyControls();
+    }
+}
+
+async function loadAudioHistory(message = "") {
+    const status = audioField("history-status");
+    if (!message) status.textContent = "Loading history…";
     try {
         const history = await audioRequest({ action: "history" });
         const list = audioField("history-list");
         list.replaceChildren();
-        status.textContent = history.length ? "Showing up to 100 recent outcomes." : "No changes recorded.";
+        const kept = history.filter(row => row.status === "updated");
+        const space = kept.reduce((total, row) => total + (row.originalSize ?? 0), 0);
+        status.textContent = message || (history.length
+            ? `Showing up to 100 recent outcomes. ${kept.length} ${kept.length === 1 ? "original is" : "originals are"} kept, using ${audioSize(space)}.`
+            : "No changes recorded.");
         for (const row of history) {
             const item = document.createElement("li");
-            item.textContent = `${row.path} · ${row.status ?? "Legacy backup"}`;
-            addLines(item, [...(row.backup ? [`Original: ${row.backup}`] : []),
-                ...(row.error ? [row.error] : []), ...(row.removed ?? []).map(describeTrack)], "small");
-            if (row.status === "updated") item.append(pickerButton("Restore original", async () => {
-                if (!await Kit.confirm({ title: "Restore original audio", message: row.path, confirmLabel: "Restore" })) return;
-                try {
-                    await audioRequest({ action: "restore", id: row.id });
-                    await loadAudioHistory();
-                } catch (error) {
-                    status.textContent = error.message;
-                }
-            }));
+            item.textContent = `${row.path} · ${historyLabels[row.status] ?? row.status ?? "Legacy backup"}`;
+            const since = row.keptSince ? ` since ${new Date(row.keptSince * 1000).toLocaleDateString()}` : "";
+            addLines(item, [
+                ...(row.backup && row.status === "updated"
+                    ? [`Original${row.originalSize ? ` (${audioSize(row.originalSize)})` : ""} kept${since}: ${row.backup}`] : []),
+                ...(row.error ? [row.error] : []), ...(row.removed ?? []).map(track => `Removed: ${describeTrack(track)}`)], "small");
+            if (row.status === "updated") {
+                const actions = document.createElement("div");
+                actions.className = "actions";
+                const restore = pickerButton("Restore original", async () => {
+                    if (!await Kit.confirm({ title: "Restore original audio", confirmLabel: "Restore",
+                        message: `${row.path} is replaced by its original, with every audio track back.` })) return;
+                    try {
+                        await historyAction({ action: "restore", id: row.id }, "Restoring the original…");
+                        await loadAudioHistory("Original restored.");
+                    } catch (error) {
+                        status.textContent = error.message;
+                    }
+                }, `Restore original of ${row.path}`);
+                const remove = pickerButton("Delete original", async () => {
+                    if (!await Kit.confirm({ title: "Delete original", confirmLabel: "Delete original", danger: true,
+                        message: `The kept original of ${row.path}${row.originalSize ? ` (${audioSize(row.originalSize)})` : ""} is deleted to free its disk space. The updated video stays. This cannot be undone, and the video can no longer be restored.` })) return;
+                    try {
+                        const result = await historyAction({ action: "delete-originals", id: row.id }, "Deleting the original…");
+                        await loadAudioHistory(`Original deleted. ${audioSize(result.freed)} freed.`);
+                    } catch (error) {
+                        status.textContent = error.message;
+                    }
+                }, `Delete original of ${row.path}`);
+                remove.className = "danger";
+                actions.append(restore, remove);
+                item.append(actions);
+            }
             list.append(item);
         }
+        historyControls();
     } catch (error) {
         status.textContent = error.message;
     }
 }
+audioField("delete-old").onclick = async () => {
+    const days = Number(audioField("delete-age").value);
+    if (!await Kit.confirm({ title: "Delete old originals", confirmLabel: "Delete originals", danger: true,
+        message: `Every kept original from an update at least ${days} days ago is deleted to free its disk space. The updated videos stay. ` +
+            "An original is kept if its video changed since the update. This cannot be undone." })) return;
+    const status = audioField("history-status");
+    try {
+        const result = await historyAction({ action: "delete-originals", days }, "Deleting old originals…");
+        const kept = result.keptCount ? ` ${result.keptCount} kept because the video or original changed: ${result.kept.join("; ")}` : "";
+        await loadAudioHistory(result.deleted || result.keptCount
+            ? `${result.deleted} ${result.deleted === 1 ? "original" : "originals"} deleted, ${audioSize(result.freed)} freed.${kept}`
+            : `No originals are ${days} or more days old.`);
+    } catch (error) {
+        status.textContent = error.message;
+    }
+};
 audioField("history").addEventListener("toggle", () => {
     if (audioField("history").open) loadAudioHistory();
 });

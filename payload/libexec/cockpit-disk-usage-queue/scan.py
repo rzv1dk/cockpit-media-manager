@@ -87,7 +87,7 @@ def scan(paths, limit, ranking, filters, progress=None):
                 continue
             dirs[:] = [
                 name for name in dirs
-                if name != ".cockpit-originals" and not name.startswith(".cockpit-encode-")
+                if name != site_config.ROLLBACK_NAME and not name.startswith(site_config.STAGING_PREFIXES)
                 and os.path.join(directory, name) not in excluded
                 and not site_config.is_excluded(os.path.join(directory, name))
             ]

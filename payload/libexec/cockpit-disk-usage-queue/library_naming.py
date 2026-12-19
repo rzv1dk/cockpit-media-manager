@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -503,6 +504,58 @@ def no_replace_renamer():
     return rename
 
 
+# The Rename page's list of applied renames (oldest first), each named by its undo journal.
+APPLIED_INDEX = Path.home() / ".local/state/cockpit-media-rename/applied.json"
+APPLIED_LIMIT = 200
+JOURNAL_ID = re.compile(r"rename-[a-z0-9_]{1,64}")
+
+
+def journal_folder():
+    """Where undo journals are kept when no journal path is given."""
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "media-rename"
+
+
+def applied_renames(change=None):
+    """The index of applied renames. With change, call change(records) under the index lock,
+    keep the newest APPLIED_LIMIT records and save them; return what change returned."""
+    APPLIED_INDEX.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (APPLIED_INDEX.parent / "applied.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            records = json.loads(APPLIED_INDEX.read_text())
+        except (FileNotFoundError, ValueError):
+            records = []
+        if not isinstance(records, list):
+            records = []
+        records = [row for row in records if isinstance(row, dict) and JOURNAL_ID.fullmatch(str(row.get("id")))]
+        if change is None:
+            return records
+        result = change(records)
+        with tempfile.NamedTemporaryFile(mode="w", dir=APPLIED_INDEX.parent, prefix=".applied-",
+                                         delete=False) as output:
+            try:
+                json.dump(records[-APPLIED_LIMIT:], output)
+                output.flush()
+                os.fsync(output.fileno())
+                output.close()
+                os.replace(output.name, APPLIED_INDEX)
+            finally:
+                Path(output.name).unlink(missing_ok=True)
+        return result
+
+
+def remember_applied(journal, moves, origin):
+    """List an applied rename on the Rename page so it can be undone there. Returns False if the
+    list could not be saved; the rename stands and its journal still allows undo with --undo."""
+    entry = {"id": Path(journal).stem, "at": int(time.time()), "origin": origin, "status": "applied",
+             "moves": [[str(move[0]), str(move[1])] for move in moves]}
+    try:
+        applied_renames(lambda records: records.append(entry))
+        return True
+    except OSError:
+        return False
+
+
 def open_journal(root, requested, version=1):
     if requested:
         path = requested.absolute()
@@ -510,7 +563,7 @@ def open_journal(root, requested, version=1):
             raise ValueError("store the undo journal outside the media scan root")
         handle = open(path, "x", opener=lambda name, flags: os.open(name, flags, 0o600))
     else:
-        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "media-rename"
+        state = journal_folder()
         if state.resolve().is_relative_to(root.resolve()):
             raise ValueError("store the undo journal outside the media scan root using --journal")
         state.mkdir(mode=0o700, parents=True, exist_ok=True)

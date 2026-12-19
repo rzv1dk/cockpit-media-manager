@@ -3,14 +3,25 @@ from contextlib import closing
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
+import encoder
 import library_naming as naming
 import media
 import queue
 import site_config
+
+
+def ffprobe():
+    """(ffprobe, folder to run it in) from the shared FFmpeg lookup."""
+    try:
+        _, probe, cwd = encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFprobe was not found. Install FFmpeg, or add an Emby install folder in Settings.") from None
+    return probe, cwd
 
 
 def plan(source, title):
@@ -48,7 +59,7 @@ def plan(source, title):
     if source in ambiguous:
         raise ValueError("A sidecar may belong to more than one video version.")
     before = naming.file_fingerprint(source)
-    tag = naming.technical(source, before[2], ("/usr/bin/ffprobe", None))
+    tag = naming.technical(source, before[2], ffprobe())
     if before != naming.file_fingerprint(source):
         raise ValueError("File changed while reading media metadata.")
     target = directory / f"{clean} - {tag}{source.suffix}"
@@ -92,7 +103,9 @@ def main():
             with naming.open_journal(source.parent, None) as journal:
                 naming.write_journal(journal, records)
                 naming.apply_group(moves, naming.no_replace_renamer())
-                result["journal"] = journal.name
+                result["journal"] = Path(journal.name).stem
+            # Listed under Recent renames on the Rename page, where it can be undone.
+            result["undo"] = naming.remember_applied(journal.name, records, "file")
     print(json.dumps(result))
 
 

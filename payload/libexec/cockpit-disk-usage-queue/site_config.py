@@ -49,6 +49,11 @@ TYPES = ("movies", "tvshows")
 MAX_ENTRIES = 64
 # Media Manager's own rollback folder, created beside a file it replaces.
 ROLLBACK_NAME = ".cockpit-originals"
+# Audio Languages' rollback folder beside each video it updated.
+AUDIO_ROLLBACK_NAME = ".cockpit-audio-originals"
+# Working folders that Encode and Audio Languages create beside a video while they work. The audio
+# prefix also covers AUDIO_ROLLBACK_NAME.
+STAGING_PREFIXES = (".cockpit-encode-", ".cockpit-audio-")
 # The defaults the earlier format implied; used only to convert it.
 LEGACY_FOLDERS = {"movies": "movies", "tvshows": "tvshows", "downloads": "downloads"}
 LEGACY_EXCLUDED = ("_scripts",)
@@ -226,11 +231,12 @@ def in_downloads(path):
 
 def is_excluded(path):
     """True for anything that must never be scanned or changed: a configured excluded
-    folder, the re-encoded copies folder, or Media Manager's own rollback folders."""
+    folder, the re-encoded copies folder, or Media Manager's own rollback and working folders
+    (Encode's and Audio Languages')."""
     path = Path(path)
     inside = lambda folder: path == folder or path.is_relative_to(folder)  # noqa: E731
     return (any(inside(folder) for folder in EXCLUDED) or (ENCODED is not None and inside(ENCODED))
-            or ROLLBACK_NAME in path.parts or any(part.startswith(".cockpit-encode-") for part in path.parts))
+            or ROLLBACK_NAME in path.parts or any(part.startswith(STAGING_PREFIXES) for part in path.parts))
 
 
 def available(folder):
