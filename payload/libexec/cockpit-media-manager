@@ -215,9 +215,10 @@ def login_user():
 
 
 def change_user(environ=None, euid=None):
-    """Who made a change. Running as root through Cockpit's administrative access: the sudo user (SUDO_USER), else
-    the pkexec caller (PKEXEC_UID), else the login uid of this process. Only when none of these names an account is
-    the name the page sent (COCKPIT_MEDIA_MANAGER_USER) used, and then it is marked as reported by the page."""
+    """Who made a change. The kernel's login uid comes first: the page can't change it. Running as root through
+    Cockpit's administrative access, the sudo user (SUDO_USER) or pkexec caller (PKEXEC_UID) is used when there is
+    no login uid (common in containers), and shown beside the login account if they disagree. Only when none of
+    these names an account is the name the page sent (COCKPIT_MEDIA_MANAGER_USER) used, marked as reported by it."""
     environ = os.environ if environ is None else environ
     euid = os.geteuid() if euid is None else euid
     login = login_user()
@@ -229,11 +230,11 @@ def change_user(environ=None, euid=None):
             name = sudo
         elif pkexec.isdigit():
             name = account_name(int(pkexec))
-    if name:
-        # The environment comes with the request; the login uid does not. Show both if they ever disagree.
-        return clean_name(name if not login or login == name else f"{name} (signed in as {login})")
     if login:
-        return clean_name(login)
+        # The environment comes with the request; the login uid does not. Show both if they ever disagree.
+        return clean_name(login if not name or name == login else f"{login} (sudo user {name})")
+    if name:
+        return clean_name(name)
     page = clean_name(environ.get("COCKPIT_MEDIA_MANAGER_USER", ""))
     if page:
         return page[:USER_LIMIT - len(PAGE_SUFFIX)].rstrip() + PAGE_SUFFIX

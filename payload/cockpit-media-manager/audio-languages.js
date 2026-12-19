@@ -548,7 +548,7 @@ audioField("job-cancel").onclick = async () => {
 
 const historyLabels = {
     updated: "Updated · original kept", restored: "Restored to the original", "original deleted": "Updated · original deleted",
-    skipped: "Unchanged", prepared: "Interrupted before replacement",
+    skipped: "Unchanged", prepared: "Interrupted, not verified",
 };
 let historyBusy = false;
 

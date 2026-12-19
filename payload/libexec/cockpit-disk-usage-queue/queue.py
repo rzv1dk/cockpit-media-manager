@@ -31,7 +31,10 @@ def output_folder():
 
 def media_tools():
     """(ffmpeg, ffprobe, folder to run them in), from PATH or an Emby install folder in Settings."""
-    return encoder.ffmpeg_tools()
+    try:
+        return encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFmpeg was not found. Install FFmpeg, or add an Emby install folder in Settings.") from None
 
 
 def connect():
@@ -49,11 +52,9 @@ def connect():
         output_path TEXT NOT NULL, backup_path TEXT, backup_allocated INTEGER NOT NULL,
         hdr INTEGER NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0
     )""")
-    columns = {row[1] for row in db.execute("PRAGMA table_info(outputs)")}
-    if "purged_bytes" not in columns:
-        # Space freed by deleting the rollback copy of a reviewed replacement.
-        db.execute("ALTER TABLE outputs ADD COLUMN purged_bytes INTEGER NOT NULL DEFAULT 0")
-        db.commit()
+    # Space freed by deleting rollback copies. A table of its own, not a new column in outputs, so an
+    # older release (after a rollback) can still write outputs rows the way it always has.
+    db.execute("CREATE TABLE IF NOT EXISTS purged (job_id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0)")
     return db
 
 
@@ -288,7 +289,7 @@ def review(db):
     return {"items": [row for row in rows if not row["reviewed"]],
             "library_saved": sum(row["source_bytes"] - row["output_bytes"] for row in replaced),
             "retained": retained, "retained_partial": unknown,
-            "reclaimed": sum(row["purged_bytes"] for row in rows),
+            "reclaimed": db.execute("SELECT COALESCE(SUM(bytes), 0) FROM purged").fetchone()[0],
             "originals": originals}
 
 
@@ -323,8 +324,9 @@ def delete_original(db, job_id):
     with db:
         db.execute("BEGIN IMMEDIATE")
         backup.unlink()
-        db.execute("UPDATE outputs SET backup_path = NULL, backup_allocated = 0, purged_bytes = purged_bytes + ? "
-                   "WHERE job_id = ?", (freed, job_id))
+        db.execute("UPDATE outputs SET backup_path = NULL, backup_allocated = 0 WHERE job_id = ?", (job_id,))
+        db.execute("INSERT INTO purged (job_id, bytes) VALUES (?, ?) "
+                   "ON CONFLICT (job_id) DO UPDATE SET bytes = bytes + excluded.bytes", (job_id, freed))
     # Remove the rollback folder once nothing but its marker is left.
     with suppress(OSError):
         if {item.name for item in folder.iterdir()} <= {".ignore"}:

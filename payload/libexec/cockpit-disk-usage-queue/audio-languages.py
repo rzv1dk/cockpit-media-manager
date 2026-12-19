@@ -599,9 +599,12 @@ def history():
             continue
         try:
             actual = identity(Path(row["path"]))
+            # Replacing the video drops the original's link count, which changes its change time, so
+            # the original is matched without it (as the replacement is) and its identity refreshed.
+            original = identity(Path(row["backup"]))
             if (actual.rsplit(":", 1)[0] == row["replacement"].rsplit(":", 1)[0]
-                    and identity(Path(row["backup"])) == row["original"]):
-                row.update(status="updated", replacement=actual)
+                    and original.rsplit(":", 1)[0] == row["original"].rsplit(":", 1)[0]):
+                row.update(status="updated", replacement=actual, original=original)
         except OSError:
             pass
     return records

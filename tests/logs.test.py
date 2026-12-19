@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert m.change_user(page, euid=0) == me and m.change_user(page, euid=1000) == me, "the login uid before the page's name"
     assert m.change_user({"SUDO_USER": me, **page}, euid=0) == me
     if other:
-        assert m.change_user({"SUDO_USER": other.pw_name}, euid=0) == f"{other.pw_name} (signed in as {me})", "a disagreement is shown"
+        assert m.change_user({"SUDO_USER": other.pw_name}, euid=0) == f"{me} (sudo user {other.pw_name})", "a disagreement is shown, login account first"
     loginuid.unlink()
     assert m.change_user({"SUDO_USER": "sam\nBy: x"}, euid=0) == "an administrator", "a name with a line break is not taken from sudo"
     long = m.change_user({"COCKPIT_MEDIA_MANAGER_USER": "a\x1b[31m" + "b" * 100}, euid=0)

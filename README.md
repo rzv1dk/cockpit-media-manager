@@ -5,7 +5,7 @@ Media Manager groups Prowlarr, qBittorrent, encoding, library renaming, audio-la
 ## Shared with the other plugins
 
 - **Version and one-click update in the title bar.** Next to the version number, the title bar shows whether it is the newest on GitHub (the latest release, or the main branch when that is newer). When it isn't, **Update to vX.Y.Z** installs it, with the progress in a dialog, then **Reload to finish update**. The check is kept for an hour. One-click updates need [Updates](https://github.com/rzv1dk/cockpit-updates), which installs the collection's installer.
-- **Keep logs.** Every change is recorded, with who made it, in `/var/log/cockpit-media-manager`. Who made it is worked out on the server: the sudo user, or the pkexec caller, or else the account the session signed in as; if these differ both are shown ("NAME (signed in as OTHER)"), and only when none is available is the name sent by the page used, marked "(reported by page)". The records folder is root-only, so turn on administrative access to see them. On the Logs page, choose how long records are kept (7 days to a year, or forever; 90 days unless changed): older ones are deleted automatically. **Clear logs** deletes them all now and keeps one record saying who cleared them.
+- **Keep logs.** Every change is recorded, with who made it, in `/var/log/cockpit-media-manager`. Who made it is worked out on the server: the account the session signed in as (the kernel's login uid, which the page can't change), or, where there is none (common in containers), the sudo user or pkexec caller; if the sudo user differs from the signed-in account both are shown ("NAME (sudo user OTHER)"). Only when none is available is the name sent by the page used, marked "(reported by page)". The records folder is root-only, so turn on administrative access to see them. On the Logs page, choose how long records are kept (7 days to a year, or forever; 90 days unless changed): older ones are deleted automatically. **Clear logs** deletes them all now and keeps one record saying who cleared them.
 - **Export and import:** the library settings, on the Settings page.
 
 ## Install
@@ -44,7 +44,7 @@ sudo cockpit-media-manager-update rollback           # switch to the newest kept
 sudo cockpit-media-manager-update rollback 2.9.0     # switch to a named kept release (older or newer)
 ```
 
-`rollback` takes the same lock as an install. Before switching it checks that the release has the expected files, helper layout and VERSION, is owned by root, and that its helpers compile, then swaps the `current` pointer in one step, so pages and helpers never see a half-switched install. Reload Cockpit afterwards. To return to a newer release you kept, run `rollback` with its version.
+`rollback` takes the same lock as an install. Before switching it checks that the release has the expected files, helper layout and VERSION, is owned by root, and that its helpers compile, then swaps the `current` pointer in one step, so pages and helpers never see a half-switched install. Reload Cockpit afterwards, and restart the background workers so they run the release you switched to: `sudo systemctl restart 'cockpit-media-encode@*' 'cockpit-media-audio@*'` (after their current jobs finish). To return to a newer release you kept, run `rollback` with its version.
 
 ### Checking the background units
 

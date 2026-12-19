@@ -59,6 +59,10 @@ with tempfile.TemporaryDirectory() as folder:
         "encodedFolder": str(encoded)}))
     encode_queue.STATE = base / "state"
     db = encode_queue.connect()
+    # An older release (after a rollback) writes outputs rows without a column list; that must keep working.
+    with db:
+        db.execute("INSERT INTO outputs VALUES (?, ?, ?, ?, ?, ?, ?, 0)", (999, 1, 1, "/old", None, 0, 0))
+        db.execute("DELETE FROM outputs WHERE job_id = 999")
 
     # The excluded-folder rules cover staging folders, so they must not stop the final publish step.
     assert site_config.is_excluded(encoded / ".cockpit-encode-x")

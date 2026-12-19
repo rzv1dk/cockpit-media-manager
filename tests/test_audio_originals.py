@@ -123,4 +123,22 @@ with tempfile.TemporaryDirectory() as folder:
     legacy = {key: value for key, value in one.items() if key not in ("at", "keptSince", "originalSize")}
     assert abs(audio.kept_since(legacy) - time.time()) < 120
 
+    # A replacement interrupted after the file was swapped but before "updated" was journalled is
+    # recovered: swapping drops the original's link count, which changes only its change time.
+    crash = base / "crash"
+    crash.mkdir()
+    (crash / "video.mkv").write_bytes(b"original")
+    (crash / "new.mkv").write_bytes(b"replacement")
+    kept = crash / "kept.mkv"
+    os.link(crash / "video.mkv", kept)
+    time.sleep(0.02)
+    record = {"id": "crash1", "status": "prepared", "path": str(crash / "video.mkv"), "root": str(crash),
+              "backup": str(kept), "removed": [], "original": audio.identity(kept),
+              "replacement": audio.identity(crash / "new.mkv")}
+    audio.journal(record)
+    os.replace(crash / "new.mkv", crash / "video.mkv")
+    assert audio.identity(kept) != record["original"], "the swap should change the original's change time"
+    recovered = audio.history()["crash1"]
+    assert recovered["status"] == "updated" and recovered["original"] == audio.identity(kept), recovered
+
 print("Audio Languages originals, exclusion and FFmpeg lookup tests passed.")
