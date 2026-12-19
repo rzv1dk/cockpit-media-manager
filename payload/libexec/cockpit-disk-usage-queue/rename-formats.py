@@ -20,6 +20,11 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 import encoder
 import library_naming as naming
+import rename_options
+import rename_chars
+import rename_folders
+import rename_subtitles
+import rename_tags
 import queue
 import site_config
 
@@ -31,8 +36,8 @@ DEFAULTS = {
     "movies": "{title} ({year}) - {technical}",
     "tvshows": "{show} ({year}) - {episodeCode} - {episodeTitle} - {technical}",
 }
-COMMON = {"technical", "resolution", "videoCodec", "audioCodec", "bitrate", "year"}
-TECHNICAL = COMMON - {"year"}
+TECHNICAL = set(rename_tags.FIELDS)
+COMMON = TECHNICAL | {"year"}
 FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
@@ -147,25 +152,30 @@ def ffprobe():
     return probe, cwd
 
 
-def group(source, root, kind, template, values, ownership=None, probe=None):
+def group(source, root, kind, template, values, ownership=None, probe=None, options=None):
+    options = rename_options.defaults() if options is None else options
     validate_source(source, root)
     tokens = fields(template, kind)
     if kind == "tvshows" and "-E" in values["episodeCode"] and "episodeCode" not in tokens:
         raise ValueError("Use {episodeCode} to preserve both episode numbers in a multi-episode file.")
     before = naming.file_fingerprint(source)
     if tokens & TECHNICAL:
-        tag = naming.technical(source, before[2], probe or ffprobe())
-        resolution, video, audio, bitrate = tag[1:-1].split("-", 3)
-        values = {**values, "technical": tag, "resolution": resolution, "videoCodec": video,
-                  "audioCodec": audio, "bitrate": bitrate}
+        _, technical = rename_tags.tag(source, before[2], probe or ffprobe(), options["technical"])
+        values = {**values, **technical}
     if any(not values.get(field) for field in tokens):
         raise ValueError("A metadata field required by this format could not be verified.")
     if before != naming.file_fingerprint(source):
         raise ValueError("File changed during the scan.")
-    name = naming.clean_title(template.format_map(values))
+    def clean(text):
+        return rename_chars.clean(text, options["characters"])
+
+    name = clean(template.format_map(values))
     if not name or name.startswith("."):
         raise ValueError("The format produced an empty or hidden filename.")
-    target = source.with_name(name + source.suffix)
+    folder = rename_folders.target_folder(source, root, kind, values, options["folders"], clean)
+    maximum = os.pathconf(source.parent, "PC_NAME_MAX")
+    name = rename_chars.fit(name, source.suffix, maximum, options["characters"])
+    target = folder / (name + source.suffix)
     if ownership is None:
         siblings = [p for p in source.parent.iterdir() if not p.is_symlink() and p.is_file()]
         ownership = naming.sidecar_owners(
@@ -177,10 +187,9 @@ def group(source, root, kind, template, values, ownership=None, probe=None):
         raise ValueError("A sidecar may belong to more than one video.")
     moves = [naming.Move(source, target, before)] if source != target else []
     for sidecar, prefix, tail in owners[source]:
-        destination = source.parent / naming.sidecar_name(sidecar, target, prefix, tail)
+        destination = folder / rename_subtitles.name(sidecar, target, prefix, tail, options["subtitles"])
         if sidecar != destination:
             moves.append(naming.Move(sidecar, destination, naming.file_fingerprint(sidecar)))
-    maximum = os.pathconf(source.parent, "PC_NAME_MAX")
     if len({move.target for move in moves}) != len(moves):
         raise ValueError("Multiple files would receive the same name.")
     for move in moves:
@@ -195,6 +204,7 @@ def records(moves):
 
 def scan(request):
     templates = formats(request)
+    options = rename_options.validate(request.get("options"))
     selection = request.get("libraries")
     roots = {str(folder): (folder, kind) for folder, kind, _ in site_config.LIBRARIES if site_config.available(folder)}
     if (not isinstance(selection, list) or not selection
@@ -247,7 +257,7 @@ def scan(request):
                 emit({"progress": f"Checking {checked:,} of {total:,} videos · {len(candidates):,} proposed changes"})
             try:
                 values = metadata(source, kind, names.get(source))
-                moves = group(source, root, kind, templates[kind], values, ownership, probe)
+                moves = group(source, root, kind, templates[kind], values, ownership, probe, options)
                 if moves:
                     candidates.append({"source": str(source), "root": str(root), "kind": kind,
                                        "values": values, "moves": records(moves)})
@@ -266,7 +276,7 @@ def scan(request):
         visible.append({"id": identity, "source": item["source"],
                         "moves": [move[:2] for move in item["moves"]]})
     revision = secrets.token_hex(12)
-    write(PREVIEW, {"revision": revision, "formats": templates, "entries": preview})
+    write(PREVIEW, {"revision": revision, "formats": templates, "options": options, "entries": preview})
     return {"revision": revision, "checked": checked, "entries": visible, "skipped": dict(skipped)}
 
 
@@ -292,7 +302,8 @@ def apply(request):
                 if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN (?, ?, ?)",
                               (str(source), *queue.ACTIVE)).fetchone():
                     raise ValueError("This video has an active or queued encode.")
-                moves = group(source, root, kind, preview["formats"][kind], item["values"], probe=probe)
+                moves = group(source, root, kind, preview["formats"][kind], item["values"], probe=probe,
+                              options=rename_options.validate(preview.get("options")))
                 if not moves or records(moves) != item["moves"]:
                     raise ValueError("The rename plan changed. Scan again before applying.")
                 with naming.open_journal(source.parent, None) as journal:
@@ -473,7 +484,11 @@ def main(request):
     action = request.get("action")
     if action == "settings":
         saved = read(SETTINGS, {})
-        return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey")),
+        try:
+            options = rename_options.validate(saved.get("options"))
+        except ValueError:
+            options = rename_options.defaults()
+        return {"formats": saved.get("formats", DEFAULTS), "options": options, "emby": bool(saved.get("embyKey")),
                 "libraries": [{"path": str(folder), "kind": kind, "name": name, "available": site_config.available(folder)}
                               for folder, kind, name in site_config.LIBRARIES]}
     if action in {"emby-settings", "emby-test", "emby-save", "emby-libraries"}:
@@ -481,6 +496,7 @@ def main(request):
     if action == "save":
         saved = read(SETTINGS, {})
         saved["formats"] = formats(request)
+        saved["options"] = rename_options.validate(request.get("options"))
         write(SETTINGS, saved)
         return {"emby": bool(saved.get("embyKey"))}
     if action == "recent":

@@ -199,8 +199,8 @@ field("format-settings").addEventListener("submit", async event => {
     busy = true;
     controls();
     try {
-        await call({ action: "save", formats: draft() });
-        field("format-status").textContent = "Movie and TV filename formats saved.";
+        await call({ action: "save", formats: draft(), options: RenameOptions.read() });
+        field("format-status").textContent = "Filename formats and naming options saved.";
     } catch (error) {
         field("format-status").textContent = error.message;
     } finally {
@@ -222,7 +222,7 @@ field("format-scan").addEventListener("submit", async event => {
     busy = true;
     page = 0;
     scanStatus.textContent = "Reading library folders…";
-    const running = call({ action: "scan", formats: draft(), libraries, scope: field("rename-scope").value.trim() });
+    const running = call({ action: "scan", formats: draft(), options: RenameOptions.read(), libraries, scope: field("rename-scope").value.trim() });
     controls();
     try {
         preview = await running;
@@ -311,6 +311,11 @@ function renderLibraries(libraries) {
         const saved = await call({ action: "settings" });
         movieFormat.value = saved.formats.movies;
         tvFormat.value = saved.formats.tvshows;
+        RenameOptions.render(saved.options, () => {
+            invalidate();
+            field("format-status").textContent = "Naming options edited. Save to keep them for next time.";
+            scanStatus.textContent = "";
+        });
         field("rename-emby").textContent = saved.emby
             ? "Emby titles and episodes are matched using the connection saved in Settings."
             : "No Emby connection is saved, so names come from folders and filenames only. Add one in Settings.";
