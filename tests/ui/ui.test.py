@@ -55,7 +55,9 @@ with tempfile.TemporaryDirectory() as folder:
     site = root / "libexec/cockpit-disk-usage-queue/site_config.py"
     text = site.read_text()
     assert text.count(REAL_CONFIG) == 1
-    site.write_text(text.replace(REAL_CONFIG, f"Path({str(config)!r})"))
+    # The test's own settings file, which it may write without root (GitHub's runners don't run tests as root).
+    assert text.count("if os.geteuid() != 0:") == 1
+    site.write_text(text.replace(REAL_CONFIG, f"Path({str(config)!r})").replace("if os.geteuid() != 0:", "if False:"))
     for d in ("Movies/Arrival (2016)", "TV Shows/Severance/Season 1", "downloads/working"):
         (media / d).mkdir(parents=True)
     (media / "Movies/Arrival (2016)/Arrival (2016).mkv").write_bytes(b"x" * 2 * 2**20)
