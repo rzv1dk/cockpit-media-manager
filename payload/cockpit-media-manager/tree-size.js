@@ -9,7 +9,6 @@ const R = 200, R0 = 62;
 const SVG = "http://www.w3.org/2000/svg";
 const $ = id => document.getElementById(id);
 
-let roots = [];
 let process = null;
 let base = null; // the configured folder being browsed
 let current = null; // { node, filesystem, added } shown now
@@ -64,10 +63,14 @@ function setStatus(text, error = false) {
     $("ts-status").classList.toggle("error", error);
 }
 
+/* The folder to measure: one folder from Settings (a library or downloads folder). */
+const picker = MediaFolders.picker($("ts-folders"), { key: "tree-size", downloads: true, single: true, onChange: () => controls() });
+let pickerDisabled = false;
+
 function controls() {
     const busy = Boolean(process);
-    $("ts-scan").disabled = busy || !$("ts-root").value;
-    $("ts-root").disabled = busy;
+    $("ts-scan").disabled = busy || !picker.paths().length;
+    if (pickerDisabled !== busy) { pickerDisabled = busy; picker.disable(busy) }
     $("ts-added").disabled = busy;
     $("ts-cancel").disabled = !busy;
     $("ts-refresh").disabled = busy || !current;
@@ -100,33 +103,6 @@ function helper(request, onProgress) {
         if (!reply || reply.error) throw new Error(reply?.error || "No response from the Tree Size helper.");
         return reply.result;
     }).finally(() => { process = null; controls() });
-}
-
-async function loadRoots() {
-    const select = $("ts-root");
-    try {
-        roots = (await helper({ action: "roots" })).roots;
-        select.replaceChildren();
-        if (!roots.length) {
-            select.append(el("option", { value: "", text: "No folders configured" }));
-            setStatus("Add library or downloads folders under Settings first.");
-            return;
-        }
-        for (const root of roots) {
-            const label = root.kind === "downloads" ? "Downloads" : root.name;
-            const option = el("option", { value: root.path, text: `${label} · ${root.path}${root.available ? "" : " (unavailable)"}` });
-            if (!root.available) option.disabled = true;
-            select.append(option);
-        }
-        const first = roots.find(root => root.available);
-        select.value = first ? first.path : "";
-        if (!first) setStatus("None of the configured folders is available.", true);
-    } catch (error) {
-        select.replaceChildren(el("option", { value: "", text: "Unavailable" }));
-        setStatus(`Could not read the configured folders: ${error.message}`, true);
-    } finally {
-        controls();
-    }
 }
 
 /* Folder lookups in what has already been measured, so moving around a measured
@@ -333,8 +309,8 @@ function drawCrumbs() {
     }
     parts.forEach((part, index) => {
         if (index) nav.append(el("span", { class: "sep", text: "›" }));
-        const root = roots.find(item => item.path === base);
-        const name = index ? part.slice(part.lastIndexOf("/") + 1) : root ? (root.kind === "downloads" ? "Downloads" : root.name) : part;
+        const root = picker.folders().find(item => item.path === base);
+        const name = index ? part.slice(part.lastIndexOf("/") + 1) : root ? (root.type === "downloads" ? "Downloads" : root.name) : part;
         const last = index === parts.length - 1;
         const button = el("button", { type: "button", text: name, title: part });
         if (last) button.setAttribute("aria-current", "location");
@@ -349,11 +325,11 @@ function show(view) {
     $("ts-tiles").hidden = false;
     $("ts-size").textContent = size(view.node.size);
     $("ts-files").textContent = (view.node.files || 0).toLocaleString();
-    $("ts-folders").textContent = (view.node.folders || 0).toLocaleString();
+    $("ts-folder-count").textContent = (view.node.folders || 0).toLocaleString();
     const range = view.added ? ADDED_TEXT[view.added] : null;
     $("ts-size-label").textContent = range ? `Added ${range}` : "Size of this folder";
     $("ts-files-label").textContent = range ? "Files added" : "Files";
-    $("ts-folders-label").textContent = range ? "Folders with new files" : "Folders";
+    $("ts-folder-count-label").textContent = range ? "Folders with new files" : "Folders";
     $("ts-summary").hidden = !range;
     $("ts-summary").textContent = range ? `Added ${range}: ${size(view.node.size)} in ${plural(view.node.files || 0, "file")}` : "";
     const fs = view.filesystem;
@@ -368,12 +344,12 @@ function show(view) {
 
 $("ts-form").addEventListener("submit", event => {
     event.preventDefault();
-    if (process || !$("ts-root").value) return;
-    base = $("ts-root").value;
+    const chosen = picker.paths()[0];
+    if (process || !chosen) return;
+    base = chosen;
     caches.clear();
     open(base, { fresh: true });
 });
-$("ts-root").addEventListener("change", controls);
 try {
     const saved = localStorage.getItem(ADDED_KEY);
     if (saved && [...$("ts-added").options].some(option => option.value === saved)) $("ts-added").value = saved;
@@ -387,4 +363,4 @@ $("ts-encode-here").addEventListener("click", () => current && openWith("encode"
 $("ts-cancel").addEventListener("click", () => process?.close("cancelled"));
 $("ts-refresh").addEventListener("click", () => current && open(current.node.path, { fresh: true }));
 
-loadRoots();
+controls();

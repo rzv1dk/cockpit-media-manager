@@ -12,7 +12,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 import site_config  # noqa: E402
 
-EMPTY = {"libraries": [], "downloads": [], "excluded": [], "encodedFolder": None, "pathMap": [], "embyInstallDirs": []}
+EMPTY = {"libraries": [], "downloads": [], "excluded": [], "encodedFolder": None, "pathMap": [], "embyInstallDirs": [],
+         "embyLibraries": {"follow": False, "types": {}}}
 
 with tempfile.TemporaryDirectory() as folder:
     base = Path(folder).resolve()

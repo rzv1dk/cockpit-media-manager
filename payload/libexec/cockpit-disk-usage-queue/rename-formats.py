@@ -3,6 +3,7 @@
 from collections import Counter
 from contextlib import closing, redirect_stderr, redirect_stdout
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -573,7 +574,10 @@ def emby_libraries(server, key):
             continue
         locations = [loc for loc in item.get("Locations") or [] if isinstance(loc, str) and loc.startswith("/")][:50]
         kind = item.get("CollectionType")
-        libraries.append({"name": str(item.get("Name") or "Library")[:60],
+        ident = str(item.get("ItemId") or item.get("Guid") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", ident):
+            ident = hashlib.sha256(str(item.get("Name") or "").encode()).hexdigest()[:16]
+        libraries.append({"id": ident, "name": str(item.get("Name") or "Library")[:60],
                           "type": kind if kind in ("movies", "tvshows") else (kind or "mixed"),
                           "locations": locations})
     return libraries
@@ -607,9 +611,7 @@ def main(request):
         except ValueError:
             options = rename_options.defaults()
         return {"formats": rename_options.templates(saved.get("formats"), saved.get("options")), "options": options,
-                "emby": bool(saved.get("embyKey")),
-                "libraries": [{"path": str(folder), "kind": kind, "name": name, "available": site_config.available(folder)}
-                              for folder, kind, name in site_config.LIBRARIES]}
+                "emby": bool(saved.get("embyKey"))}
     if action in {"emby-settings", "emby-test", "emby-save", "emby-libraries"}:
         return emby_connection(action, request)
     if action == "save":

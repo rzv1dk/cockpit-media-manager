@@ -65,9 +65,13 @@ const lines = value => value.split("\n").map(line => line.trim()).filter(Boolean
 
 /* ---------- library folders ---------- */
 
+/* A library as saved: custom ones have a name, type and path; Emby's also say which Emby library. */
+const library = ({ name, type, path, source, emby }) => (source === "emby" ? { name, type, path, source, emby } : { name, type, path });
+
 function normalise(config) {
     return config && {
-        libraries: config.libraries.map(({ name, type, path }) => ({ name, type, path })),
+        libraries: config.libraries.map(library),
+        embyLibraries: { follow: Boolean(config.embyLibraries?.follow), types: { ...(config.embyLibraries?.types || {}) } },
         downloads: [...config.downloads],
         excluded: [...config.excluded],
         encodedFolder: config.encodedFolder || "",
@@ -84,28 +88,113 @@ function statusBadge(path) {
     return el("span", { class: "mm-badge bad", text: "Not found" });
 }
 
+const REASONS = {
+    "needs type": "Mixed content: choose a type",
+    "not found": "Not found here: add an Emby path mapping in Advanced",
+    "overlaps": "Overlaps",
+    "unsupported": "Not a movie or TV library",
+    "skipped": "Left out",
+};
+
 function renderLibraries() {
     const body = byId("library-rows");
     body.replaceChildren();
+    const follow = draft.embyLibraries.follow;
+    byId("emby-follow").checked = follow;
+    byId("emby-refresh").hidden = !follow;
     if (!draft.libraries.length) {
         body.append(el("tr", {}, el("td", { colSpan: 5, class: "empty",
-            text: "No libraries yet. Add a folder, or import your libraries from Emby." })));
+            text: follow ? "No libraries yet. Emby has no movie or TV folders found here; add a custom folder." : "No libraries yet. Use Emby's libraries, or add a custom folder." })));
     }
-    draft.libraries.forEach((library, index) => {
-        const name = el("input", { value: library.name, maxLength: 60, "aria-label": "Library name", "data-needs-admin": "",
-            oninput: e => { library.name = e.target.value; dirty() } });
+    draft.libraries.forEach((item, index) => {
+        const fromEmby = item.source === "emby";
+        const report = embyReport.find(row => row.path === item.path && row.id === item.emby);
+        const typeChoice = fromEmby && report && report.embyType !== "movies" && report.embyType !== "tvshows";
         const type = el("select", { "aria-label": "Library type", "data-needs-admin": "",
-            onchange: e => { library.type = e.target.value; dirty() } },
+            onchange: e => {
+                if (fromEmby) { draft.embyLibraries.types[item.emby] = e.target.value; void mergeEmby() }
+                else { item.type = e.target.value; dirty() }
+            } },
             el("option", { value: "movies", text: "Movies" }), el("option", { value: "tvshows", text: "TV shows" }));
-        type.value = library.type;
+        type.value = item.type;
+        const name = fromEmby
+            ? el("div", { class: "mf-emby-name" }, item.name, el("span", { class: "mm-badge", text: "Emby", title: report ? `In Emby as ${report.emby}` : "From Emby" }))
+            : el("input", { value: item.name, maxLength: 60, "aria-label": "Library name", "data-needs-admin": "",
+                oninput: e => { item.name = e.target.value; dirty() } });
         body.append(el("tr", {},
-            el("td", {}, name), el("td", {}, type),
-            el("td", { class: "mono", text: library.path }),
-            el("td", {}, statusBadge(library.path)),
-            el("td", { class: "act" }, el("button", { type: "button", class: "danger", text: "Remove", "data-needs-admin": "",
-                onclick: () => { draft.libraries.splice(index, 1); renderAll(); dirty() } }))));
+            el("td", {}, name),
+            el("td", {}, fromEmby && !typeChoice ? el("span", { text: item.type === "tvshows" ? "TV shows" : "Movies" }) : type),
+            el("td", { class: "mono", text: item.path }),
+            el("td", {}, statusBadge(item.path)),
+            el("td", { class: "act" }, fromEmby
+                ? el("button", { type: "button", text: "Leave out", "data-needs-admin": "", title: "Don't use this Emby library here",
+                    onclick: () => { draft.embyLibraries.types[item.emby] = "skip"; void mergeEmby() } })
+                : el("button", { type: "button", class: "danger", text: "Remove", "data-needs-admin": "",
+                    onclick: () => { draft.libraries.splice(index, 1); renderAll(); dirty() } }))));
     });
+    const unused = follow ? embyReport.filter(row => row.status !== "used") : [];
+    byId("emby-unused").hidden = !unused.length;
+    byId("emby-unused-rows").replaceChildren(...unused.map(row => {
+        let action = null;
+        if (row.status === "needs type") {
+            action = el("select", { "aria-label": `Type for ${row.library}`, "data-needs-admin": "",
+                onchange: e => { if (e.target.value) { draft.embyLibraries.types[row.id] = e.target.value; void mergeEmby() } } },
+                el("option", { value: "", text: "Choose a type" }), el("option", { value: "movies", text: "Movies" }),
+                el("option", { value: "tvshows", text: "TV shows" }), el("option", { value: "skip", text: "Leave out" }));
+        } else if (row.status === "skipped") {
+            action = el("button", { type: "button", text: "Use again", "data-needs-admin": "",
+                onclick: () => { delete draft.embyLibraries.types[row.id]; void mergeEmby() } });
+        }
+        return el("tr", {},
+            el("td", {}, el("div", { text: row.library }), el("div", { class: "sub mono", text: row.emby })),
+            el("td", { class: "mono", text: row.path }),
+            el("td", {}, el("span", { class: "mm-badge", text: row.status === "overlaps" ? `Overlaps ${row.overlaps}` : REASONS[row.status] || row.status })),
+            el("td", { class: "act" }, action));
+    }));
 }
+
+/* ---------- following Emby's libraries ---------- */
+
+let embyCache = null;   // Emby's libraries as last read
+let embyReport = [];    // what happened to each Emby folder in the last merge
+
+/* Merges Emby's libraries into the draft (nothing is saved until Save). fetch reads Emby again. */
+async function mergeEmby({ fetch = false } = {}) {
+    const status = byId("emby-status");
+    try {
+        if (fetch || !embyCache) {
+            setStatus(status, "Reading Emby's libraries…");
+            embyCache = (await helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "rename-formats"], { action: "emby-libraries" })).libraries;
+        }
+        const config = collect();
+        if (!config.encodedFolder) delete config.encodedFolder;
+        const merged = await siteConfig(["--emby-merge"], { config, libraries: embyCache });
+        draft.libraries = merged.config.libraries.map(library);
+        embyReport = merged.report;
+        await checkFolders(draft.libraries.map(item => item.path));
+        const used = embyReport.filter(row => row.status === "used").length;
+        setStatus(status, `${used} Emby ${used === 1 ? "folder" : "folders"} in use${embyReport.length > used ? `, ${embyReport.length - used} not used (see below)` : ""}.`);
+    } catch (error) {
+        setStatus(status, error.message, true);
+    }
+    renderAll();
+    dirty();
+}
+
+byId("emby-follow").addEventListener("change", async event => {
+    draft.embyLibraries.follow = event.target.checked;
+    if (event.target.checked) {
+        await mergeEmby({ fetch: true });
+    } else {
+        // Emby's libraries stay as custom folders, so nothing disappears.
+        draft.libraries = draft.libraries.map(({ name, type, path }) => ({ name, type, path }));
+        embyReport = [];
+        setStatus(byId("emby-status"), "Emby's libraries are kept as custom folders. Save to stop following Emby.");
+        renderAll();
+        dirty();
+    }
+});
+byId("emby-refresh").addEventListener("click", () => void mergeEmby({ fetch: true }));
 
 function renderFolderList(bodyId, list, emptyText) {
     const body = byId(bodyId);
@@ -150,7 +239,8 @@ function collect(strict = true) {
     let pathMap;
     try { pathMap = parsePathMap(byId("path-map").value) } catch (error) { if (strict) throw error; pathMap = byId("path-map").value }
     return {
-        libraries: draft.libraries.map(({ name, type, path }) => ({ name: name.trim(), type, path })),
+        libraries: draft.libraries.map(item => library({ ...item, name: item.name.trim() })),
+        embyLibraries: { follow: draft.embyLibraries.follow, types: { ...draft.embyLibraries.types } },
         downloads: [...draft.downloads],
         excluded: [...draft.excluded],
         encodedFolder: byId("encoded-folder").value.trim(),
@@ -195,6 +285,7 @@ function showConfig(described) {
 async function loadLibrary() {
     try {
         showConfig(await siteConfig(["--show"]));
+        if (draft.embyLibraries.follow) void mergeEmby({ fetch: true });
     } catch (error) {
         setStatus(byId("library-status"), `Could not read library settings: ${error.message}`, true);
     }
@@ -327,85 +418,6 @@ byId("add-excluded").addEventListener("click", () => void addFolder("excluded"))
 byId("browse-encoded").addEventListener("click", async () => {
     const path = await chooseFolder(byId("encoded-folder").value.trim() || lastParent(), "Folder for re-encoded copies");
     if (path) { byId("encoded-folder").value = path; dirty() }
-});
-
-/* ---------- import from Emby ---------- */
-
-function toLocal(embyPath, pathMap) {
-    const match = pathMap
-        .filter(pair => embyPath === pair.library || embyPath.startsWith(`${pair.library.replace(/\/$/, "")}/`))
-        .sort((a, b) => b.library.length - a.library.length)[0];
-    return match ? `${match.local.replace(/\/$/, "")}${embyPath.slice(match.library.replace(/\/$/, "").length)}` || "/" : embyPath;
-}
-
-let embyCandidates = [];
-
-byId("import-emby").addEventListener("click", async () => {
-    const status = byId("emby-import-status");
-    const body = byId("emby-rows");
-    body.replaceChildren(el("tr", {}, el("td", { colSpan: 5, text: "Reading Emby libraries…" })));
-    setStatus(status, "");
-    byId("emby-add").disabled = true;
-    byId("emby-import").showModal();
-    try {
-        const pathMap = parsePathMap(byId("path-map").value);
-        const { libraries } = await helper(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "rename-formats"], { action: "emby-libraries" });
-        embyCandidates = [];
-        for (const library of libraries) {
-            library.locations.forEach((location, index) => {
-                embyCandidates.push({
-                    name: library.locations.length > 1 ? `${library.name} ${index + 1}` : library.name,
-                    embyType: library.type, type: library.type === "tvshows" ? "tvshows" : "movies",
-                    emby: location, path: toLocal(location, pathMap),
-                });
-            });
-        }
-        const exists = embyCandidates.length ? await siteConfig(["--exists"], embyCandidates.map(c => c.path)) : {};
-        body.replaceChildren();
-        if (!embyCandidates.length) body.append(el("tr", {}, el("td", { colSpan: 5, text: "Emby has no libraries with folders." })));
-        for (const candidate of embyCandidates) {
-            const already = draft.libraries.some(lib => lib.path === candidate.path) || draft.downloads.includes(candidate.path);
-            const supported = ["movies", "tvshows", "mixed"].includes(candidate.embyType);
-            candidate.usable = Boolean(exists[candidate.path]) && supported && !already;
-            const box = el("input", { type: "checkbox", checked: candidate.usable && candidate.embyType !== "mixed",
-                disabled: !candidate.usable, "aria-label": `Add ${candidate.name}`,
-                onchange: e => { candidate.selected = e.target.checked; byId("emby-add").disabled = !embyCandidates.some(c => c.selected) } });
-            candidate.selected = box.checked;
-            const type = el("select", { disabled: !candidate.usable, onchange: e => { candidate.type = e.target.value } },
-                el("option", { value: "movies", text: "Movies" }), el("option", { value: "tvshows", text: "TV shows" }));
-            type.value = candidate.type;
-            const state = already ? el("span", { class: "mm-badge", text: "Already added" })
-                : !supported ? el("span", { class: "mm-badge", text: `${candidate.embyType} not supported` })
-                : exists[candidate.path] ? el("span", { class: "mm-badge ok", text: "Found" })
-                : el("span", { class: "mm-badge bad", text: "Not found: add a path mapping" });
-            body.append(el("tr", {},
-                el("td", { class: "chk" }, box),
-                el("td", {}, el("div", { text: candidate.name }), el("div", { class: "sub mono", text: candidate.emby })),
-                el("td", {}, type),
-                el("td", { class: "mono", text: candidate.path }),
-                el("td", {}, state)));
-        }
-        byId("emby-add").disabled = !embyCandidates.some(c => c.selected);
-        if (embyCandidates.some(c => !c.usable))
-            setStatus(status, "Folders not found here may need an Emby path mapping in Advanced. Choose a type for mixed-content libraries before adding them.");
-    } catch (error) {
-        body.replaceChildren();
-        setStatus(status, error.message, true);
-    }
-});
-
-byId("emby-import").addEventListener("close", async () => {
-    if (byId("emby-import").returnValue !== "add") return;
-    const added = [];
-    for (const candidate of embyCandidates.filter(c => c.selected && c.usable)) {
-        if (overlaps(candidate.path)) continue;
-        draft.libraries.push({ name: uniqueName(candidate.name), type: candidate.type, path: candidate.path });
-        added.push(candidate.path);
-    }
-    await checkFolders(added);
-    renderAll();
-    dirty();
-    setStatus(byId("library-status"), `Added ${added.length} ${added.length === 1 ? "library" : "libraries"} from Emby. Save to keep them.`);
 });
 
 /* ---------- connections ---------- */
@@ -571,8 +583,8 @@ if (typeof Kit !== "undefined" && Kit.settingsTransfer) {
             const libraries = [...current.libraries];
             for (const lib of incoming.libraries) {
                 const at = libraries.findIndex(l => l.name === lib.name);
-                if (at < 0) { libraries.push({ name: lib.name, type: lib.type, path: lib.path }); result.created.push(lib.name) }
-                else if (replace) { libraries[at] = { name: lib.name, type: lib.type, path: lib.path }; result.updated.push(lib.name) }
+                if (at < 0) { libraries.push(library(lib)); result.created.push(lib.name) }
+                else if (replace) { libraries[at] = library(lib); result.updated.push(lib.name) }
                 else result.skipped.push(lib.name);
             }
             const union = (a, b) => [...new Set([...(a || []), ...(b || [])])];
@@ -581,6 +593,7 @@ if (typeof Kit !== "undefined" && Kit.settingsTransfer) {
                 libraries, downloads: union(current.downloads, incoming.downloads), excluded: union(current.excluded, incoming.excluded),
                 encodedFolder: pick(current.encodedFolder, incoming.encodedFolder) || undefined,
                 pathMap: pick(current.pathMap, incoming.pathMap) || [], embyInstallDirs: pick(current.embyInstallDirs, incoming.embyInstallDirs) || [],
+                embyLibraries: replace && incoming.embyLibraries ? incoming.embyLibraries : current.embyLibraries,
             };
             if (!config.encodedFolder) delete config.encodedFolder;
             showConfig(await siteConfig(["--write"], config, { superuser: true }));

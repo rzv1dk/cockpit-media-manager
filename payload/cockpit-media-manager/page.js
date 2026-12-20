@@ -1,7 +1,12 @@
 "use strict";
 
 const form = document.getElementById("scan-form");
+// The Rename page lists its folders in the #paths box; the Encode page ticks them in the shared folder picker.
 const paths = document.getElementById("paths");
+const encodeFolders = document.getElementById("encode-folders");
+const folderPicker = encodeFolders ? MediaFolders.picker(encodeFolders, { key: "encode", downloads: true, scope: true }) : null;
+let pickerReady = false;
+let savedPaths = null;
 const limit = document.getElementById("limit");
 const ranking = document.getElementById("ranking");
 const contains = document.getElementById("contains");
@@ -252,12 +257,66 @@ function selectedPaths() {
     return paths.value.split("\n").filter(path => path.trim() !== "");
 }
 
+// The folders the Encode page scans: the "Limit to a folder" path alone when one is set, otherwise the ticked
+// folders. The Downloads view scans the downloads folders, ticking them first when none are ticked.
+function pickedFolders(currentView) {
+    const scope = folderPicker.scope();
+    if (scope) {
+        if (!scope.startsWith("/")) {
+            return { problem: "Limit to a folder needs an absolute path, such as /srv/media/Movies/Arrival (2016)." };
+        }
+        if (!folderPicker.paths().some(folder => MediaFolders.inside(scope, folder))) {
+            return { problem: "The folder to limit to must be inside a ticked folder." };
+        }
+        return { folders: [scope] };
+    }
+    if (currentView === "downloads") {
+        const ticked = folderPicker.chosen().filter(folder => folder.type === "downloads");
+        if (!ticked.length) {
+            const available = folderPicker.folders().filter(folder => folder.type === "downloads" && folder.available);
+            if (!available.length) {
+                return { problem: "No downloads folder is set up or available. Add one in Settings." };
+            }
+            folderPicker.select([...folderPicker.paths(), ...available.map(folder => folder.path)], { remember: true });
+            return { folders: available.map(folder => folder.path) };
+        }
+        return { folders: ticked.map(folder => folder.path) };
+    }
+    const ticked = folderPicker.paths();
+    return ticked.length ? { folders: ticked } : { problem: "Tick at least one folder to scan." };
+}
+
+// The configured folder holding a path (the innermost, if folders are nested), or null.
+function containingFolder(path) {
+    return folderPicker.folders().filter(folder => folder.available && MediaFolders.inside(path, folder.path))
+        .map(folder => folder.path).sort((a, b) => b.length - a.length)[0] || null;
+}
+
+// Earlier versions saved the Encode folders as a list of paths. While this browser has no choice of its own in
+// the picker, the saved paths that are configured folders are ticked; any others are ignored.
+function useSavedFolders(saved) {
+    savedPaths = Array.isArray(saved) ? saved : null;
+    if (!savedPaths || folderPicker.remembers()) {
+        return;
+    }
+    const trim = path => String(path).length > 1 ? String(path).replace(/\/+$/, "") : String(path);
+    const wanted = new Set(savedPaths.map(trim));
+    const matching = folderPicker.folders().filter(folder => folder.available && wanted.has(trim(folder.path)))
+        .map(folder => folder.path);
+    if (matching.length) {
+        folderPicker.select(matching, { remember: true });
+    }
+}
+
 function setBusy(busy) {
     for (const input of [paths, limit, ranking, contains, extensions, minimum, maximum, added, scan, save,
         filterSets, filterName, saveFilter, removeFilter, ...viewButtons]) {
         if (input) {
             input.disabled = busy;
         }
+    }
+    if (pickerReady) {
+        folderPicker.disable(busy);
     }
 }
 
@@ -280,13 +339,17 @@ function showScanProgress(update) {
     }
 }
 
-async function run(shouldScan, nextPresets = presets, persist = true) {
+// only: folders to scan this once instead of the chosen ones (a Tree Size folder outside the configured folders).
+async function run(shouldScan, nextPresets = presets, persist = true, only = null) {
     if (scan.disabled) {
         return;
     }
-    const folders = selectedPaths();
-    paths.setCustomValidity(folders.length && folders.every(path => path.startsWith("/"))
-        ? "" : "Enter one or more absolute folder paths, one per line.");
+    let folders = [];
+    if (paths) {
+        folders = selectedPaths();
+        paths.setCustomValidity(folders.length && folders.every(path => path.startsWith("/"))
+            ? "" : "Enter one or more absolute folder paths, one per line.");
+    }
     const min = minimum.value ? minimum.valueAsNumber : 0;
     const max = maximum.value ? maximum.valueAsNumber : null;
     maximum.setCustomValidity(max !== null && max < min ? "Maximum must be at least the minimum." : "");
@@ -296,6 +359,14 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
     const count = limit.valueAsNumber;
     const rankBy = ranking.value;
     const currentView = view;
+    if (folderPicker && shouldScan) {
+        const picked = only ? { folders: only } : pickedFolders(currentView);
+        if (picked.problem) {
+            status.textContent = picked.problem;
+            return;
+        }
+        folders = picked.folders;
+    }
     const days = added ? addedDays(added.value) : null;
     setBusy(true);
     let action = "Save";
@@ -303,8 +374,9 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
     try {
         const filters = currentFilters();
         if (persist) {
-            await settingsFile.replace({ paths: folders, limit: count, ranking: rankBy, filters, view: currentView,
-                presets: nextPresets });
+            // The Encode page keeps its folders in the picker; the saved list is left as it was.
+            await settingsFile.replace({ paths: folderPicker ? savedPaths ?? folderPicker.paths() : folders,
+                limit: count, ranking: rankBy, filters, view: currentView, presets: nextPresets });
             if (nextPresets !== presets) {
                 presets = nextPresets;
                 renderPresets();
@@ -368,7 +440,7 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
     }
 }
 
-paths.addEventListener("input", () => paths.setCustomValidity(""));
+paths?.addEventListener("input", () => paths.setCustomValidity(""));
 for (const input of [minimum, maximum]) {
     input.addEventListener("input", () => maximum.setCustomValidity(""));
 }
@@ -518,14 +590,23 @@ async function loadMediaRoots() {
 
 async function loadSettings() {
     await loadMediaRoots();
-    paths.value = (libraryFolders.length ? [...libraryFolders, ...downloadFolders] : ["/"]).join("\n");
+    if (paths) {
+        paths.value = (libraryFolders.length ? [...libraryFolders, ...downloadFolders] : ["/"]).join("\n");
+    } else {
+        await folderPicker.ready;
+        pickerReady = true;
+    }
     try {
         const user = await cockpit.user();
         settingsFile = cockpit.file(`${user.home}/.local/share/cockpit-disk-usage-settings.json`,
             { syntax: JSON });
         const saved = await settingsFile.read();
         if (saved) {
-            paths.value = saved.paths.join("\n");
+            if (paths) {
+                paths.value = saved.paths.join("\n");
+            } else {
+                useSavedFolders(saved.paths);
+            }
             limit.value = saved.limit;
             ranking.value = saved.ranking;
             applyFilters(saved.filters);
@@ -533,7 +614,7 @@ async function loadSettings() {
             presets = Array.isArray(saved.presets) ? saved.presets : [];
             renderPresets();
         }
-        status.textContent = "Edit the folders or select Save and scan.";
+        status.textContent = paths ? "Edit the folders or select Save and scan." : "Tick the folders to scan, then select Save and scan.";
     } catch (error) {
         status.textContent = `Could not load scan settings: ${error.message || error}`;
     }
@@ -546,14 +627,28 @@ async function loadSettings() {
         added.value = range;
     }
     // A folder passed by Tree Size (/cockpit-media-manager/encode#/?folder=PATH) is scanned once,
-    // without replacing the saved folder list.
+    // without replacing the saved folder list. On the Encode page the configured folder holding it is
+    // ticked and the scan is limited to it for this visit; a folder outside them is scanned on its own.
     const folder = requestedOption("folder");
     if (folder && folder.startsWith("/") && settingsFile) {
-        paths.value = folder;
         const note = document.getElementById("scan-note");
-        note.textContent = `Scanning ${folder} from Tree Size. Your saved folders are unchanged; select Save to keep this folder instead.`;
-        note.hidden = false;
-        await run(true, presets, false);
+        if (paths) {
+            paths.value = folder;
+            note.textContent = `Scanning ${folder} from Tree Size. Your saved folders are unchanged; select Save to keep this folder instead.`;
+            note.hidden = false;
+            await run(true, presets, false);
+        } else {
+            const holder = containingFolder(folder);
+            if (holder) {
+                folderPicker.select([...new Set([...folderPicker.paths(), holder])]);
+                folderPicker.setScope(folder);
+                note.textContent = `Scanning ${folder} from Tree Size, limited to it for this visit. Your saved folders are unchanged; clear Limit to a folder to scan every ticked folder.`;
+            } else {
+                note.textContent = `Scanning ${folder} from Tree Size. It is not inside a folder set up in Settings, so it is scanned this once on its own.`;
+            }
+            note.hidden = false;
+            await run(true, presets, false, holder ? null : [folder]);
+        }
     }
 }
 

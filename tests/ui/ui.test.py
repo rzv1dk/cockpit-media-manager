@@ -252,6 +252,27 @@ with tempfile.TemporaryDirectory() as folder:
             page.goto(f"{url}/{name}.html")
             page.wait_for_selector(select, state="attached", timeout=10000)
             assert page.locator(f"{select} option").all_inner_texts() == added_options, name
+        # Audio Languages: folders come from the shared picker. Search folders saved by an earlier version
+        # are ticked once when they are folders in Settings; once the picker remembers a choice, they are cleared.
+        audio_state = home / ".local/state/cockpit-disk-usage/audio-languages"
+        audio_state.mkdir(parents=True, exist_ok=True)
+        (audio_state / "settings.json").write_text(json.dumps({"folders": [str(media / "Movies")], "keep": "English"}))
+        page.goto(f"{url}/audio-languages.html")
+        page.wait_for_selector("#audio-folders .mf-item", timeout=10000)
+        page.wait_for_function("document.querySelectorAll('#audio-folders .mf-item input:checked').length === 1", timeout=10000)
+        assert page.locator("#audio-folders .mf-item:has-text('Movies') input").is_checked()
+        assert page.locator("#audio-folders .mf-item").count() == 3 and page.locator("#audio-browse, #audio-config").count() == 0
+        page.check("#audio-folders .mf-item:has-text('Downloads') input")
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#audio-folders .mf-item input:checked').length === 2", timeout=10000)
+        page.wait_for_function("document.querySelector('#audio-scan button[type=submit]').disabled === false", timeout=10000)
+        for _ in range(50):
+            if json.loads((audio_state / "settings.json").read_text())["folders"] == []:
+                break
+            page.wait_for_timeout(200)
+        assert json.loads((audio_state / "settings.json").read_text())["folders"] == [], "saved folders not cleared"
+        page.click("#audio-scan button[type=submit]")
+        page.wait_for_selector("#audio-status >> text=Scanned", timeout=20000)
         # Keep logs and Clear logs: the shared control, answered by the real entry point.
         page.goto(f"{url}/logs.html")
         page.wait_for_selector(".ck-logs >> text=records kept", timeout=10000)
@@ -294,6 +315,9 @@ with tempfile.TemporaryDirectory() as folder:
             page.locator("#queue").screenshot(path=f"{os.environ['UI_SHOTS']}/media-qb-queue.png")
         page.goto(f"{url}/tree-size.html")
         page.wait_for_function("document.querySelector('#ts-scan') && !document.querySelector('#ts-scan').disabled", timeout=10000)
+        # The shared picker, choosing one folder: libraries and downloads, the first library by default.
+        assert page.input_value("#ts-folders select") == str(media / "Movies")
+        assert page.locator("#ts-folders optgroup").evaluate_all("gs => gs.map(g => g.label)") == ["Movies", "TV shows", "Downloads"]
         page.click("#ts-scan")
         page.wait_for_selector("#ts-chart path", timeout=15000)
         assert page.locator("#ts-rows tr.folder").count() == 1, "Movies holds one film folder"
@@ -312,10 +336,51 @@ with tempfile.TemporaryDirectory() as folder:
         # The pages open with that folder: Deduplication scans it, Encode scans it once without saving.
         page.goto(f"{url}/deduplication.html#/?folder={quote(arrival, safe="()!*'")}")
         page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
-        assert page.locator("input[name=root]:checked").evaluate_all("els => els.map(e => e.value)") == [arrival]
+        # Limited to that folder for this visit: its library is ticked and the folder is the limit.
+        assert page.locator("#dedup-folders .mf-item:has(input:checked) .mf-path").all_inner_texts() == [str(media / "Movies")]
+        assert page.input_value("#dedup-folders .mf-scope-input") == arrival
         page.goto(f"{url}/encode.html#/?folder={quote(arrival, safe="()!*'")}")
         page.wait_for_selector("#scan-note:not([hidden])", timeout=10000)
-        assert page.input_value("#paths") == arrival
+        # Encode: the folder holding it is ticked and the scan is limited to it, for this visit only.
+        movies_box = f".mf-item:has(.mf-path:text-is('{media / 'Movies'}')) input"
+        downloads_box = f".mf-item:has(.mf-path:text-is('{media / 'downloads'}')) input"
+        assert page.input_value(".mf-scope-input") == arrival
+        assert page.is_checked(movies_box)
+        page.wait_for_selector(f"#space li strong:text-is('{arrival}')", timeout=15000)
+        assert page.locator("#files tr").count() == 2, page.locator("#files tr").count()
+        assert page.evaluate("localStorage.getItem('media-manager.folders.encode')") is None, "the visit is not saved"
+        # Encode without a link: libraries are ticked, downloads offered unticked; the Downloads view ticks and scans them.
+        page.goto(f"{url}/encode.html")
+        page.wait_for_function("!document.querySelector('#scan').disabled", timeout=10000)
+        assert page.input_value(".mf-scope-input") == "" and page.is_checked(movies_box)
+        assert not page.is_checked(downloads_box)
+        page.click("[data-view=downloads]")
+        page.wait_for_selector(f"#space li strong:text-is('{media / 'downloads'}')", timeout=15000)
+        assert page.locator("#space li").count() == 1 and page.is_checked(downloads_box)
+        page.click("[data-view=all]")
+        page.wait_for_function("!document.querySelector('#scan').disabled", timeout=15000)
+        page.click(".mf-none")
+        page.click("#scan")
+        page.wait_for_selector("#status:text-is('Tick at least one folder to scan.')", timeout=5000)
+        # A folder list saved by an earlier version: its configured folders are ticked, others ignored.
+        older = browser.new_page(viewport={"width": 1280, "height": 900})
+        older.on("pageerror", lambda e: errors.append(f"{older.url}: {e}"))
+        saved = {"paths": [str(media / "TV Shows") + "/", "/nowhere"], "limit": 5, "ranking": "size",
+                 "filters": {}, "view": "all", "presets": []}
+        older.add_init_script(f"""(saved => Object.defineProperty(window, "cockpit", {{ configurable: true, set(value) {{
+            const file = value.file;  // the test stub's cockpit.file, reading that saved file instead of nothing
+            value.file = (path, ...rest) => path.endsWith("cockpit-disk-usage-settings.json")
+                ? Object.assign(file(path, ...rest), {{ read: () => Promise.resolve(saved) }}) : file(path, ...rest);
+            Object.defineProperty(window, "cockpit", {{ value, writable: true, configurable: true }});
+        }} }}))({json.dumps(saved)});""")
+        older.goto(f"{url}/encode.html")
+        older.evaluate("localStorage.removeItem('media-manager.folders.encode')")  # no choice of its own yet
+        older.reload()
+        older.wait_for_function("!document.querySelector('#scan').disabled", timeout=10000)
+        assert older.input_value("#limit") == "5"
+        assert older.is_checked(f".mf-item:has(.mf-path:text-is('{media / 'TV Shows'}')) input")
+        assert not older.is_checked(movies_box) and not older.is_checked(downloads_box)
+        older.close()
         # Settings: the three connection cards line up, whatever their help text's length.
         page.goto(f"{url}/settings.html")
         page.wait_for_selector("#prowlarr-form button[data-action=test]", timeout=10000)
@@ -458,10 +523,54 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator("#tv-shows button", has_text="Episodes").click()
         page.wait_for_selector(".tv-episodes-table", timeout=10000)
         page.locator("#tv-episodes").screenshot(path="/tmp/tvshows.png")
+        # Settings: following Emby's libraries. The TV library becomes Emby's (it is at the same
+        # folder), a mixed library needs a type, music isn't offered; custom folders stay.
+        (media / "Home Videos").mkdir()
+        (media / "Home Videos/clip.mkv").write_bytes(b"h")
+        FakeEmby.libraries[0]["Locations"] = [str(media / "TV Shows")]
+        FakeEmby.libraries += [{"Name": "Home", "ItemId": "home1", "Locations": [str(media / "Home Videos")]},
+                               {"Name": "Music", "CollectionType": "music", "ItemId": "mus1", "Locations": ["/music"]}]
+        page.goto(f"{url}/settings.html")
+        page.wait_for_selector("#library-rows tr:has-text('Movies')", timeout=10000)
+        page.check("#emby-follow")
+        page.wait_for_selector("#library-rows tr:has-text('TV Shows') .mm-badge:text-is('Emby')", timeout=10000)
+        assert page.locator("#library-rows tr", has_text="Movies").locator("input").count() == 1, "custom folders stay editable"
+        page.wait_for_selector("#emby-unused-rows tr:has-text('Home')", timeout=10000)
+        assert "Not a movie or TV library" in page.inner_text("#emby-unused-rows tr:has-text('Music')")
+        page.select_option("#emby-unused-rows tr:has-text('Home') select", "movies")
+        page.wait_for_selector("#library-rows tr:has-text('Home') .mm-badge:text-is('Emby')", timeout=10000)
+        page.click("#save-library")
+        page.wait_for_selector("#library-status:has-text('Saved')", timeout=10000)
+        saved = json.loads(config.read_text())
+        assert saved["embyLibraries"] == {"follow": True, "types": {"home1": "movies"}}, saved["embyLibraries"]
+        assert {(item["name"], item.get("source")) for item in saved["libraries"]} == {
+            ("Movies", None), ("TV Shows", "emby"), ("Home", "emby")}, saved["libraries"]
+        if os.environ.get("UI_SHOTS"):
+            page.locator("#libraries-panel").screenshot(path=f"{os.environ['UI_SHOTS']}/media-settings-emby.png")
+        # A page's picker shows the same folders, Emby's marked, and keeps them in step with Emby.
+        FakeEmby.libraries[1:2] = []  # Home is gone from Emby; Kids now uses its folder
+        FakeEmby.libraries.append({"Name": "Kids", "CollectionType": "movies", "ItemId": "kids1",
+                                   "Locations": [str(media / "Home Videos")]})
+        page.evaluate("sessionStorage.removeItem('media-manager.emby-sync')")
+        page.goto(f"{url}/deduplication.html")
+        page.wait_for_selector(".mf-picker .mf-name:text-is('Kids')", timeout=15000)
+        assert page.locator(".mf-picker .mf-item", has_text="Kids").locator(".mm-badge:text-is('Emby')").count() == 1
+        assert "updated from Emby" in page.inner_text(".mf-foot")
+        assert {item["name"] for item in json.loads(config.read_text())["libraries"]} == {"Movies", "TV Shows", "Kids"}
+        # Back to custom folders only, for the rest of the test.
+        config.write_text(json.dumps({**json.loads(config.read_text()), "embyLibraries": {"follow": False, "types": {}},
+                                      "libraries": [{"name": "Movies", "type": "movies", "path": str(media / "Movies")},
+                                                    {"name": "TV Shows", "type": "tvshows", "path": str(media / "TV Shows")}]}))
         emby.shutdown()
         (rename_state / "formats.json").unlink()
         page.goto(f"{url}/deduplication.html")
         page.wait_for_load_state("networkidle")
+        # The shared picker: libraries ticked, downloads offered unticked, and no folder limit without Tree Size.
+        page.wait_for_selector("#dedup-folders .mf-item", timeout=10000)
+        assert page.locator("#dedup-folders .mf-item:has(input:checked) .mf-path").all_inner_texts() == [
+            str(media / "Movies"), str(media / "TV Shows")]
+        assert page.locator("#dedup-folders .mf-item:has-text('Downloads') input").is_checked() is False
+        assert page.locator("#dedup-folders .mf-scope-input").count() == 0
         page.select_option("#min-size", "1")  # the sample files are tiny
         page.click("#start")
         page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
@@ -509,7 +618,11 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{url}/rename.html")
         page.wait_for_function("document.querySelector('#movie-example').textContent.startsWith('Example: ')", timeout=10000)
         page.fill("#movie-format", "{title} ({year})")
-        page.uncheck("#rename-libraries input >> nth=1")
+        # The shared folder picker: libraries only (Rename never touches downloads), with Limit to a folder.
+        page.wait_for_selector("#rename-folders .mf-item", timeout=10000)
+        assert page.locator("#rename-folders .mf-group[aria-label='Downloads']").count() == 0
+        assert page.locator("#rename-folders .mf-scope-input").count() == 1
+        page.uncheck("#rename-folders .mf-group[aria-label='TV shows'] input")
         page.click("#format-scan button[type=submit]")
         page.wait_for_selector("#format-page:has-text('of 120')", timeout=30000)
         page.click("#format-select")

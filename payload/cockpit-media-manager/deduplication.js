@@ -36,10 +36,13 @@ function setStatus(id, text, error = false) {
     $(id).classList.toggle("error", Boolean(error));
 }
 
+let pickerDisabled = false;
 function controls() {
-    $("start").disabled = busy;
+    $("start").disabled = busy || !folders.folders().length;
     $("cancel").disabled = !scanProcess;
-    for (const input of $("dedup-form").querySelectorAll("input, select")) input.disabled = busy;
+    for (const input of $("dedup-form").querySelectorAll("input, select"))
+        if (!input.closest("#dedup-folders")) input.disabled = busy;
+    if (pickerDisabled !== busy) { pickerDisabled = busy; folders.disable(busy) }
     $("delete").disabled = busy || selected.size === 0;
     $("select-suggested").disabled = busy || groups.length === 0;
     $("clear-selection").disabled = busy || selected.size === 0;
@@ -55,30 +58,23 @@ function requestedFolder() {
     return at < 0 ? null : new URLSearchParams(hash.slice(at + 1)).get("folder");
 }
 
-async function loadRoots() {
-    const box = $("roots");
-    try {
-        const process = cockpit.spawn(["/usr/bin/python3", "-I", ENTRY, "site-config", "--show"], { err: "message" });
-        const reply = JSON.parse((await process).trim().split("\n").at(-1));
-        if (reply.error) throw new Error(reply.error);
-        const { libraries, downloads } = reply.result.config;
-        box.replaceChildren();
-        if (!libraries.length && !downloads.length) {
-            box.append(el("span", { class: "help", text: "No libraries are configured. Add them under Settings, Library folders." }));
-            $("start").disabled = true;
-            return;
-        }
-        const option = (path, label, checked) => el("label", { class: "check" },
-            el("input", { type: "checkbox", name: "root", value: path, checked }),
-            el("span", { text: label }), el("span", { class: "help mono", text: path }));
-        for (const library of libraries) {
-            const kind = library.type === "tvshows" ? "TV shows" : "Movies";
-            box.append(option(library.path, library.name.toLowerCase() === kind.toLowerCase() ? library.name : `${library.name} · ${kind}`, true));
-        }
-        for (const folder of downloads) box.append(option(folder, "Downloads", false));
-    } catch (error) {
-        box.replaceChildren(el("span", { class: "help", text: `Could not read media roots: ${error.message}` }));
-    }
+/* The folders to scan, from Settings. A visit from Tree Size limits the scan to its folder. */
+const fromTreeSize = (() => {
+    const folder = requestedFolder();
+    return folder && folder.startsWith("/") ? folder : "";
+})();
+const folders = MediaFolders.picker($("dedup-folders"), {
+    key: "deduplication", downloads: true, scope: Boolean(fromTreeSize), onChange: () => controls(),
+});
+
+/* The folders the scan covers: the folder to limit to, else every ticked folder. */
+function scanRoots() {
+    const ticked = folders.paths();
+    const limit = folders.scope().replace(/(.)\/+$/, "$1");
+    if (!limit) return ticked;
+    if (!limit.startsWith("/")) throw new Error("The folder to limit to must be an absolute path.");
+    if (!ticked.some(root => MediaFolders.inside(limit, root))) throw new Error("The folder to limit to must be inside a ticked folder.");
+    return [limit];
 }
 
 function render(result) {
@@ -146,7 +142,8 @@ function render(result) {
 $("dedup-form").addEventListener("submit", async event => {
     event.preventDefault();
     if (busy) return;
-    const roots = [...document.querySelectorAll("input[name=root]:checked")].map(input => input.value);
+    let roots;
+    try { roots = scanRoots() } catch (error) { setStatus("scan-status", error.message, true); return }
     if (!roots.length) { setStatus("scan-status", "Select at least one folder.", true); return }
     const request = {
         mode: document.querySelector("input[name=mode]:checked").value,
@@ -375,19 +372,19 @@ $("confirm").addEventListener("close", async () => {
 });
 
 controls();
-loadRoots().then(() => {
-    const folder = requestedFolder();
-    if (!folder || !folder.startsWith("/")) return;
-    // Scan just this folder: tick it (adding it when it's inside a library) and start.
-    const box = $("roots");
-    for (const input of box.querySelectorAll("input[name=root]")) input.checked = input.value === folder;
-    if (![...box.querySelectorAll("input[name=root]")].some(input => input.value === folder)) {
-        box.prepend(el("label", { class: "check" },
-            el("input", { type: "checkbox", name: "root", value: folder, checked: true }),
-            el("span", { text: "From Tree Size" }), el("span", { class: "help mono", text: folder })));
+folders.ready.then(() => {
+    if (!fromTreeSize) return;
+    // Scan just this folder: tick the folder it is in (for this visit only), limit to it and start.
+    const within = folders.folders().filter(item => item.available && MediaFolders.inside(fromTreeSize, item.path))
+        .sort((a, b) => b.path.length - a.path.length);
+    if (!within.length) {
+        setStatus("scan-status", `${fromTreeSize} is not inside a library or downloads folder in Settings.`, true);
+        return;
     }
+    folders.select([within[0].path]);
+    folders.setScope(fromTreeSize === within[0].path ? "" : fromTreeSize);
     $("min-size").value = "1048576";
     $("added").value = "all";  // every duplicate in that folder, without changing the remembered choice
-    setStatus("scan-status", `Scanning ${folder} from Tree Size…`);
+    setStatus("scan-status", `Scanning ${fromTreeSize} from Tree Size…`);
     $("dedup-form").requestSubmit();
 });

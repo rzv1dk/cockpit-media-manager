@@ -32,6 +32,8 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"; fi
           python3 tests/test_site_config.py
+          python3 tests/test_audio_folders.py
+          python3 tests/test_emby_libraries.py
           python3 tests/logs.test.py
           python3 tests/test_deduplication.py
           python3 tests/test_dedup_actions.py

@@ -11,6 +11,7 @@
   <script defer src="cockpit-kit.js"></script>
   <script defer src="plugin-update.js"></script>
   <script defer src="media-nav.js"></script>
+  <script defer src="media-folders.js"></script>
   <script defer src="tree-size.js"></script>
     <link rel="stylesheet" href="cockpit-kit.css">
 </head>
@@ -26,8 +27,7 @@
     <section aria-labelledby="ts-scan-heading">
       <h2 id="ts-scan-heading">Folder</h2>
       <form id="ts-form" class="ts-toolbar" autocomplete="off">
-        <label for="ts-root" class="visually-hidden">Folder to measure</label>
-        <select id="ts-root"><option value="">Loading folders…</option></select>
+        <div id="ts-folders" class="ts-folders"></div>
         <label class="ts-added">Added
           <select id="ts-added">
             <option value="all">Everything</option>
@@ -47,7 +47,7 @@
     <div id="ts-tiles" class="mm-tiles" hidden>
       <div class="mm-tile"><b id="ts-size">–</b><span id="ts-size-label">Size of this folder</span></div>
       <div class="mm-tile"><b id="ts-files">–</b><span id="ts-files-label">Files</span></div>
-      <div class="mm-tile"><b id="ts-folders">–</b><span id="ts-folders-label">Folders</span></div>
+      <div class="mm-tile"><b id="ts-folder-count">–</b><span id="ts-folder-count-label">Folders</span></div>
       <div class="mm-tile"><b id="ts-free">–</b><span id="ts-free-label">Free on this filesystem</span></div>
     </div>
 

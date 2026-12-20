@@ -4,9 +4,6 @@ const audioField = id => document.getElementById(`audio-${id}`);
 const audioForm = audioField("scan");
 const audioStatus = audioField("status");
 const audioDialog = audioField("confirm");
-const audioPicker = audioField("picker");
-const libraryForm = audioField("config");
-const audioFolders = audioForm.elements.folders;
 const audioPageSize = 25;
 const audioSelected = new Set();
 const audioOutcomes = new Map();
@@ -14,9 +11,8 @@ let audioPreview;
 let audioPage = 0;
 let audioBusy = false;
 let audioScanProcess;
-let audioDirectory;
-let audioBrowseRequest = 0;
-let pickerSelection = new Set();
+let audioPickerReady = false;
+let audioPickerLocked = false;
 let currentAudioJob;
 let jobPolling = false;
 const audioJobActive = () => ["queued", "running"].includes(currentAudioJob?.status);
@@ -145,46 +141,20 @@ function updateAudioControls() {
     audioField("select").disabled = audioBusy || audioSelected.size >= 50 ||
         !visibleAudioEntries().some(entry => audioReady(entry) && !audioOutcomes.has(entry.id) && !audioSelected.has(entry.id));
     audioField("apply").disabled = audioBusy || audioJobActive() || !audioSelected.size;
-    for (const button of audioField("folder-list").querySelectorAll("button")) button.disabled = audioBusy;
+    // The picker is redrawn when it is disabled, so only once it has loaded and only when this changes.
+    if (audioPickerReady && audioPickerLocked !== audioBusy) {
+        audioPickerLocked = audioBusy;
+        audioFolderPicker.disable(audioBusy);
+    }
     audioField("page").textContent = count
         ? `Page ${audioPage + 1} of ${Math.ceil(count / audioPageSize)} · ${audioSelected.size}/50 selected` : "";
 }
 
 function selectedAudioFolders() {
-    return [...new Set(audioFolders.value.split(/\r?\n/).map(folder => folder.trim()).filter(Boolean))];
+    return audioFolderPicker.paths();
 }
 
-function changeAudioFolders(folders) {
-    audioFolders.value = folders.join("\n");
-    audioFolders.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-function renderAudioFolders() {
-    const folders = selectedAudioFolders();
-    const list = audioField("folder-list");
-    list.replaceChildren();
-    list.hidden = !folders.length;
-    audioField("folders-empty").hidden = Boolean(folders.length);
-    for (const folder of folders) {
-        const row = document.createElement("li");
-        row.textContent = folder;
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = "Remove";
-        button.setAttribute("aria-label", `Remove ${folder} from search`);
-        button.disabled = audioBusy;
-        button.onclick = () => changeAudioFolders(selectedAudioFolders().filter(path => path !== folder));
-        const open = pickerButton("Open folder", () => openAudioPicker(folder), `Open ${folder}`);
-        open.disabled = audioBusy;
-        const actions = document.createElement("div");
-        actions.className = "actions";
-        actions.append(open, button);
-        row.append(actions);
-        list.append(row);
-    }
-}
-
-function pickerButton(label, action, accessibleLabel = label) {
+function audioButton(label, action, accessibleLabel = label) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
@@ -193,219 +163,16 @@ function pickerButton(label, action, accessibleLabel = label) {
     return button;
 }
 
-function togglePickerFolder(path) {
-    if (pickerSelection.has(path)) pickerSelection.delete(path);
-    else if (pickerSelection.size < 100) pickerSelection.add(path);
-    renderPickerSelection();
-    renderPickerFolders(path);
-}
-
-function renderPickerSelection() {
-    const list = audioField("picker-selected");
-    list.replaceChildren();
-    audioField("picker-count").textContent = `(${pickerSelection.size}/100)`;
-    audioField("picker-empty").hidden = pickerSelection.size > 0;
-    for (const path of pickerSelection) {
-        const row = document.createElement("li");
-        const label = document.createElement("span");
-        const slash = path.lastIndexOf("/");
-        label.textContent = path.slice(slash + 1);
-        addLines(label, [path.slice(0, slash)], "small");
-        const open = pickerButton("Open", () => browseAudioFolders(path), `Browse ${path}`);
-        row.append(label, open, pickerButton("Remove", () => {
-            togglePickerFolder(path);
-            (list.querySelector("button") ?? audioField("picker-filter")).focus();
-        }, `Remove ${path}`));
-        list.append(row);
-    }
-}
-
-function renderPickerFolders(focusPath) {
-    const list = audioField("picker-folders");
-    const add = audioField("picker-add");
-    const status = audioField("picker-status");
-    list.replaceChildren();
-    if (!audioDirectory) return;
-    const selectedHere = pickerSelection.has(audioDirectory.path);
-    add.textContent = selectedHere ? "Remove current folder" : "Add current folder";
-    add.disabled = !audioDirectory.selectable || (!selectedHere && pickerSelection.size >= 100);
-    const filter = audioField("picker-filter").value.trim().toLocaleLowerCase();
-    const folders = audioDirectory.folders.filter(folder => folder.name.toLocaleLowerCase().includes(filter));
-    status.textContent = folders.length ? `${folders.length} ${folders.length === 1 ? "folder" : "folders"}` :
-        (filter ? "No folders match this filter." : "No searchable subfolders.");
-    for (const child of folders) {
-        const row = document.createElement("li");
-        const open = pickerButton(`▸ ${child.name}`, () => browseAudioFolders(child.path), `Open ${child.name}`);
-        open.className = "audio-folder-open";
-        row.append(open);
-        const selected = pickerSelection.has(child.path);
-        row.classList.toggle("audio-folder-selected", selected);
-        const toggle = pickerButton(selected ? "✓ Added" : "+ Add",
-            () => togglePickerFolder(child.path), `${selected ? "Remove" : "Add"} ${child.name}`);
-        toggle.setAttribute("aria-pressed", String(selected));
-        toggle.disabled = !selected && pickerSelection.size >= 100;
-        row.append(toggle);
-        list.append(row);
-        if (child.path === focusPath) (toggle.disabled ? open : toggle).focus();
-    }
-}
-
-function renderPickerLocation(directory) {
-    const location = audioField("picker-path");
-    location.replaceChildren();
-    const crumbs = [{ label: "Storage", path: "" }, ...(directory.breadcrumbs ?? [])];
-    for (const crumb of crumbs) {
-        if (crumb.path === directory.path) {
-            const current = document.createElement("span");
-            current.setAttribute("aria-current", "location");
-            current.textContent = crumb.label;
-            location.append(current);
-        } else {
-            location.append(pickerButton(crumb.label, () => browseAudioFolders(crumb.path)),
-                document.createTextNode(" / "));
-        }
-    }
-}
-
-async function browseAudioFolders(folder) {
-    const request = ++audioBrowseRequest;
-    const list = audioField("picker-folders");
-    const status = audioField("picker-status");
-    const up = audioField("picker-up");
-    const add = audioField("picker-add");
-    const filter = audioField("picker-filter");
-    list.replaceChildren();
-    up.disabled = true;
-    add.disabled = true;
-    filter.disabled = true;
-    status.textContent = "Loading folders…";
-    try {
-        const directory = await audioRequest({ action: "browse", folder });
-        if (request !== audioBrowseRequest || !audioPicker.open) return;
-        audioDirectory = directory;
-        renderPickerLocation(directory);
-        up.disabled = !directory.path;
-        filter.disabled = false;
-        filter.value = "";
-        renderPickerFolders();
-        if (directory.path) filter.focus();
-    } catch (error) {
-        if (request !== audioBrowseRequest || !audioPicker.open) return;
-        status.textContent = error.message;
-        up.disabled = false;
-    }
-}
-
-function openAudioPicker(folder = "") {
-    pickerSelection = new Set(selectedAudioFolders());
-    audioDirectory = undefined;
-    renderPickerSelection();
-    audioPicker.returnValue = "cancel";
-    audioPicker.showModal();
-    browseAudioFolders(folder);
-}
-audioField("browse").onclick = () => openAudioPicker();
-audioField("picker-filter").oninput = () => renderPickerFolders();
-audioField("picker-up").onclick = () => browseAudioFolders(audioDirectory?.parent ?? "");
-audioField("picker-add").onclick = () => {
-    if (audioDirectory?.selectable) togglePickerFolder(audioDirectory.path);
-};
-audioPicker.addEventListener("close", () => {
-    ++audioBrowseRequest;
-    if (["apply", "save"].includes(audioPicker.returnValue)) changeAudioFolders([...pickerSelection]);
-    if (audioPicker.returnValue === "save") saveAudioFolders();
-});
-
 function audioSearchSettings() {
     const values = new FormData(audioForm);
     const added = values.get("added");
-    return { keep: values.get("keep"), folders: selectedAudioFolders(), added: added === "all" ? "all" : Number(added) };
+    const scope = audioFolderPicker.scope();
+    return { keep: values.get("keep"), folders: selectedAudioFolders(), ...(scope ? { scope } : {}),
+        added: added === "all" ? "all" : Number(added) };
 }
 
-function renderLibraryConfig(config) {
-    const named = rows => rows.map(row => `${row.name} | ${row.path}${row.mount ? ` | ${row.mount}` : ""}`).join("\n");
-    for (const key of ["libraries", "shortcuts"]) libraryForm.elements[key].value = named(config[key]);
-    for (const key of ["excluded", "torrent"]) libraryForm.elements[key].value = config[key].join("\n");
-    const managed = Boolean(config.managed);
-    audioField("managed-note").hidden = !managed;
-    for (const node of libraryForm.querySelectorAll("[data-own-config]")) node.hidden = managed;
-    libraryForm.elements.libraries.required = !managed;
-    audioField("picker-shortcuts").replaceChildren(...config.shortcuts.map(row =>
-        pickerButton(row.name, () => browseAudioFolders(row.path))));
-    if (!config.libraries.length) {
-        audioField("library-settings").open = true;
-        audioField("config-status").textContent = managed
-            ? "None of the folders in Settings are available. Check them in Media Manager Settings."
-            : "Add libraries in Media Manager Settings to start browsing and scanning.";
-    }
-}
-
-audioField("settings-link").addEventListener("click", event => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    cockpit.jump("/cockpit-media-manager/settings");
-});
-
-libraryForm.addEventListener("submit", async event => {
-    event.preventDefault();
-    const status = audioField("config-status");
-    const button = libraryForm.querySelector("button");
-    button.disabled = true;
-    try {
-        const config = await audioRequest({action: "configure", ...Object.fromEntries(new FormData(libraryForm))});
-        renderLibraryConfig(config);
-        audioFolders.dispatchEvent(new Event("input", {bubbles: true}));
-        status.textContent = "Library configuration saved.";
-    } catch (error) {
-        status.textContent = error.message;
-    } finally {
-        button.disabled = false;
-    }
-});
-
-async function loadAudioSettings() {
-    audioBusy = true;
-    updateAudioControls();
-    try {
-        const settings = await audioRequest({ action: "settings" });
-        renderLibraryConfig(settings.config);
-        const language = audioForm.elements.keep;
-        const options = (settings.languages ?? []).filter(option => option.value !== "eng");
-        language.replaceChildren(new Option("English", "eng"),
-            ...options.map(option => new Option(option.label, option.value)));
-        if (!settings.keepCode) language.add(new Option(settings.keep, settings.keep));
-        language.value = settings.keepCode ?? settings.keep;
-        audioFolders.value = (settings.folders.length ? settings.folders : settings.roots).join("\n");
-        const added = audioForm.elements.added;
-        added.value = String(settings.added ?? "all");
-        if (!added.value) added.value = "all";
-        renderAudioFolders();
-    } catch (error) {
-        audioStatus.textContent = `Could not load saved search settings: ${error.message}`;
-    } finally {
-        audioBusy = false;
-        updateAudioControls();
-    }
-}
-
-async function saveAudioFolders() {
-    const settings = audioSearchSettings();
-    audioBusy = true;
-    renderAudioPreview();
-    try {
-        await audioRequest({ action: "save", ...settings });
-        audioStatus.textContent = "Search settings saved.";
-    } catch (error) {
-        audioStatus.textContent = error.message;
-    } finally {
-        audioBusy = false;
-        renderAudioPreview();
-    }
-}
-audioField("save").onclick = saveAudioFolders;
-
-audioForm.addEventListener("input", event => {
-    if (event.target === audioFolders) renderAudioFolders();
+// A scan preview belongs to the folders, language and range it was made with; changing any of them drops it.
+function audioSearchChanged() {
     updateAudioControls();
     if (!audioPreview) return;
     audioPreview = undefined;
@@ -415,7 +182,95 @@ audioForm.addEventListener("input", event => {
     audioField("skips").hidden = true;
     audioStatus.textContent = "Search settings changed. Scan again to refresh the preview.";
     renderAudioPreview();
+}
+
+// The folders come from Settings through the shared picker, which remembers the ticks in this browser.
+let audioFolderKey = "";
+const audioFolderPicker = MediaFolders.picker(audioField("folders"), {
+    key: "audio-languages", downloads: true, scope: true,
+    onChange: picker => {
+        // The picker also reports redraws (for example after an Emby sync): only a real change counts.
+        const key = JSON.stringify([picker.paths(), picker.scope()]);
+        if (key === audioFolderKey) return;
+        const first = !audioFolderKey;
+        audioFolderKey = key;
+        if (first) updateAudioControls(); else audioSearchChanged();
+    },
 });
+
+audioFolderPicker.ready.then(() => { audioPickerReady = true; updateAudioControls(); });
+
+// Earlier versions saved the search folders with the language. Folders that are folders in Settings are
+// ticked in the picker once; after that the picker's own memory is used and the saved list is cleared.
+const audioPickerRemembers = () => audioFolderPicker.remembers();
+
+async function adoptSavedFolders(saved) {
+    if (!saved.length) return;
+    await audioFolderPicker.ready;
+    let keepSaved = false;
+    if (!audioPickerRemembers()) {
+        const offered = new Set(audioFolderPicker.folders().filter(folder => folder.available).map(folder => folder.path));
+        const matching = saved.filter(path => offered.has(path));
+        if (matching.length) {
+            audioFolderPicker.select(matching, { remember: true });
+        }
+    }
+    if (!keepSaved) await saveAudioSettings();
+}
+
+function showEarlierLibraries(paths) {
+    const banner = audioField("earlier");
+    banner.hidden = !paths.length;
+    if (!paths.length) return;
+    const link = document.createElement("a");
+    link.href = "#";
+    link.textContent = "Add them in Settings";
+    link.onclick = event => { event.preventDefault(); cockpit.jump("/cockpit-media-manager/settings"); };
+    banner.replaceChildren(`This page used to keep its own libraries, which are not folders in Settings: ${paths.join(", ")}. ` +
+        "Audio Languages now scans only the folders set up in Settings. ", link, " to scan them here.");
+}
+
+async function loadAudioSettings() {
+    audioBusy = true;
+    updateAudioControls();
+    let saved = [];
+    try {
+        const settings = await audioRequest({ action: "settings" });
+        const language = audioForm.elements.keep;
+        const options = (settings.languages ?? []).filter(option => option.value !== "eng");
+        language.replaceChildren(new Option("English", "eng"),
+            ...options.map(option => new Option(option.label, option.value)));
+        if (!settings.keepCode) language.add(new Option(settings.keep, settings.keep));
+        language.value = settings.keepCode ?? settings.keep;
+        const added = audioForm.elements.added;
+        added.value = String(settings.added ?? "all");
+        if (!added.value) added.value = "all";
+        showEarlierLibraries(settings.earlierLibraries ?? []);
+        saved = [...new Set([...(settings.folders ?? []), ...(settings.roots ?? [])])];
+    } catch (error) {
+        audioStatus.textContent = `Could not load saved search settings: ${error.message}`;
+    } finally {
+        audioBusy = false;
+        updateAudioControls();
+    }
+    try {
+        await adoptSavedFolders(saved);
+    } catch (error) {
+        audioStatus.textContent = `Could not update saved search settings: ${error.message}`;
+    }
+}
+
+// The language and Added range are saved as they change; the folders are remembered by the picker.
+async function saveAudioSettings() {
+    const { keep, added } = audioSearchSettings();
+    await audioRequest({ action: "save", keep, added, folders: [] });
+}
+
+audioForm.addEventListener("change", event => {
+    if (!["keep", "added"].includes(event.target.name)) return;
+    saveAudioSettings().catch(error => { audioStatus.textContent = `Could not save search settings: ${error.message}`; });
+});
+audioForm.addEventListener("input", audioSearchChanged);
 
 audioForm.addEventListener("submit", async event => {
     event.preventDefault();
@@ -603,7 +458,7 @@ async function loadAudioHistory(message = "") {
             if (row.status === "updated") {
                 const actions = document.createElement("div");
                 actions.className = "actions";
-                const restore = pickerButton("Restore original", async () => {
+                const restore = audioButton("Restore original", async () => {
                     if (!await Kit.confirm({ title: "Restore original audio", confirmLabel: "Restore",
                         message: `${row.path} is replaced by its original, with every audio track back.` })) return;
                     try {
@@ -613,7 +468,7 @@ async function loadAudioHistory(message = "") {
                         status.textContent = error.message;
                     }
                 }, `Restore original of ${row.path}`);
-                const remove = pickerButton("Delete original", async () => {
+                const remove = audioButton("Delete original", async () => {
                     if (!await Kit.confirm({ title: "Delete original", confirmLabel: "Delete original", danger: true,
                         message: `The kept original of ${row.path}${row.originalSize ? ` (${audioSize(row.originalSize)})` : ""} is deleted to free its disk space. The updated video stays. This cannot be undone, and the video can no longer be restored.` })) return;
                     try {
