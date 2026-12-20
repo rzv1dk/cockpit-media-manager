@@ -200,6 +200,9 @@ window.MediaFolders = (() => {
 
         function redraw(notify = true) {
         const changed = () => { if (notify) settings.onChange?.(api) };
+        // Before the folders have loaded there is nothing to draw, and the remembered choice
+        // must not be replaced by an empty one: the first draw after loading uses it.
+        if (!state) return;
             const folders = offered();
             const known = new Set(folders.filter(folder => folder.available).map(folder => folder.path));
             const kept = new Set([...chosen].filter(path => known.has(path)));
@@ -281,7 +284,7 @@ window.MediaFolders = (() => {
             folders: () => offered(),
             scope: () => scope,
             setScope(path) { scope = path || ""; scopeInput.value = scope; },
-            select(paths) { chosen = new Set(paths); redraw(); },
+            select(paths) { chosen = new Set(paths); fresh = false; redraw(); },
             disable(value) { disabled = Boolean(value); redraw(false); },
         };
         pickers.add(api);
