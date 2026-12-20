@@ -95,12 +95,16 @@ Emby, qBittorrent and Prowlarr each have a **Server URL** and **API key**, with 
 
 Saving library folders needs Cockpit administrative access. They are stored in `/etc/cockpit-media-manager/config.json`.
 
-- **Libraries** are the movie and TV folders Media Manager may scan, rename, re-encode and deduplicate. Each has a name, a type (Movies or TV shows) and its own folder, so libraries can live anywhere: for example Movies, Kids Movies and 4K Movies on different disks. Add them with **Add folder…**, which opens a folder browser, or **Import from Emby…**, which reads Emby's libraries, translates Emby's folders to local paths using the Emby path mappings, and offers the movie and TV folders found on this server. Mixed-content libraries need a type before they are added; other library types such as music are not offered.
+- **Libraries** are the movie and TV folders Media Manager may scan, rename, re-encode and deduplicate. Each has a name, a type (Movies or TV shows) and its own folder, so libraries can live anywhere: for example Movies, Kids Movies and 4K Movies on different disks.
+  - **Use Emby's libraries** (with an Emby connection saved) lists Emby's movie and TV library folders as libraries, marked **Emby**, and keeps them in step with Emby: Settings reads Emby when it opens or on **Refresh from Emby**, and every page that scans folders checks Emby in the background when it loads (at most every five minutes) and saves any change. Emby's paths are translated to local paths with the Emby path mappings in Advanced. A mixed-content library needs a type once (Movies or TV shows); **Leave out** stops using an Emby library here, and **Use again** brings it back. Emby folders that can't be used are listed under **Emby folders not used** with the reason: not found on this server (add a path mapping), overlapping a custom folder, or not a movie or TV library (music, for example). If Emby can't be reached, the libraries stay as last saved. Turning it off keeps Emby's libraries as custom folders.
+  - **Add custom folder…** adds any other folder, with a folder browser, as Movies or TV shows. A custom folder at exactly an Emby folder becomes Emby's when following Emby; one inside or around an Emby folder wins over it.
 - **Downloads folders** are never renamed or replaced.
 - **Excluded folders**, and everything inside them, are never scanned or changed: for example incomplete downloads, or scripts kept beside your media.
 - **Advanced:** the folder where Encode saves separate re-encoded copies (without one, Encode can only replace originals in place), Emby path mappings (`local path | path in Emby`, for when Emby sees the same files under another path, such as in a container), and Emby install folders whose bundled `ffmpeg` and `ffprobe` are used when FFmpeg isn't installed on the system.
 
-No media folder is built into Media Manager: every location comes from these settings. The one folder it names itself is `.cockpit-originals`, the rollback folder it creates beside a file it replaces. Audio Languages uses the same libraries, downloads and excluded folders; only its shortcuts are set on that page.
+No media folder is built into Media Manager: every location comes from these settings. The one folder it names itself is `.cockpit-originals`, the rollback folder it creates beside a file it replaces.
+
+Every page that scans folders (Encode, Rename, Audio Languages, Deduplication and Tree Size) uses the same folder picker built from these settings: your libraries grouped as Movies and TV shows (Emby's marked), and downloads folders where the page can use them, with **Tick all** and **Untick all**, an optional **Limit to a folder** with a folder browser, and a link to Settings. Each page remembers what you ticked, in your browser. Tree Size uses the same list to choose one folder.
 
 Folders must not overlap. A library or downloads folder that is missing or empty is shown as such and left alone, because an empty folder usually means its disk is not mounted.
 
@@ -114,9 +118,12 @@ Folders must not overlap. A library or downloads folder that is missing or empty
   "excluded": ["/srv/media/downloads/incomplete"],
   "encodedFolder": "/srv/media/encoded",
   "pathMap": [{"local": "/srv/media", "library": "/media"}],
-  "embyInstallDirs": ["/opt/emby-server"]
+  "embyInstallDirs": ["/opt/emby-server"],
+  "embyLibraries": {"follow": true, "types": {"a1b2c3": "movies"}}
 }
 ```
+
+Libraries followed from Emby are saved with `"source": "emby"` and `"emby"` (the Emby library id), and are replaced on each sync; `embyLibraries.types` holds the type chosen for a mixed Emby library, or `skip` for one left out.
 
 The earlier format (`mediaRoots` with one shared `folders` name for movies, TV shows and downloads) is still read and converted to the folders it used to imply: each root becomes a Movies and a TV Shows library and a downloads folder; its `working` and `_scripts` folders become excluded folders; and re-encoded copies and the Emby install folder stay where they were. Saving from Settings writes the new format. Without the file nothing is configured, so rename, replacement, torrent clean-up and deduplication refuse to act. If the file is invalid, media changes are switched off until valid settings are saved from Settings.
 
