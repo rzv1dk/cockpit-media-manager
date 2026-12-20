@@ -17,18 +17,16 @@
 .audio-panel td { overflow-wrap: anywhere; vertical-align: top; }
 .audio-panel td small, .audio-track { display: block; }
 .audio-table { overflow-x: auto; }
-.audio-manual-paths { margin: 10px 0 14px; }
-#audio-folder-list li {
-    padding: .55rem .75rem;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--subtle);
-}
-#audio-folder-list .actions { margin: 0; flex-shrink: 0; }
+#audio-folders { margin-bottom: 14px; }
+/* The shared picker inside .audio-panel: keep its checkboxes in line with their names and its
+   "Limit to a folder" box as wide as its row (the panel's input width is meant for the form below). */
+#audio-folders .mf-item { align-items: center; }
+#audio-folders .mf-item input { min-height: auto; }
+#audio-folders .mf-scope input { width: 100%; }
 #audio-job-progress { width: min(100%, 24rem); }
 #audio-job-results, #audio-history-list { overflow-wrap: anywhere; }
 #audio-history-list > li { margin-bottom: .75rem; }
-#audio-confirm, #audio-picker {
+#audio-confirm {
     max-width: min(760px, calc(100vw - 32px));
     max-height: 85vh;
     color: var(--text);
@@ -37,73 +35,4 @@
     border-radius: 6px;
     overflow-wrap: anywhere;
 }
-#audio-confirm::backdrop, #audio-picker::backdrop { background: #0008; }
-#audio-folder-list, #audio-picker-folders, #audio-picker-selected { list-style: none; padding: 0; }
-#audio-folder-list li, #audio-picker-folders li, #audio-picker-selected li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: .5rem;
-    margin: .3rem 0;
-    overflow-wrap: anywhere;
-}
-#audio-picker {
-    box-sizing: border-box;
-    width: min(960px, calc(100vw - 24px));
-    max-width: none;
-    padding: 0;
-    box-shadow: 0 12px 48px #0005;
-}
-.audio-picker-header, .audio-picker-footer { padding: 14px 18px; }
-.audio-picker-header { border-bottom: 1px solid var(--line); }
-.audio-picker-header h2, .audio-picker-header p, .audio-picker-selection h3 { margin: 0; }
-.audio-picker-header p, #audio-picker-empty, #audio-picker-status { color: var(--muted); }
-.audio-picker-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-    min-height: 320px;
-}
-.audio-picker-browser, .audio-picker-selection { min-width: 0; padding: 12px 18px; }
-.audio-picker-selection { border-left: 1px solid var(--line); background: var(--subtle); }
-.audio-picker-location, .audio-picker-tools, #audio-picker-path {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.audio-picker-tools { margin-top: 8px; }
-#audio-picker-filter { flex: 1 1 10rem; min-width: 0; }
-#audio-picker-path button, .audio-folder-open {
-    text-align: left;
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
-#audio-picker-path button { padding: .25rem .45rem; }
-#audio-picker-path span[aria-current] { font-weight: 600; }
-#audio-picker-folders, #audio-picker-selected {
-    max-height: min(42vh, 420px);
-    overflow: auto;
-    margin: 8px 0 0;
-}
-#audio-picker-folders li, #audio-picker-selected li {
-    padding: 4px 6px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-}
-.audio-folder-open { flex: 1; min-width: 0; border-color: transparent; background: transparent; }
-#audio-picker-folders li.audio-folder-selected { background: var(--storage-selected); }
-.audio-picker-selection li span { min-width: 0; }
-.audio-picker-selection li small { display: block; color: var(--muted); }
-#audio-picker .audio-picker-footer {
-    margin: 0;
-    border-top: 1px solid var(--line);
-    background: var(--surface);
-    position: sticky;
-    bottom: 0;
-}
-@media (max-width: 650px) {
-    .audio-picker-body { grid-template-columns: minmax(0, 1fr); }
-    .audio-picker-selection { border-left: 0; border-top: 1px solid var(--line); }
-    #audio-picker-folders, #audio-picker-selected { max-height: 24vh; }
-    #audio-folder-list li { align-items: flex-start; flex-direction: column; }
-}
+#audio-confirm::backdrop { background: #0008; }

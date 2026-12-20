@@ -51,29 +51,31 @@ def read_json(path, default=None):
         return default
 
 
-def own_configuration():
-    return read_json(STATE / "libraries.json", {"libraries": [], "shortcuts": [],
-                                               "excluded": [], "torrent": []})
-
-
 def configuration():
-    """Libraries, downloads and excluded folders come from Media Manager Settings when
-    any are configured there; only shortcuts stay specific to this page."""
-    own = own_configuration()
-    if not (site_config.LIBRARIES or site_config.DOWNLOADS):
-        return own
+    """The libraries, downloads and excluded folders from Media Manager Settings: the only
+    places this page scans or changes. Downloads are checked against qBittorrent ("torrent")
+    before a video there is changed. A folder that is not available is left out."""
     libraries = [{"name": name, "path": str(folder)} for folder, _, name in site_config.LIBRARIES]
     for index, folder in enumerate(site_config.DOWNLOADS, 1):
         libraries.append({"name": "Downloads" if len(site_config.DOWNLOADS) == 1 else f"Downloads {index}",
                           "path": str(folder)})
-    libraries = [row for row in libraries if site_config.available(row["path"])]
-    roots = [Path(row["path"]) for row in libraries]
-    return {"libraries": libraries,
-            "shortcuts": [row for row in own.get("shortcuts", [])
-                          if any(Path(row["path"]).is_relative_to(root) for root in roots)],
+    return {"libraries": [row for row in libraries if site_config.available(row["path"])],
             "excluded": [str(p) for p in site_config.EXCLUDED],
-            "torrent": [str(p) for p in site_config.DOWNLOADS],
-            "managed": True}
+            "torrent": [str(p) for p in site_config.DOWNLOADS]}
+
+
+def earlier_libraries():
+    """Libraries this page once kept in its own file (before Settings held every folder) that
+    Settings does not cover, so the page can say to add them there. The file is only read."""
+    try:
+        own = json.loads((STATE / "libraries.json").read_text())
+        rows = own.get("libraries", []) if isinstance(own, dict) else []
+    except (OSError, ValueError):
+        return []
+    covered = [folder for folder, _, _ in site_config.LIBRARIES] + list(site_config.DOWNLOADS)
+    paths = [row["path"] for row in rows if isinstance(row, dict) and isinstance(row.get("path"), str)]
+    return [path for path in dict.fromkeys(paths)
+            if path.startswith("/") and not any(Path(path).is_relative_to(folder) for folder in covered)][:100]
 
 
 def identity(path):
@@ -227,36 +229,41 @@ def torrent_checks(items):
 
 
 def search_settings(request, codes, allow_empty=False):
-    roots = request.get("roots", [])
-    folders = request.get("folders", [request.get("folder", "")])
+    """The folders to scan (the ticked Settings folders, or any folder inside them), an
+    optional scope (one folder inside them to limit the scan to), the languages to keep and
+    the Added range."""
+    folders = request.get("folders", [])
+    scope = request.get("scope") or ""
     keep_text = request["keep"]
-    if (not isinstance(roots, list) or len(roots) > 100 or any(not isinstance(root, str) for root in roots)
-            or not isinstance(folders, list) or len(folders) > 100
+    if (not isinstance(folders, list) or len(folders) > 100
             or any(not isinstance(folder, str) for folder in folders)
-            or not isinstance(keep_text, str)):
-        raise ValueError("Enter up to 100 folder paths or select library shortcuts.")
+            or not isinstance(scope, str) or not isinstance(keep_text, str)):
+        raise ValueError("Choose up to 100 folders.")
     folders = list(dict.fromkeys(folder.strip() for folder in folders if folder.strip()))
-    if not folders and not roots and not allow_empty:
-        raise ValueError("Select a library or enter at least one folder.")
+    scope = scope.strip()
+    if not folders and not allow_empty:
+        raise ValueError("Tick at least one folder to scan.")
+    if scope and not any(Path(scope).is_relative_to(folder) for folder in folders):
+        raise ValueError("The folder to limit to must be inside one of the ticked folders.")
     tokens = [name.strip().casefold() for name in keep_text.split(",")]
     keep = sorted({codes[name] for name in tokens if name in codes})
     if not keep or any(name not in codes for name in tokens):
         raise ValueError("Enter one or more known languages, separated by commas (e.g. English, French).")
     # "Added": None scans everything; 7, 30, 90 or 365 scans only videos added that many days ago or since.
-    return {"roots": list(dict.fromkeys(roots)), "folders": folders, "keep": keep_text,
+    return {"folders": folders, "scope": scope, "keep": keep_text,
             "added": file_dates.days(request.get("added"))}, keep
 
 
 def library_for(path, config):
     matches = [row for row in config["libraries"] if path.is_relative_to(row["path"])]
     if not matches:
-        raise ValueError(f"Configure a library containing this folder first: {path}")
+        raise ValueError(f"This folder is not inside an available library or downloads folder in Settings: {path}")
     return max(matches, key=lambda row: len(Path(row["path"]).parts))
 
 
 def search_scopes(settings, config):
     scopes = {}
-    for entry in settings["folders"] or settings["roots"]:
+    for entry in [settings["scope"]] if settings.get("scope") else settings["folders"]:
         path = Path(entry)
         root = library_for(path, config)["path"]
         layout(root, path, config)
@@ -265,75 +272,6 @@ def search_scopes(settings, config):
         scopes[path] = root
     return [(path, root) for path, root in scopes.items()
             if not any(parent in scopes for parent in path.parents)]
-
-
-def browse(folder):
-    config = configuration()
-    if not folder:
-        return {"path": "", "parent": "", "selectable": False,
-                "folders": config["libraries"]}
-    path = Path(folder)
-    entry = library_for(path, config)
-    mount = Path(entry["path"])
-    search_scopes({"folders": [folder]}, config)
-    breadcrumbs = [{"label": entry["name"], "path": str(mount)}]
-    current = mount
-    for part in path.relative_to(mount).parts:
-        current /= part
-        breadcrumbs.append({"label": part, "path": str(current)})
-    folders = []
-    for child in path.iterdir():
-        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
-            continue
-        try:
-            search_scopes({"folders": [str(child)]}, config)
-        except (OSError, ValueError):
-            continue
-        folders.append({"name": child.name, "path": str(child)})
-    return {"path": str(path), "parent": "" if path == mount else str(path.parent),
-            "selectable": True, "breadcrumbs": breadcrumbs,
-            "folders": sorted(folders, key=lambda child: child["name"].casefold())}
-
-
-def parse_configuration(request):
-    def folder(value):
-        path = Path(value.strip())
-        if (not path.is_absolute() or path == Path("/") or ".." in path.parts
-                or any(part.startswith(".") for part in path.parts[1:])):
-            raise ValueError(f"Enter an absolute, non-hidden folder path: {value}")
-        return str(path)
-
-    def named(key, max_parts):
-        entries = {}
-        for line in request[key].splitlines():
-            if not line.strip():
-                continue
-            parts = [part.strip() for part in line.split("|", max_parts - 1)]
-            if len(parts) < 2 or not parts[0]:
-                raise ValueError("Use Name | /absolute/path, one entry per line.")
-            path = folder(parts[1])
-            row = {"name": parts[0], "path": path}
-            if len(parts) == 3 and parts[2]:
-                row["mount"] = folder(parts[2])
-                if not Path(path).is_relative_to(row["mount"]):
-                    raise ValueError("The required mount must contain the library.")
-            entries[path] = row
-        return list(entries.values())
-
-    config = {"libraries": named("libraries", 3), "shortcuts": named("shortcuts", 2)}
-    for key in ("excluded", "torrent"):
-        config[key] = list(dict.fromkeys(folder(line) for line in request[key].splitlines() if line.strip()))
-    if not config["libraries"] or any(len(value) > 100 for value in config.values()):
-        raise ValueError("Configure 1–100 libraries and up to 100 entries in each other list.")
-    for row in config["libraries"]:
-        if Path(row["path"]).exists():
-            if not Path(row["path"]).is_dir():
-                raise ValueError(f"Library is not a folder: {row['path']}")
-            if not row.get("mount") or Path(row["mount"]).is_mount():
-                layout(row["path"], Path(row["path"]), config)
-    for path in [row["path"] for row in config["shortcuts"]] + config["excluded"] + config["torrent"]:
-        library_for(Path(path), config)
-    return config
 
 
 def scan(request, codes):
@@ -883,8 +821,6 @@ def worker():
 def main(request):
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     action = request["action"]
-    if action == "browse":
-        return browse(request.get("folder", ""))
     if action == "job":
         return read_json(STATE / "job.json")
     if action == "history":
@@ -897,12 +833,20 @@ def main(request):
     codes = languages()
     settings_file = STATE / "settings.json"
     if action == "settings":
-        config = configuration()
-        settings = read_json(settings_file, {"roots": [], "folders": [], "keep": "English"})
+        # Files saved by earlier versions may also hold "roots"; the page maps them once.
+        settings = read_json(settings_file, {})
+        settings = {"folders": [], "keep": "English", **(settings if isinstance(settings, dict) else {})}
         options = [{"value": row["alpha_3"], "label": row["name"].split(";")[0].strip()}
                    for row in language_rows()]
-        return {**settings, "config": config, "languages": sorted(options, key=lambda option: option["label"].casefold()),
-                "keepCode": codes.get(settings["keep"].strip().casefold())}
+        return {**settings, "earlierLibraries": earlier_libraries(),
+                "languages": sorted(options, key=lambda option: option["label"].casefold()),
+                "keepCode": codes.get(str(settings["keep"]).strip().casefold())}
+    if action == "save":
+        # Only the search settings file is written (atomically), so this works during a scan or job.
+        settings, _ = search_settings(request, codes, allow_empty=True)
+        search_scopes(settings, configuration())
+        write_json(settings_file, settings)
+        return settings
     with (STATE / "lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -912,30 +856,6 @@ def main(request):
             for old in STATE.glob("[0-9a-f]" * 32):
                 old.unlink()
             return scan(request, codes)
-        if action == "save":
-            settings, _ = search_settings(request, codes, allow_empty=True)
-            search_scopes(settings, configuration())
-            write_json(settings_file, settings)
-            return settings
-        if action == "configure":
-            if read_json(STATE / "job.json", {}).get("status") in ("queued", "running"):
-                raise ValueError("Wait for the current job before changing libraries.")
-            current = configuration()
-            if current.get("managed"):
-                # Only shortcuts are edited here; the folders are checked against Settings.
-                checked = parse_configuration({
-                    "libraries": "\n".join(f"{row['name'].replace('|', '/')} | {row['path']}" for row in current["libraries"]),
-                    "shortcuts": request.get("shortcuts", ""),
-                    "excluded": "\n".join(current["excluded"]), "torrent": "\n".join(current["torrent"])})
-                own = own_configuration()
-                own["shortcuts"] = checked["shortcuts"]
-                config = own
-            else:
-                config = parse_configuration(request)
-            for old in STATE.glob("[0-9a-f]" * 32):
-                old.unlink()
-            write_json(STATE / "libraries.json", config)
-            return configuration()
         if action == "apply":
             return enqueue(request)
         if action == "restore":

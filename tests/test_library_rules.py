@@ -74,7 +74,6 @@ with tempfile.TemporaryDirectory() as folder:
     spec.loader.exec_module(audio)
     audio.STATE = base / "home" / "state"
     config = audio.configuration()
-    assert config["managed"] is True
     assert [row["name"] for row in config["libraries"]] == ["Films", "Kids", "Series", "Downloads"]
     assert config["torrent"] == [str(downloads)] and str(downloads / "working") in config["excluded"]
 print("Library type, downloads, excluded folders, encode output and Audio Languages rule tests passed.")

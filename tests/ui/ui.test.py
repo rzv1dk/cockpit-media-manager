@@ -252,6 +252,27 @@ with tempfile.TemporaryDirectory() as folder:
             page.goto(f"{url}/{name}.html")
             page.wait_for_selector(select, state="attached", timeout=10000)
             assert page.locator(f"{select} option").all_inner_texts() == added_options, name
+        # Audio Languages: folders come from the shared picker. Search folders saved by an earlier version
+        # are ticked once when they are folders in Settings; once the picker remembers a choice, they are cleared.
+        audio_state = home / ".local/state/cockpit-disk-usage/audio-languages"
+        audio_state.mkdir(parents=True, exist_ok=True)
+        (audio_state / "settings.json").write_text(json.dumps({"folders": [str(media / "Movies")], "keep": "English"}))
+        page.goto(f"{url}/audio-languages.html")
+        page.wait_for_selector("#audio-folders .mf-item", timeout=10000)
+        page.wait_for_function("document.querySelectorAll('#audio-folders .mf-item input:checked').length === 1", timeout=10000)
+        assert page.locator("#audio-folders .mf-item:has-text('Movies') input").is_checked()
+        assert page.locator("#audio-folders .mf-item").count() == 3 and page.locator("#audio-browse, #audio-config").count() == 0
+        page.check("#audio-folders .mf-item:has-text('Downloads') input")
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('#audio-folders .mf-item input:checked').length === 2", timeout=10000)
+        page.wait_for_function("document.querySelector('#audio-scan button[type=submit]').disabled === false", timeout=10000)
+        for _ in range(50):
+            if json.loads((audio_state / "settings.json").read_text())["folders"] == []:
+                break
+            page.wait_for_timeout(200)
+        assert json.loads((audio_state / "settings.json").read_text())["folders"] == [], "saved folders not cleared"
+        page.click("#audio-scan button[type=submit]")
+        page.wait_for_selector("#audio-status >> text=Scanned", timeout=20000)
         # Keep logs and Clear logs: the shared control, answered by the real entry point.
         page.goto(f"{url}/logs.html")
         page.wait_for_selector(".ck-logs >> text=records kept", timeout=10000)
