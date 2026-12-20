@@ -28,7 +28,10 @@ class _Statx(ctypes.Structure):
                 ("_pad0", ctypes.c_uint16), ("stx_ino", ctypes.c_uint64), ("stx_size", ctypes.c_uint64),
                 ("stx_blocks", ctypes.c_uint64), ("stx_attributes_mask", ctypes.c_uint64),
                 ("stx_atime", _Timestamp), ("stx_btime", _Timestamp), ("stx_ctime", _Timestamp),
-                ("stx_mtime", _Timestamp), ("_spare", ctypes.c_uint64 * 14)]
+                ("stx_mtime", _Timestamp),
+                # The kernel's struct statx is 256 bytes and statx writes all of it. The spare
+                # space here is larger again, so a future kernel can never write past the end.
+                ("_spare", ctypes.c_uint64 * 48)]
 
 
 def _libc_statx():

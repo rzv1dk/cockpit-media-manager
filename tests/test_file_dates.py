@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """The "Added" filter's dates: the creation time where the filesystem records one (it survives
 renames and modification-time changes), else the modification time; and the allowed choices."""
+import ctypes
 import os
 import sys
 import tempfile
@@ -11,6 +12,10 @@ root = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 import file_dates  # noqa: E402
+
+# statx writes the kernel's whole 256-byte struct: a smaller buffer corrupts memory.
+assert ctypes.sizeof(file_dates._Statx) >= 256, ctypes.sizeof(file_dates._Statx)
+assert file_dates._Statx.stx_btime.offset == 80
 
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder) / "video.mkv"
