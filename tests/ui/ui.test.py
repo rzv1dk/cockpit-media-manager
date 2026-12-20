@@ -500,6 +500,33 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_selector("#log-rows >> text=saved library settings", timeout=10000)
         page.click("#log-rows button:has-text('Details')")
         page.wait_for_selector("#log-detail:has-text('By: ')", timeout=10000)  # the harness doesn't pass the user name through
+        # Rename: Select all covers every page of the preview, and the whole selection is renamed
+        # in batches of 50, top to bottom, with each row's outcome shown.
+        for number in range(1, 121):
+            film = media / f"Movies/Film {number} ({2000 + number % 20})"
+            film.mkdir()
+            (film / f"Film.{number}.{2000 + number % 20}.mkv").write_bytes(b"v")
+        page.goto(f"{url}/rename.html")
+        page.wait_for_function("document.querySelector('#movie-example').textContent.startsWith('Example: ')", timeout=10000)
+        page.fill("#movie-format", "{title} ({year})")
+        page.uncheck("#rename-libraries input >> nth=1")
+        page.click("#format-scan button[type=submit]")
+        page.wait_for_selector("#format-page:has-text('of 120')", timeout=30000)
+        page.click("#format-select")
+        assert page.text_content("#format-apply") == "Rename selected (50)"
+        page.click("#format-next")
+        assert page.text_content("#format-apply") == "Rename selected (50)", "the selection is kept across pages"
+        assert page.text_content("#format-select-all") == "Select all (120)"
+        page.click("#format-select-all")
+        assert page.text_content("#format-apply") == "Rename selected (120)"
+        page.click("#format-apply")
+        page.click(".ck-dialog button.ck-ok")
+        page.wait_for_selector("#format-scan-status:has-text('120 renamed')", timeout=60000)
+        assert page.is_hidden("#format-stop") and page.is_disabled("#format-select-all")
+        assert sorted(path.name for path in (media / "Movies/Film 7 (2007)").iterdir()) == ["Film 7 (2007).mkv"]
+        assert not list((media / "Movies").glob("Film */Film.*.mkv")), "every film was renamed"
+        assert page.locator("#format-rows .undo-rename").count() == 50, "the open page shows each outcome"
+        page.screenshot(path=f"{os.environ['UI_SHOTS']}/media-rename-applied.png", full_page=False) if os.environ.get("UI_SHOTS") else None
         # Limited access: only the lock screen.
         locked = browser.new_page(viewport={"width": 1280, "height": 900})
         locked.add_init_script("window.limitedAccess = true;")

@@ -7,6 +7,7 @@ const scanStatus = field("format-scan-status");
 const rows = field("format-rows");
 const recentStatus = field("recent-status");
 const pageSize = 50;
+const batchSize = 50; // the most the helper renames in one call
 const ADDED_LABELS = { 7: "last 7 days", 30: "last 30 days", 90: "last 90 days", 365: "last year" };
 const ADDED_KEY = "media-manager.rename.added";
 // The Added choice is a convenience kept in this browser only.
@@ -64,8 +65,14 @@ function controls() {
         control.disabled = busy;
     }
     field("cancel-format-scan").disabled = !scanProcess;
+    const open = (preview?.entries ?? []).filter(entry => !outcomes.has(entry.id)).length;
     field("format-apply").disabled = busy || !selected.size;
-    field("format-select").disabled = busy;
+    field("format-apply").textContent = selected.size ? `Rename selected (${selected.size.toLocaleString()})` : "Rename selected";
+    const onPage = (preview?.entries ?? []).slice(page * pageSize, (page + 1) * pageSize).some(entry => !outcomes.has(entry.id));
+    field("format-select").disabled = busy || !onPage;
+    field("format-select-all").disabled = busy || !open;
+    field("format-select-all").textContent = open ? `Select all (${open.toLocaleString()})` : "Select all";
+    field("format-clear").disabled = busy || !selected.size;
     for (const button of document.querySelectorAll(".undo-rename")) button.disabled = busy;
 }
 
@@ -398,28 +405,59 @@ field("cancel-format-scan").addEventListener("click", () => {
     scanProcess = undefined;
     scanStatus.textContent = "Scan cancelled.";
 });
-field("format-back").addEventListener("click", () => { page -= 1; selected.clear(); listMatches(); });
-field("format-next").addEventListener("click", () => { page += 1; selected.clear(); listMatches(); });
+// The selection is kept across pages, so a whole list can be renamed in one go.
+field("format-back").addEventListener("click", () => { page -= 1; listMatches(); });
+field("format-next").addEventListener("click", () => { page += 1; listMatches(); });
 field("format-select").addEventListener("click", () => {
-    selected = new Set(preview.entries.slice(page * pageSize, (page + 1) * pageSize)
-        .filter(entry => !outcomes.has(entry.id)).map(entry => entry.id));
+    for (const entry of preview.entries.slice(page * pageSize, (page + 1) * pageSize)) {
+        if (!outcomes.has(entry.id)) selected.add(entry.id);
+    }
     listMatches();
 });
-field("format-apply").addEventListener("click", async () => {
-    if (busy || !selected.size || !await Kit.confirm({ title: "Apply new names", message: `The previewed names are applied to ${selected.size} selected entries and their listed sidecars.`, confirmLabel: "Apply" })) return;
-    busy = true;
+field("format-select-all").addEventListener("click", () => {
+    selected = new Set(preview.entries.filter(entry => !outcomes.has(entry.id)).map(entry => entry.id));
     listMatches();
-    scanStatus.textContent = "Applying the reviewed rename plans…";
+});
+field("format-clear").addEventListener("click", () => { selected.clear(); listMatches(); });
+let stopApplying = false;
+field("format-stop").addEventListener("click", () => {
+    stopApplying = true;
+    field("format-stop").disabled = true;
+    scanStatus.textContent = "Stopping after the current batch…";
+});
+field("format-apply").addEventListener("click", async () => {
+    // Keep the list order, so renames happen top to bottom as reviewed.
+    const ids = preview.entries.map(entry => entry.id).filter(id => selected.has(id) && !outcomes.has(id));
+    const total = ids.length;
+    if (busy || !total || !await Kit.confirm({ title: "Apply new names", message: `The previewed names are applied to ${total.toLocaleString()} selected ${total === 1 ? "entry" : "entries"} and their listed sidecars.${total > batchSize ? ` They are renamed ${batchSize} at a time; you can stop between batches.` : ""}`, confirmLabel: "Apply" })) return;
+    busy = true;
+    stopApplying = false;
+    field("format-stop").hidden = total <= batchSize;
+    field("format-stop").disabled = false;
+    listMatches();
+    let done = 0;
+    let renamed = 0;
+    let problem = "";
     try {
-        const result = await call({ action: "apply", revision: preview.revision, ids: [...selected] });
-        for (const outcome of result.outcomes) outcomes.set(outcome.id, outcome);
-        const count = result.outcomes.filter(outcome => outcome.journal).length;
-        scanStatus.textContent = `${count} renamed · ${result.outcomes.length - count} not renamed. See each row for the outcome; Undo puts the previous names back.`;
-        selected.clear();
+        for (let start = 0; start < total && !stopApplying; start += batchSize) {
+            scanStatus.textContent = `Renaming ${Math.min(start + batchSize, total).toLocaleString()} of ${total.toLocaleString()}…`;
+            const batch = ids.slice(start, start + batchSize);
+            const result = await call({ action: "apply", revision: preview.revision, ids: batch });
+            for (const outcome of result.outcomes) {
+                outcomes.set(outcome.id, outcome);
+                selected.delete(outcome.id);
+                if (outcome.journal) renamed += 1;
+            }
+            done += batch.length;
+            listMatches();
+        }
     } catch (error) {
-        scanStatus.textContent = error.message;
+        problem = ` Stopped: ${error.message}`;
     } finally {
         busy = false;
+        field("format-stop").hidden = true;
+        const stopped = done < total && !problem ? ` Stopped with ${(total - done).toLocaleString()} still selected.` : "";
+        scanStatus.textContent = `${renamed.toLocaleString()} renamed · ${(done - renamed).toLocaleString()} not renamed.${stopped}${problem} See each row for the outcome; Undo puts the previous names back.`;
         listMatches();
         loadRecent();
     }
