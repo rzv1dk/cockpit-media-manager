@@ -190,6 +190,8 @@ dialog .actions { justify-content: end; margin-top: 1rem; }
 .encode-options { display: flex; flex-wrap: wrap; gap: .75rem 1rem; }
 .checkbox { display: flex; align-items: center; }
 .checkbox input { min-height: auto; }
+/* The shared folder picker's ticks (media-folders.js) are plain checkboxes, not 2.5rem fields. */
+.mf-item input[type="checkbox"] { min-height: auto; padding: 0; align-self: center; }
 
 .saved-views { display: flex; align-items: flex-end; gap: .45rem; flex-wrap: wrap; width: 100%; }
 .saved-views [aria-pressed="true"] { background: var(--primary); color: white; }

@@ -320,7 +320,46 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.input_value("#dedup-folders .mf-scope-input") == arrival
         page.goto(f"{url}/encode.html#/?folder={quote(arrival, safe="()!*'")}")
         page.wait_for_selector("#scan-note:not([hidden])", timeout=10000)
-        assert page.input_value("#paths") == arrival
+        # Encode: the folder holding it is ticked and the scan is limited to it, for this visit only.
+        movies_box = f".mf-item:has(.mf-path:text-is('{media / 'Movies'}')) input"
+        downloads_box = f".mf-item:has(.mf-path:text-is('{media / 'downloads'}')) input"
+        assert page.input_value(".mf-scope-input") == arrival
+        assert page.is_checked(movies_box)
+        page.wait_for_selector(f"#space li strong:text-is('{arrival}')", timeout=15000)
+        assert page.locator("#files tr").count() == 2, page.locator("#files tr").count()
+        assert page.evaluate("localStorage.getItem('media-manager.folders.encode')") is None, "the visit is not saved"
+        # Encode without a link: libraries are ticked, downloads offered unticked; the Downloads view ticks and scans them.
+        page.goto(f"{url}/encode.html")
+        page.wait_for_function("!document.querySelector('#scan').disabled", timeout=10000)
+        assert page.input_value(".mf-scope-input") == "" and page.is_checked(movies_box)
+        assert not page.is_checked(downloads_box)
+        page.click("[data-view=downloads]")
+        page.wait_for_selector(f"#space li strong:text-is('{media / 'downloads'}')", timeout=15000)
+        assert page.locator("#space li").count() == 1 and page.is_checked(downloads_box)
+        page.click("[data-view=all]")
+        page.wait_for_function("!document.querySelector('#scan').disabled", timeout=15000)
+        page.click(".mf-none")
+        page.click("#scan")
+        page.wait_for_selector("#status:text-is('Tick at least one folder to scan.')", timeout=5000)
+        # A folder list saved by an earlier version: its configured folders are ticked, others ignored.
+        older = browser.new_page(viewport={"width": 1280, "height": 900})
+        older.on("pageerror", lambda e: errors.append(f"{older.url}: {e}"))
+        saved = {"paths": [str(media / "TV Shows") + "/", "/nowhere"], "limit": 5, "ranking": "size",
+                 "filters": {}, "view": "all", "presets": []}
+        older.add_init_script(f"""(saved => Object.defineProperty(window, "cockpit", {{ configurable: true, set(value) {{
+            const file = value.file;  // the test stub's cockpit.file, reading that saved file instead of nothing
+            value.file = (path, ...rest) => path.endsWith("cockpit-disk-usage-settings.json")
+                ? Object.assign(file(path, ...rest), {{ read: () => Promise.resolve(saved) }}) : file(path, ...rest);
+            Object.defineProperty(window, "cockpit", {{ value, writable: true, configurable: true }});
+        }} }}))({json.dumps(saved)});""")
+        older.goto(f"{url}/encode.html")
+        older.evaluate("localStorage.removeItem('media-manager.folders.encode')")  # no choice of its own yet
+        older.reload()
+        older.wait_for_function("!document.querySelector('#scan').disabled", timeout=10000)
+        assert older.input_value("#limit") == "5"
+        assert older.is_checked(f".mf-item:has(.mf-path:text-is('{media / 'TV Shows'}')) input")
+        assert not older.is_checked(movies_box) and not older.is_checked(downloads_box)
+        older.close()
         # Settings: the three connection cards line up, whatever their help text's length.
         page.goto(f"{url}/settings.html")
         page.wait_for_selector("#prowlarr-form button[data-action=test]", timeout=10000)

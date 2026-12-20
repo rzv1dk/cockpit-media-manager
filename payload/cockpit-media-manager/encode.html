@@ -6,6 +6,7 @@
   <title>Encode · Media Manager</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="../base1/cockpit.js"></script>
+  <script defer src="media-folders.js"></script>
   <script defer src="page.js"></script>
     <link rel="stylesheet" href="media-nav.css">
     <script defer src="cockpit-kit.js"></script>
@@ -44,9 +45,10 @@
         <button type="button" id="save-filter">Save</button>
         <button type="button" id="remove-filter">Remove filter set</button>
       </div>
-      <label class="folder-list">Folders to scan (one absolute path per line)
-        <textarea id="paths" rows="4" spellcheck="false" required></textarea>
-      </label>
+      <fieldset class="folder-list">
+        <legend>Folders to scan</legend>
+        <div id="encode-folders" class="folder-list"></div>
+      </fieldset>
       <label>Number of files
         <input id="limit" type="number" min="1" max="100" step="1" value="10" required>
       </label>
