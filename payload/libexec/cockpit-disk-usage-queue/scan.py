@@ -8,6 +8,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import file_dates
 import media
 import site_config
 
@@ -35,6 +36,8 @@ def scan(paths, limit, ranking, filters, progress=None):
     minimum = filters.get("min", 0)
     maximum = filters.get("max")
     view = filters.get("view", "all")
+    # Only files added within the chosen number of days; absent or "all" means everything.
+    earliest = file_dates.since(filters.get("added"))
     if minimum < 0 or (maximum is not None and maximum < minimum):
         raise ValueError("Invalid file size range.")
     excluded = mount_points()
@@ -122,12 +125,19 @@ def scan(paths, limit, ranking, filters, progress=None):
                 allocated = info.st_blocks * 512
                 rank = info.st_size if ranking == "size" else allocated
                 entry = (rank, path, info.st_size, allocated, fingerprint(info))
-                if view in {"h264", "hdr", "duplicates"}:
-                    if Path(path).suffix.lower() not in media.VIDEO:
-                        continue
-                    if view == "duplicates":
-                        groups[media.title(path).casefold()].append(entry)
-                    elif view != "h264" or info.st_size >= 1024 ** 3:
+                if view == "duplicates":
+                    # A group is listed when any version in it was added in the range, with its
+                    # older versions alongside so they can be compared.
+                    if Path(path).suffix.lower() in media.VIDEO:
+                        groups[media.title(path).casefold()].append(
+                            (entry, earliest is None or file_dates.recent(path, earliest, info)))
+                    continue
+                if view in {"h264", "hdr"} and Path(path).suffix.lower() not in media.VIDEO:
+                    continue
+                if earliest is not None and not file_dates.recent(path, earliest, info):
+                    continue
+                if view in {"h264", "hdr"}:
+                    if view != "h264" or info.st_size >= 1024 ** 3:
                         candidates.append(entry)
                     continue
                 matched += 1
@@ -149,9 +159,16 @@ def scan(paths, limit, ranking, filters, progress=None):
         probed += 1
         return details
 
+    def when_added(path):
+        try:
+            return file_dates.added(path)
+        except OSError:
+            return None
+
     def describe(entry, details=None):
         _, path, size, allocated, identity = entry
         return {"path": path, "size": size, "allocated": allocated, "fingerprint": identity,
+                "added": when_added(path),
                 "title": media.title(path) if Path(path).suffix.lower() in media.VIDEO else Path(path).name,
                 "media": details if details is not None else inspect(path)}
 
@@ -159,7 +176,8 @@ def scan(paths, limit, ranking, filters, progress=None):
     comparisons = []
     bounded = False
     if view == "duplicates":
-        matches = sorted((sorted(group, reverse=True) for group in groups.values() if len(group) > 1),
+        matches = sorted((sorted((entry for entry, _ in group), reverse=True) for group in groups.values()
+                          if len(group) > 1 and any(recent for _, recent in group)),
                          key=lambda group: group[0], reverse=True)
         matched = len(matches)
         group_limit = min(10, max(2, limit))

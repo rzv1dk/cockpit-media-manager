@@ -8,6 +8,9 @@ const contains = document.getElementById("contains");
 const extensions = document.getElementById("extensions");
 const minimum = document.getElementById("minimum");
 const maximum = document.getElementById("maximum");
+// The Added filter is on the Encode page only; the Rename page shares this script without it.
+const added = document.getElementById("added");
+const addedRanges = { 7: "the last 7 days", 30: "the last 30 days", 90: "the last 90 days", 365: "the last year" };
 const scan = document.getElementById("scan");
 const save = document.getElementById("save");
 const cancel = document.getElementById("cancel");
@@ -43,6 +46,7 @@ let pendingAction = null;
 let actionRunning = false;
 let view = "all";
 let presets = [];
+let savedAdded = "all";
 
 function text(tag, value, className = "") {
     const element = document.createElement(tag);
@@ -84,7 +88,11 @@ function compareGroups(groups) {
             const card = document.createElement("article");
             const label = text("p", "Possible version", "version-label");
             card.append(text("strong", cockpit.format_bytes(file.size)), label,
-                text("p", mediaSummary(file), "meta-line"), fileDetails(file));
+                text("p", mediaSummary(file), "meta-line"));
+            if (added) {
+                card.append(text("p", `Added ${addedDate(file)}`, "meta-line"));
+            }
+            card.append(fileDetails(file));
             const actions = document.createElement("div");
             actions.className = "actions";
             fileActions(actions, file, panel);
@@ -150,6 +158,14 @@ function fileActions(controls, file, row) {
     }
 }
 
+function addedDate(file) {
+    return typeof file.added === "number" ? new Date(file.added * 1000).toLocaleDateString() : "Unknown";
+}
+
+function addedDays(value) {
+    return Object.hasOwn(addedRanges, value) ? Number(value) : null;
+}
+
 function list(container, values) {
     container.replaceChildren(...values.map(value => {
         const item = document.createElement("li");
@@ -159,7 +175,7 @@ function list(container, values) {
     container.hidden = values.length === 0;
 }
 
-function render(report, rankBy, currentView) {
+function render(report, rankBy, currentView, days = null) {
     space.replaceChildren(...report.locations.map(location => {
         const card = document.createElement("li");
         const title = document.createElement("strong");
@@ -182,6 +198,9 @@ function render(report, rankBy, currentView) {
         const row = document.createElement("tr");
         const values = [index + 1, file.title || file.path, cockpit.format_bytes(file.size),
             cockpit.format_bytes(file.allocated)];
+        if (added) {
+            values.push(addedDate(file));
+        }
         for (const [column, value] of values.entries()) {
             const cell = row.insertCell();
             const content = document.createElement(column === 1 ? "strong" : "span");
@@ -209,14 +228,16 @@ function render(report, rankBy, currentView) {
 
     const order = rankBy === "allocated" ? "allocated size" : "file size";
     const count = report.matched.toLocaleString();
+    const range = days ? ` added in ${addedRanges[days]}` : "";
     if (grouped) {
-        status.textContent = `Showing ${(report.comparisons || []).length} of ${count} groups based on filenames.`;
+        status.textContent = `Showing ${(report.comparisons || []).length} of ${count} groups based on filenames` +
+            (days ? `, each with a version${range}.` : ".");
     } else if (rows.length) {
-        status.textContent = report.bounded ? `Showing the ${rows.length} largest matches, ranked by ${order}.`
-            : `Showing ${rows.length} of ${count} matches, ranked by ${order}.`;
+        status.textContent = report.bounded ? `Showing the ${rows.length} largest matches${range}, ranked by ${order}.`
+            : `Showing ${rows.length} of ${count} matches${range}, ranked by ${order}.`;
     } else {
         status.textContent = report.bounded ? "No matches in the first 1,000 candidates. Narrow the folders or filters and try again."
-            : "No readable regular files matched the filters.";
+            : `No readable regular files${range} matched the filters.`;
     }
     status.textContent += ` Checked ${report.scanned.toLocaleString()} file entries.`;
     if (report.bounded && rows.length && rows.length < Number(limit.value)) {
@@ -232,10 +253,18 @@ function selectedPaths() {
 }
 
 function setBusy(busy) {
-    for (const input of [paths, limit, ranking, contains, extensions, minimum, maximum, scan, save,
+    for (const input of [paths, limit, ranking, contains, extensions, minimum, maximum, added, scan, save,
         filterSets, filterName, saveFilter, removeFilter, ...viewButtons]) {
-        input.disabled = busy;
+        if (input) {
+            input.disabled = busy;
+        }
     }
+}
+
+function currentFilters() {
+    // The Rename page keeps the Encode page's Added choice when it saves the shared settings.
+    return { contains: contains.value, extensions: extensions.value,
+        minimum: minimum.value, maximum: maximum.value, added: added ? added.value : savedAdded };
 }
 
 function showScanProgress(update) {
@@ -267,12 +296,12 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
     const count = limit.valueAsNumber;
     const rankBy = ranking.value;
     const currentView = view;
+    const days = added ? addedDays(added.value) : null;
     setBusy(true);
     let action = "Save";
 
     try {
-        const filters = { contains: contains.value, extensions: extensions.value,
-            minimum: minimum.value, maximum: maximum.value };
+        const filters = currentFilters();
         if (persist) {
             await settingsFile.replace({ paths: folders, limit: count, ranking: rankBy, filters, view: currentView,
                 presets: nextPresets });
@@ -295,7 +324,7 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
             "/usr/bin/nice", "-n", "10", "/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "scan",
             String(count), rankBy, "--progress", "--filters",
             JSON.stringify({ contains: filters.contains, extensions: filters.extensions,
-                min: min * mib, max: max === null ? null : max * mib, view: currentView }),
+                min: min * mib, max: max === null ? null : max * mib, view: currentView, added: days }),
             "--", ...folders,
         ], { err: "message" });
         let report;
@@ -326,7 +355,7 @@ async function run(shouldScan, nextPresets = presets, persist = true) {
         if (!report) {
             throw new Error("The scanner did not return results.");
         }
-        render(report, rankBy, currentView);
+        render(report, rankBy, currentView, days);
     } catch (error) {
         status.textContent = error.problem === "cancelled"
             ? "Scan cancelled."
@@ -373,6 +402,10 @@ function applyFilters(filters) {
     extensions.value = filters?.extensions ?? "";
     minimum.value = filters?.minimum ?? "";
     maximum.value = filters?.maximum ?? "";
+    savedAdded = addedDays(filters?.added) ? String(filters.added) : "all";
+    if (added) {
+        added.value = savedAdded;
+    }
 }
 
 filterSets.addEventListener("change", () => {
@@ -392,9 +425,7 @@ saveFilter.addEventListener("click", () => {
         return;
     }
     filterName.value = name;
-    const filters = { contains: contains.value, extensions: extensions.value,
-        minimum: minimum.value, maximum: maximum.value };
-    void run(false, [...presets.filter(item => item.name !== name), { name, view, filters }]);
+    void run(false, [...presets.filter(item => item.name !== name), { name, view, filters: currentFilters() }]);
 });
 removeFilter.addEventListener("click", () => {
     if (filterSets.value) {
@@ -509,9 +540,14 @@ async function loadSettings() {
     if (settingsFile) {
         setBusy(false);
     }
+    // An Added range passed with the address (#/?added=30) is used for this visit until saved.
+    const range = requestedOption("added");
+    if (added && addedDays(range)) {
+        added.value = range;
+    }
     // A folder passed by Tree Size (/cockpit-media-manager/encode#/?folder=PATH) is scanned once,
     // without replacing the saved folder list.
-    const folder = requestedFolder();
+    const folder = requestedOption("folder");
     if (folder && folder.startsWith("/") && settingsFile) {
         paths.value = folder;
         const note = document.getElementById("scan-note");
@@ -521,11 +557,11 @@ async function loadSettings() {
     }
 }
 
-function requestedFolder() {
-    const fromCockpit = cockpit.location?.options?.folder;
+function requestedOption(name) {
+    const fromCockpit = cockpit.location?.options?.[name];
     if (typeof fromCockpit === "string") return fromCockpit;
     const hash = window.location.hash, at = hash.indexOf("?");
-    return at < 0 ? null : new URLSearchParams(hash.slice(at + 1)).get("folder");
+    return at < 0 ? null : new URLSearchParams(hash.slice(at + 1)).get(name);
 }
 
 setBusy(true);
