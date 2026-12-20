@@ -3,6 +3,7 @@
     width: min(100%, 40rem);
 }
 .audio-panel select { display: block; width: min(100%, 24rem); }
+.audio-panel label:has(> select) + label:has(> select) { display: block; margin-top: 0.75rem; }
 .audio-panel textarea {
     padding: .45rem;
     color: var(--text);

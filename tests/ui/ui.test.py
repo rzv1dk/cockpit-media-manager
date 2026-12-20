@@ -248,7 +248,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.input_value("#rename-added") == "30"
         page.select_option("#rename-added", "")
         for name, select in (("encode", "#added"), ("tree-size", "#ts-added"),
-                             ("audio-languages", "select[name=added]"), ("deduplication", "#dedup-added")):
+                             ("audio-languages", "select[name=added]"), ("deduplication", "#added")):
             page.goto(f"{url}/{name}.html")
             page.wait_for_selector(select, state="attached", timeout=10000)
             assert page.locator(f"{select} option").all_inner_texts() == added_options, name
@@ -345,7 +345,7 @@ with tempfile.TemporaryDirectory() as folder:
         page.reload()
         page.wait_for_function("!document.querySelector('#ts-scan').disabled", timeout=10000)
         assert page.input_value("#ts-added") == "7"
-        page.select_option("#ts-added", "")
+        page.select_option("#ts-added", label="Everything")
         # TV Shows: a watched show is listed; without saved connections the page says so and
         # Episodes reports it instead of failing.
         tv_state = home / ".local/state/cockpit-media-tvshows"
