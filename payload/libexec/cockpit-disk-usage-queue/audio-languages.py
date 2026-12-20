@@ -16,6 +16,7 @@ import uuid
 import sqlite3
 
 import encoder
+import file_dates
 import site_config
 
 STATE = Path.home() / ".local/state/cockpit-disk-usage/audio-languages"
@@ -241,7 +242,9 @@ def search_settings(request, codes, allow_empty=False):
     keep = sorted({codes[name] for name in tokens if name in codes})
     if not keep or any(name not in codes for name in tokens):
         raise ValueError("Enter one or more known languages, separated by commas (e.g. English, French).")
-    return {"roots": list(dict.fromkeys(roots)), "folders": folders, "keep": keep_text}, keep
+    # "Added": None scans everything; 7, 30, 90 or 365 scans only videos added that many days ago or since.
+    return {"roots": list(dict.fromkeys(roots)), "folders": folders, "keep": keep_text,
+            "added": file_dates.days(request.get("added"))}, keep
 
 
 def library_for(path, config):
@@ -337,9 +340,10 @@ def scan(request, codes):
     config = configuration()
     settings, keep = search_settings(request, codes)
     scopes = search_scopes(settings, config)
+    earliest = file_dates.since(settings["added"])
     entries = []
     skips = []
-    errors = checked = 0
+    errors = checked = older = 0
     categories = {"ready": 0, "noKeep": 0, "protected": 0, "clean": 0}
 
     def note(error):
@@ -360,11 +364,23 @@ def scan(request, codes):
                 source = Path(directory) / name
                 if name.startswith(".") or source.suffix.lower() not in FORMATS or source.is_symlink():
                     continue
+                info = when = None
+                if earliest is not None:
+                    # Older videos are counted but never probed.
+                    try:
+                        info = source.lstat()
+                        when = file_dates.added(source, info)
+                    except OSError as error:
+                        note(f"{source}: {error}")
+                        continue
+                    if when < earliest:
+                        older += 1
+                        continue
                 checked += 1
                 if checked == 1 or checked % 20 == 0:
                     emit({"progress": f"Scanned {checked:,} videos · {directory}"})
                 try:
-                    info = source.lstat()
+                    info = info or source.lstat()
                     if not stat.S_ISREG(info.st_mode):
                         continue
                     root = library_for(source, config)["path"]
@@ -377,7 +393,8 @@ def scan(request, codes):
                     if removed:
                         entries.append({"id": str(len(entries)), "path": str(source), "root": root,
                                         "fingerprint": fingerprint, "retained": retained,
-                                        "removed": removed, "default": default})
+                                        "removed": removed, "default": default,
+                                        "added": when if when is not None else file_dates.added(source, info)})
                     else:
                         audio_codes = [codes.get(s.get("tags", {}).get("language", "").lower().split("-")[0])
                                        for s in data["streams"] if s["codec_type"] == "audio"]
@@ -402,7 +419,8 @@ def scan(request, codes):
         output.flush()
         os.link(output.name, STATE / preview["revision"])
     return {**{key: preview[key] for key in ("revision", "keep", "entries")},
-            "checked": checked, "errors": errors, "skips": skips, "categories": categories}
+            "checked": checked, "errors": errors, "skips": skips, "categories": categories,
+            "added": settings["added"], "older": older}
 
 
 def tags(values):
