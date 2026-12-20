@@ -1,11 +1,11 @@
 "use strict";
-/* cockpit-kit 1.4.0: the parts every plugin in this collection shares, so they look and behave the same:
+/* cockpit-kit 1.4.1: the parts every plugin in this collection shares, so they look and behave the same:
    a styled confirm dialog, toasts, the administrative-access lock screen and its watcher, and the Overview's
    status tiles.
    The master copy is in rzv1dk/cockpit-updates (kit/); each plugin carries an identical copy, checked in CI.
    It uses the host page's colours (--panel, --text, --accent ...) and falls back to its own. */
 const Kit = (() => {
-    const VERSION = "1.4.0";
+    const VERSION = "1.4.1";
     function el(tag, attrs, ...children) {
         const node = document.createElement(tag);
         for (const [k, v] of Object.entries(attrs || {})) {
@@ -211,7 +211,8 @@ const Kit = (() => {
                 el("span", { class: `ck-tic ck-${t.color || "slate"}` }, t.icon || null),
                 el("span", {}, el("div", { class: "ck-tl" }, t.label),
                     el("div", { class: /^[\d.,…%\s]+$/.test(String(t.value ?? "…")) ? "ck-tv" : "ck-tv word" }, t.value ?? "…"),
-                    t.sub ? el("div", { class: "ck-ts" }, t.sub) : null))));
+                    // Every tile keeps its third line, so the labels and values line up across the row.
+                    el("div", { class: "ck-ts" }, t.sub || "\u00a0")))));
         return title ? el("div", {}, el("div", { class: "ck-sec" }, title), grid) : grid;
     }
     return { VERSION, confirm, toast, lockScreen, watchAdmin, tiles, logControls, settingsTransfer };
