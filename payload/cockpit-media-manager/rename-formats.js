@@ -226,7 +226,15 @@ function listMatches() {
         else if (outcome.error) state.textContent = `Not renamed: ${outcome.error}`;
         else if (outcome.undone) state.textContent = "Undone · previous names restored";
         else if (outcome.undo === false) state.textContent = "Renamed · could not be added to Recent renames";
-        else state.append("Renamed ", undoButton(outcome.journal, entry.moves, scanStatus));
+        else {
+            state.append("Renamed ", undoButton(outcome.journal, outcome.moves || entry.moves, scanStatus));
+            if (outcome.note) {
+                const note = document.createElement("div");
+                note.className = "sub";
+                note.textContent = outcome.note;
+                state.append(note);
+            }
+        }
     }
     field("format-back").disabled = busy || page === 0;
     field("format-next").disabled = busy || (page + 1) * pageSize >= entries.length;

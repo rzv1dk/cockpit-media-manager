@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory() as folder:
     title, planned = single.plan(original, None)
     assert title == "Arrival (2016)" and len(planned) == 2
     approval = __import__("hashlib").sha256(json.dumps(
-        [[str(m.source), str(m.target), m.fingerprint] for m in planned]).encode()).hexdigest()
+        [[str(m.source), str(m.target), list(m.fingerprint[:2])] for m in planned]).encode()).hexdigest()
     sys.argv = ["naming.py", "apply", str(original), fingerprint, "--approval", approval]
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
