@@ -68,9 +68,20 @@
       <legend>Libraries</legend>
       <div id="rename-libraries"><p>Loading libraries…</p></div>
     </fieldset>
-    <label>Limit to a folder (optional)
-      <input id="rename-scope" placeholder="Absolute path inside a selected library">
-    </label>
+    <div class="scan-limits">
+      <label>Limit to a folder (optional)
+        <input id="rename-scope" placeholder="Absolute path inside a selected library">
+      </label>
+      <label>Added
+        <select id="rename-added">
+          <option value="">Everything</option>
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last year</option>
+        </select>
+      </label>
+    </div>
     <div class="actions">
       <button class="primary" type="submit">Scan for mismatches</button>
       <button id="cancel-format-scan" type="button" disabled>Cancel scan</button>

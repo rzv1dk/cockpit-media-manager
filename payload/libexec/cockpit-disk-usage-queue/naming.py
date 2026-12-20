@@ -109,7 +109,9 @@ def main():
     source = queue.checked_source(args.path, args.fingerprint)
     title, moves = plan(source, args.title)
     records = [[str(move.source), str(move.target), move.fingerprint] for move in moves]
-    token = hashlib.sha256(json.dumps(records).encode()).hexdigest()
+    # The approval covers the names and which files (device and inode) are renamed, not their
+    # timestamps: a permission change or a rewritten NFO between preview and apply doesn't matter.
+    token = hashlib.sha256(json.dumps([[move[0], move[1], list(move[2][:2])] for move in records]).encode()).hexdigest()
     result = {"title": title, "moves": records, "approval": token}
     if args.operation == "apply":
         if token != args.approval or not moves:

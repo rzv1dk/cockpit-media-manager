@@ -25,6 +25,7 @@ import rename_chars
 import rename_folders
 import rename_subtitles
 import rename_tags
+import file_dates
 import queue
 import site_config
 
@@ -224,9 +225,41 @@ def records(moves):
     return [[str(move.source), str(move.target), list(move.fingerprint)] for move in moves]
 
 
+def reconcile(reviewed, moves):
+    """Check a fresh plan against the one reviewed. The reviewed names are what counts: a file's
+    permissions, owner, timestamps or a rewritten sidecar (Emby refreshing an NFO, say) don't stop
+    the rename. Each reviewed file still there must be the same file (device and inode) going to
+    the same name. A sidecar added since the scan follows its video, and a reviewed file that has
+    gone is skipped; the returned note says so. Returns the moves to apply and that note."""
+    fresh = {str(move.source): move for move in moves}
+    gone = []
+    for source, target, fingerprint in reviewed:
+        name = Path(source).name
+        move = fresh.get(source)
+        if move is None:
+            if os.path.lexists(source):
+                raise ValueError(f"{name} would no longer be renamed with this video. Scan again.")
+            gone.append(name)
+        elif str(move.target) != target:
+            raise ValueError(f"{name} would now be named {move.target.name}, not {Path(target).name} as previewed. Scan again.")
+        elif list(move.fingerprint[:2]) != list(fingerprint[:2]):
+            raise ValueError(f"{name} was replaced by another file since the scan. Scan again.")
+    if not moves:
+        raise ValueError("Nothing to rename: the files are gone or already have these names. Scan again.")
+    known = {move[0] for move in reviewed}
+    added = [move.source.name for move in moves if str(move.source) not in known]
+    parts = []
+    if added:
+        parts.append(f"Also renamed {len(added)} {'file' if len(added) == 1 else 'files'} added since the scan: {', '.join(added)}.")
+    if gone:
+        parts.append(f"{len(gone)} {'file' if len(gone) == 1 else 'files'} in the preview had gone: {', '.join(gone)}.")
+    return moves, " ".join(parts)
+
+
 def scan(request):
     templates = formats(request)
     options = rename_options.validate(request.get("options"))
+    earliest = file_dates.since(file_dates.days(request.get("added")))
     selection = request.get("libraries")
     roots = {str(folder): (folder, kind) for folder, kind, _ in site_config.LIBRARIES if site_config.available(folder)}
     if (not isinstance(selection, list) or not selection
@@ -255,6 +288,25 @@ def scan(request):
                 inventories.extend((root, kind, videos, sidecars) for videos, sidecars in naming.inventory(scope or root))
         except OSError:
             skipped[f"Part of this library could not be read: {root}"] += 1
+    older = 0
+    if earliest is not None:
+        # Only videos added in the chosen range are checked; their sidecars stay in the inventory
+        # so subtitles and artwork still move with them.
+        recent = []
+        for root, kind, videos, sidecars in inventories:
+            kept = []
+            for source in videos:
+                try:
+                    wanted = file_dates.recent(source, earliest)
+                except OSError:
+                    skipped["File could not be read or probed."] += 1
+                    continue
+                if wanted:
+                    kept.append(source)
+                else:
+                    older += 1
+            recent.append((root, kind, kept, sidecars))
+        inventories = recent
     total = sum(len(videos) for _, _, videos, _ in inventories)
     names = {}
     config = read(SETTINGS, {})
@@ -317,7 +369,8 @@ def scan(request):
                         "moves": [move[:2] for move in item["moves"]], "folder": folder})
     revision = secrets.token_hex(12)
     write(PREVIEW, {"revision": revision, "formats": templates, "options": options, "entries": preview})
-    return {"revision": revision, "checked": checked, "entries": visible, "skipped": dict(skipped)}
+    return {"revision": revision, "checked": checked, "older": older, "added": file_dates.days(request.get("added")),
+            "entries": visible, "skipped": dict(skipped)}
 
 
 def apply(request):
@@ -345,18 +398,21 @@ def apply(request):
                 options = rename_options.validate(preview.get("options"))
                 moves = group(source, root, kind, preview["formats"][kind], item["values"], probe=probe,
                               options=options)
-                if not moves or records(moves) != item["moves"]:
-                    raise ValueError("The rename plan changed. Scan again before applying.")
+                moves, note = reconcile(item["moves"], moves)
                 if any(move.source.parent != move.target.parent for move in moves):
                     # Moving into another folder: journal version 4 records the folders made and removed.
                     with naming.open_journal(root, None, version=naming.RELOCATE) as journal:
                         naming.apply_relocation(journal, moves, root, rename, options["folders"]["tidy"])
                 else:
                     with naming.open_journal(source.parent, None) as journal:
-                        naming.write_journal(journal, item["moves"])
+                        naming.write_journal(journal, records(moves))
                         naming.apply_group(moves, rename)
-                outcomes.append({"id": identity, "journal": Path(journal.name).stem,
-                                 "undo": naming.remember_applied(journal.name, item["moves"], "batch")})
+                outcome = {"id": identity, "journal": Path(journal.name).stem,
+                           "moves": [move[:2] for move in records(moves)],
+                           "undo": naming.remember_applied(journal.name, records(moves), "batch")}
+                if note:
+                    outcome["note"] = note
+                outcomes.append(outcome)
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
             outcomes.append({"id": identity, "error": str(error)})
     return {"outcomes": outcomes}

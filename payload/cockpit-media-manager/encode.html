@@ -56,6 +56,15 @@
           <option value="allocated">Allocated size</option>
         </select>
       </label>
+      <label>Added
+        <select id="added">
+          <option value="all">Everything</option>
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="365">Last year</option>
+        </select>
+      </label>
       <fieldset>
         <legend>Filters (optional)</legend>
         <label>File path contains
@@ -114,6 +123,7 @@
               <th scope="col">Media / file</th>
               <th scope="col">File size</th>
               <th scope="col">Allocated size</th>
+              <th scope="col">Added</th>
               <th scope="col">Actions</th>
             </tr>
           </thead>

@@ -7,6 +7,20 @@ const scanStatus = field("format-scan-status");
 const rows = field("format-rows");
 const recentStatus = field("recent-status");
 const pageSize = 50;
+const ADDED_LABELS = { 7: "last 7 days", 30: "last 30 days", 90: "last 90 days", 365: "last year" };
+const ADDED_KEY = "media-manager.rename.added";
+// The Added choice is a convenience kept in this browser only.
+const addedChoice = () => {
+    const value = field("rename-added").value;
+    return value ? Number(value) : null;
+};
+try {
+    const saved = window.localStorage.getItem(ADDED_KEY);
+    if (saved && ADDED_LABELS[saved]) field("rename-added").value = saved;
+} catch (error) { /* storage unavailable */ }
+field("rename-added").addEventListener("change", () => {
+    try { window.localStorage.setItem(ADDED_KEY, field("rename-added").value); } catch (error) { /* storage unavailable */ }
+});
 let scanProcess;
 let busy = false;
 let preview;
@@ -212,7 +226,15 @@ function listMatches() {
         else if (outcome.error) state.textContent = `Not renamed: ${outcome.error}`;
         else if (outcome.undone) state.textContent = "Undone · previous names restored";
         else if (outcome.undo === false) state.textContent = "Renamed · could not be added to Recent renames";
-        else state.append("Renamed ", undoButton(outcome.journal, entry.moves, scanStatus));
+        else {
+            state.append("Renamed ", undoButton(outcome.journal, outcome.moves || entry.moves, scanStatus));
+            if (outcome.note) {
+                const note = document.createElement("div");
+                note.className = "sub";
+                note.textContent = outcome.note;
+                state.append(note);
+            }
+        }
     }
     field("format-back").disabled = busy || page === 0;
     field("format-next").disabled = busy || (page + 1) * pageSize >= entries.length;
@@ -348,13 +370,15 @@ field("format-scan").addEventListener("submit", async event => {
     busy = true;
     page = 0;
     scanStatus.textContent = "Reading library folders…";
-    const running = call({ action: "scan", formats: draft(), options: RenameOptions.read(), libraries, scope: field("rename-scope").value.trim() });
+    const running = call({ action: "scan", formats: draft(), options: RenameOptions.read(), libraries, scope: field("rename-scope").value.trim(), added: addedChoice() });
     controls();
     try {
         preview = await running;
         const skips = Object.entries(preview.skipped);
         const skipped = skips.reduce((sum, [, count]) => sum + count, 0);
-        scanStatus.textContent = `Checked ${preview.checked.toLocaleString()} videos · ${preview.entries.length.toLocaleString()} proposed changes · ${skipped.toLocaleString()} skipped.`;
+        const range = preview.added ? ` added in the ${ADDED_LABELS[preview.added]}` : "";
+        const older = preview.older ? ` · ${preview.older.toLocaleString()} older videos not checked` : "";
+        scanStatus.textContent = `Checked ${preview.checked.toLocaleString()} videos${range} · ${preview.entries.length.toLocaleString()} proposed changes · ${skipped.toLocaleString()} skipped${older}.`;
         field("format-skips").hidden = !skipped;
         field("format-skips").querySelector("ul").replaceChildren(...skips.map(([reason, count]) => {
             const line = document.createElement("li");

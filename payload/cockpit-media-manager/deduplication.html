@@ -41,6 +41,17 @@
             <option value="1">Include all files</option>
           </select>
         </div>
+        <label for="added">Added</label>
+        <div class="ctl">
+          <select id="added">
+            <option value="all" selected>Everything</option>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="365">Last year</option>
+          </select>
+          <span class="help">Shows groups with at least one copy added in that time.</span>
+        </div>
         <div class="full help">Identical files are checked by size first, then by hashing their contents, which reads every candidate file in full.</div>
         <div class="full actions">
           <button id="start" class="primary" type="submit">Scan for duplicates</button>
@@ -58,7 +69,7 @@
 
     <section id="results-panel" aria-labelledby="results-heading" hidden>
       <h2 id="results-heading">Duplicates</h2>
-      <p class="note">One file in each group is marked <span class="mm-badge ok">Keep</span>: the oldest copy outside downloads for identical files, or the largest file for the same title. Select the copies to delete. At least one file in each group is always kept. A file that changed since the scan, has a queued encode, or is still in qBittorrent's queue (marked <span class="mm-badge warn">Seeding</span>) is not deleted.</p>
+      <p class="note">One file in each group is marked <span class="mm-badge ok">Keep</span>: the copy outside downloads that was added first for identical files, or the largest file for the same title. Copies added in the chosen time are marked <span class="mm-badge">New</span>. Select the copies to delete. At least one file in each group is always kept. A file that changed since the scan, has a queued encode, or is still in qBittorrent's queue (marked <span class="mm-badge warn">Seeding</span>) is not deleted.</p>
       <div class="dedup-filter" role="group" aria-label="Select by filter">
         <span class="label">Select by filter</span>
         <select id="filter-field" aria-label="Filter on">

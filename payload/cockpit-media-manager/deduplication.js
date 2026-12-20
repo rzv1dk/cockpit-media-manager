@@ -7,7 +7,9 @@ let groups = [];
 let busy = false;
 let scanned = 0;
 let seedingCheck = "none";
+let addedLabel = "";
 const selected = new Set();
+const ADDED_KEY = "media-manager.deduplication.added";
 
 function size(bytes) {
     const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -88,7 +90,9 @@ function render(result) {
     const container = $("groups");
     container.replaceChildren();
     if (!groups.length) {
-        container.append(el("p", { class: "empty", text: "No duplicates found in the selected folders." }));
+        container.append(el("p", { class: "empty", text: addedLabel
+            ? `No duplicates with a copy added in the ${addedLabel} found in the selected folders.`
+            : "No duplicates found in the selected folders." }));
         controls();
         return;
     }
@@ -96,10 +100,10 @@ function render(result) {
     if (seedingCheck === "failed") container.append(el("p", { class: "mm-banner warn", text: "Could not check qBittorrent, so copies it is still seeding are not marked. Copies in a downloads folder are not deleted until qBittorrent can be checked." }));
     const table = el("table", { class: "mm-grid" });
     table.append(el("thead", {}, el("tr", {},
-        el("th", { class: "chk" }), el("th", { text: "File" }), el("th", { text: "Size" }), el("th", { text: "Modified" }), el("th", { text: "" }))));
+        el("th", { class: "chk" }), el("th", { text: "File" }), el("th", { text: "Size" }), el("th", { text: "Added" }), el("th", { text: "Modified" }), el("th", { text: "" }))));
     for (const [index, group] of groups.entries()) {
         const body = el("tbody", { class: "dedup-group" });
-        body.append(el("tr", { class: "group-head" }, el("td", { colSpan: 5 },
+        body.append(el("tr", { class: "group-head" }, el("td", { colSpan: 6 },
             el("b", { text: group.label }),
             el("span", { class: "sub", text: ` · ${group.files.length} files · ${size(group.reclaimable)} reclaimable` }))));
         for (const file of group.files) {
@@ -123,9 +127,11 @@ function render(result) {
                         : "In the downloads folder" }) : null,
                     file.error && !file.deleted ? el("div", { class: "sub", text: `Not deleted: ${file.error}` }) : null),
                 el("td", { text: size(file.size) }),
+                el("td", { text: new Date(file.added * 1000).toLocaleDateString() }),
                 el("td", { text: new Date(file.mtime * 1000).toLocaleDateString() }),
                 el("td", { class: "act" }, file.deleted ? el("span", { class: "mm-badge", text: "Deleted" }) : null,
                     !file.deleted && file.error ? el("span", { class: "mm-badge bad", text: "Not deleted" }) : null,
+                    !file.deleted && file.recent ? el("span", { class: "mm-badge", text: "New", title: `Added in the ${addedLabel}` }) : null,
                     !file.deleted && file.seeding ? el("span", { class: "mm-badge warn", text: "Seeding" }) : null,
                     !file.deleted && file.keep ? el("span", { class: "mm-badge ok", text: "Keep" }) : null));
             body.append(row);
@@ -146,7 +152,9 @@ $("dedup-form").addEventListener("submit", async event => {
         mode: document.querySelector("input[name=mode]:checked").value,
         roots,
         minSize: Number($("min-size").value),
+        added: $("added").value === "all" ? "all" : Number($("added").value),
     };
+    addedLabel = request.added === "all" ? "" : $("added").selectedOptions[0].text.toLowerCase();
     busy = true;
     groups = [];
     selected.clear();
@@ -176,7 +184,8 @@ $("dedup-form").addEventListener("submit", async event => {
         groups = reply.result.groups;
         scanned = reply.result.scanned;
         seedingCheck = reply.result.seedingCheck || "none";
-        setStatus("scan-status", `Scan finished: ${groups.length.toLocaleString()} duplicate groups.`);
+        setStatus("scan-status", `Scan finished: ${groups.length.toLocaleString()} duplicate groups`
+            + (addedLabel ? ` with a copy added in the ${addedLabel}.` : "."));
         render(reply.result);
     } catch (error) {
         setStatus("scan-status", error.problem === "cancelled" ? "Scan cancelled." : error.message, error.problem !== "cancelled");
@@ -188,6 +197,15 @@ $("dedup-form").addEventListener("submit", async event => {
 });
 
 $("cancel").addEventListener("click", () => scanProcess?.close("cancelled"));
+
+/* The Added choice is remembered in this browser. */
+try {
+    const saved = localStorage.getItem(ADDED_KEY);
+    if ([...$("added").options].some(option => option.value === saved)) $("added").value = saved;
+} catch { /* storage unavailable */ }
+$("added").addEventListener("change", () => {
+    try { localStorage.setItem(ADDED_KEY, $("added").value) } catch { /* storage unavailable */ }
+});
 
 $("select-suggested").addEventListener("click", () => {
     let seeding = 0;
@@ -369,6 +387,7 @@ loadRoots().then(() => {
             el("span", { text: "From Tree Size" }), el("span", { class: "help mono", text: folder })));
     }
     $("min-size").value = "1048576";
+    $("added").value = "all";  // every duplicate in that folder, without changing the remembered choice
     setStatus("scan-status", `Scanning ${folder} from Tree Size…`);
     $("dedup-form").requestSubmit();
 });
