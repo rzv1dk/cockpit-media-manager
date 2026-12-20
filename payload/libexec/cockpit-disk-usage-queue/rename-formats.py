@@ -25,6 +25,7 @@ import rename_chars
 import rename_folders
 import rename_subtitles
 import rename_tags
+import file_dates
 import queue
 import site_config
 
@@ -227,6 +228,7 @@ def records(moves):
 def scan(request):
     templates = formats(request)
     options = rename_options.validate(request.get("options"))
+    earliest = file_dates.since(file_dates.days(request.get("added")))
     selection = request.get("libraries")
     roots = {str(folder): (folder, kind) for folder, kind, _ in site_config.LIBRARIES if site_config.available(folder)}
     if (not isinstance(selection, list) or not selection
@@ -255,6 +257,25 @@ def scan(request):
                 inventories.extend((root, kind, videos, sidecars) for videos, sidecars in naming.inventory(scope or root))
         except OSError:
             skipped[f"Part of this library could not be read: {root}"] += 1
+    older = 0
+    if earliest is not None:
+        # Only videos added in the chosen range are checked; their sidecars stay in the inventory
+        # so subtitles and artwork still move with them.
+        recent = []
+        for root, kind, videos, sidecars in inventories:
+            kept = []
+            for source in videos:
+                try:
+                    wanted = file_dates.recent(source, earliest)
+                except OSError:
+                    skipped["File could not be read or probed."] += 1
+                    continue
+                if wanted:
+                    kept.append(source)
+                else:
+                    older += 1
+            recent.append((root, kind, kept, sidecars))
+        inventories = recent
     total = sum(len(videos) for _, _, videos, _ in inventories)
     names = {}
     config = read(SETTINGS, {})
@@ -317,7 +338,8 @@ def scan(request):
                         "moves": [move[:2] for move in item["moves"]], "folder": folder})
     revision = secrets.token_hex(12)
     write(PREVIEW, {"revision": revision, "formats": templates, "options": options, "entries": preview})
-    return {"revision": revision, "checked": checked, "entries": visible, "skipped": dict(skipped)}
+    return {"revision": revision, "checked": checked, "older": older, "added": file_dates.days(request.get("added")),
+            "entries": visible, "skipped": dict(skipped)}
 
 
 def apply(request):
