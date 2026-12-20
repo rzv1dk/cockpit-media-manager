@@ -49,3 +49,6 @@
 .ts-mini { display: inline-grid; place-items: center; width: 28px; height: 26px; padding: 0; min-height: 0; }
 .ts-mini .ic { width: 15px; height: 15px; }
 .ts-list td:first-child { min-width: 10rem; }
+.ts-added { display: inline-flex; gap: 6px; align-items: center; color: var(--storage-muted); }
+.ts-toolbar .ts-added select { min-width: 0; }
+.ts-summary { margin: 0 0 12px; font-size: 14px; }

@@ -28,6 +28,15 @@
       <form id="ts-form" class="ts-toolbar" autocomplete="off">
         <label for="ts-root" class="visually-hidden">Folder to measure</label>
         <select id="ts-root"><option value="">Loading folders…</option></select>
+        <label class="ts-added">Added
+          <select id="ts-added">
+            <option value="all">Everything</option>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="365">Last year</option>
+          </select>
+        </label>
         <button id="ts-scan" class="primary" type="submit" disabled>Measure</button>
         <button id="ts-cancel" type="button" disabled>Cancel</button>
         <button id="ts-refresh" type="button" disabled title="Measure the open folder again">Refresh</button>
@@ -36,14 +45,15 @@
     </section>
 
     <div id="ts-tiles" class="mm-tiles" hidden>
-      <div class="mm-tile"><b id="ts-size">–</b><span>Size of this folder</span></div>
-      <div class="mm-tile"><b id="ts-files">–</b><span>Files</span></div>
-      <div class="mm-tile"><b id="ts-folders">–</b><span>Folders</span></div>
+      <div class="mm-tile"><b id="ts-size">–</b><span id="ts-size-label">Size of this folder</span></div>
+      <div class="mm-tile"><b id="ts-files">–</b><span id="ts-files-label">Files</span></div>
+      <div class="mm-tile"><b id="ts-folders">–</b><span id="ts-folders-label">Folders</span></div>
       <div class="mm-tile"><b id="ts-free">–</b><span id="ts-free-label">Free on this filesystem</span></div>
     </div>
 
     <section id="ts-view" aria-labelledby="ts-view-heading" hidden>
       <h2 id="ts-view-heading">Space used</h2>
+      <p id="ts-summary" class="ts-summary" hidden></p>
       <div class="ts-pathbar">
         <nav id="ts-crumbs" class="ts-crumbs" aria-label="Folder path"></nav>
         <div class="ts-here">
@@ -63,7 +73,7 @@
           </table>
         </div>
       </div>
-      <p class="help">Sizes are file sizes. Hard-linked files are counted once, links to other places are not followed, and other filesystems mounted inside a folder are not measured. Folders you can't read are marked "no access". This page only reads; it never changes files.</p>
+      <p class="help">Sizes are file sizes. Hard-linked files are counted once, links to other places are not followed, and other filesystems mounted inside a folder are not measured. Folders you can't read are marked "no access". With Added set to a range, only files added in that time count, so you can see where recent space went; a file's added date is when it was created (renaming or moving it doesn't change that), or its last change where the filesystem doesn't record creation. This page only reads; it never changes files.</p>
     </section>
   </main>
 </body>

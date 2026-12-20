@@ -11,6 +11,10 @@ folders and files to the requested depth, largest first; small entries in a fold
 are grouped as one "smaller items" entry. Sizes are file sizes in bytes. Hard links
 are counted once, symbolic links are not followed, and other filesystems mounted
 inside the folder are not entered.
+An optional "added" of 7, 30, 90 or 365 counts only files added within that many days
+(creation time, else modification time; see file_dates.py): folders keep their place
+but only those files' bytes count, and folders with none are left out. Absent, null or
+"all" counts everything.
 """
 
 import json
@@ -22,6 +26,7 @@ import time
 
 # Run with python3 -I, which leaves this folder off the import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import file_dates  # noqa: E402
 import site_config  # noqa: E402
 
 MAX_CHILDREN = 40  # entries shown per folder; the rest are grouped
@@ -58,7 +63,8 @@ def allowed(path):
 
 
 class Scanner:
-    def __init__(self):
+    def __init__(self, earliest=None):
+        self.earliest = earliest  # count only files added at or after this time; None counts all
         self.seen = set()
         self.files = self.folders = 0
         self.last = 0.0
@@ -93,12 +99,16 @@ class Scanner:
                     except RecursionError:
                         child = Node(entry.name)
                         child.error = "too deep"
+                if self.earliest is not None and not child.files and not child.error and not child.mount:
+                    continue  # nothing added in the range
                 node.dirs.append(child)
                 node.size += child.size
                 node.files += child.files
                 node.folders += 1 + child.folders
             elif stat.S_ISREG(info.st_mode):
                 self.files += 1
+                if self.earliest is not None and not file_dates.recent(entry.path, self.earliest, info):
+                    continue
                 node.files += 1
                 if info.st_nlink > 1:
                     key = (info.st_dev, info.st_ino)
@@ -167,13 +177,14 @@ def main(request):
     depth = request.get("depth", 4)
     if not isinstance(depth, int) or not 1 <= depth <= 6:
         raise ValueError("The depth must be from 1 to 6.")
+    added = file_dates.days(request.get("added"))
     folder = allowed(path)
-    scanner = Scanner()
+    scanner = Scanner(file_dates.since(added))
     started = time.monotonic()
     node = scanner.scan(str(folder), folder.name or str(folder), folder.stat().st_dev)
     tree = emit(node, folder, depth)
     tree["name"] = folder.name or str(folder)
-    return {"tree": tree, "filesystem": filesystem(folder), "seconds": round(time.monotonic() - started, 1)}
+    return {"tree": tree, "added": added, "filesystem": filesystem(folder), "seconds": round(time.monotonic() - started, 1)}
 
 
 if __name__ == "__main__":

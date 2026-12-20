@@ -12,8 +12,25 @@ const $ = id => document.getElementById(id);
 let roots = [];
 let process = null;
 let base = null; // the configured folder being browsed
-let current = null; // { node, filesystem } shown now
-const cache = new Map(); // path -> { tree, filesystem }
+let current = null; // { node, filesystem, added } shown now
+const caches = new Map(); // Added choice -> Map(path -> { tree, filesystem })
+const ADDED_KEY = "media-manager.tree-size.added";
+const ADDED_TEXT = { 7: "in the last 7 days", 30: "in the last 30 days", 90: "in the last 90 days", 365: "in the last year" };
+
+/* The Added choice: null for everything, else a number of days. */
+function addedChoice() {
+    const value = Number($("ts-added").value);
+    return ADDED_TEXT[value] ? value : null;
+}
+
+function cacheFor(added) {
+    if (!caches.has(added)) caches.set(added, new Map());
+    return caches.get(added);
+}
+
+function plural(count, word) {
+    return `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
+}
 
 function size(bytes) {
     const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -51,6 +68,7 @@ function controls() {
     const busy = Boolean(process);
     $("ts-scan").disabled = busy || !$("ts-root").value;
     $("ts-root").disabled = busy;
+    $("ts-added").disabled = busy;
     $("ts-cancel").disabled = !busy;
     $("ts-refresh").disabled = busy || !current;
 }
@@ -130,30 +148,37 @@ function loadedDepth(node, levels) {
     return (node.children || []).every(child => loadedDepth(child, levels - 1));
 }
 
-function fromCache(path) {
-    for (const entry of cache.values()) {
+function fromCache(path, added) {
+    for (const entry of cacheFor(added).values()) {
         const node = findNode(entry.tree, path);
-        if (node && loadedDepth(node, DEPTH)) return { node, filesystem: entry.filesystem };
+        if (node && loadedDepth(node, DEPTH)) return { node, filesystem: entry.filesystem, added };
     }
     return null;
 }
 
 async function open(path, { fresh = false } = {}) {
+    const added = addedChoice();
     if (fresh) {
-        for (const key of [...cache.keys()]) if (key === path || key.startsWith(`${path}/`)) cache.delete(key);
+        for (const cache of caches.values()) {
+            for (const key of [...cache.keys()]) if (key === path || key.startsWith(`${path}/`)) cache.delete(key);
+        }
     } else {
-        const hit = fromCache(path);
+        const hit = fromCache(path, added);
         if (hit) { show(hit); return }
     }
     setStatus("Measuring…");
     const started = Date.now();
     try {
-        const result = await helper({ action: "scan", path, depth: DEPTH }, progress =>
+        const request = { action: "scan", path, depth: DEPTH };
+        if (added) request.added = added;
+        const result = await helper(request, progress =>
             setStatus(`Measuring… ${progress.files.toLocaleString()} files in ${progress.folders.toLocaleString()} folders`));
-        cache.set(path, { tree: result.tree, filesystem: result.filesystem });
+        cacheFor(added).set(path, { tree: result.tree, filesystem: result.filesystem });
         const seconds = ((Date.now() - started) / 1000).toFixed(1);
-        setStatus(`Measured ${result.tree.files.toLocaleString()} files in ${seconds} s.`);
-        show({ node: result.tree, filesystem: result.filesystem });
+        setStatus(added
+            ? `Found ${plural(result.tree.files, "file")} added ${ADDED_TEXT[added]} in ${seconds} s.`
+            : `Measured ${result.tree.files.toLocaleString()} files in ${seconds} s.`);
+        show({ node: result.tree, filesystem: result.filesystem, added });
     } catch (error) {
         setStatus(error.problem === "cancelled" ? "Cancelled." : error.message, error.problem !== "cancelled");
     }
@@ -269,7 +294,8 @@ function drawList() {
     const node = current.node;
     const items = node.children || [];
     if (!items.length) {
-        rows.append(el("tr", {}, el("td", { colspan: "4", class: "sub", text: node.error ? `This folder can't be read (${node.error}).` : "This folder is empty." })));
+        const empty = current.added ? `Nothing was added here ${ADDED_TEXT[current.added]}.` : "This folder is empty.";
+        rows.append(el("tr", {}, el("td", { colspan: "4", class: "sub", text: node.error ? `This folder can't be read (${node.error}).` : empty })));
         return;
     }
     for (const item of items) {
@@ -324,6 +350,12 @@ function show(view) {
     $("ts-size").textContent = size(view.node.size);
     $("ts-files").textContent = (view.node.files || 0).toLocaleString();
     $("ts-folders").textContent = (view.node.folders || 0).toLocaleString();
+    const range = view.added ? ADDED_TEXT[view.added] : null;
+    $("ts-size-label").textContent = range ? `Added ${range}` : "Size of this folder";
+    $("ts-files-label").textContent = range ? "Files added" : "Files";
+    $("ts-folders-label").textContent = range ? "Folders with new files" : "Folders";
+    $("ts-summary").hidden = !range;
+    $("ts-summary").textContent = range ? `Added ${range}: ${size(view.node.size)} in ${plural(view.node.files || 0, "file")}` : "";
     const fs = view.filesystem;
     $("ts-free").textContent = fs ? size(fs.free) : "–";
     $("ts-free-label").textContent = fs ? `Free of ${size(fs.size)} on this filesystem` : "Free space unavailable";
@@ -338,10 +370,18 @@ $("ts-form").addEventListener("submit", event => {
     event.preventDefault();
     if (process || !$("ts-root").value) return;
     base = $("ts-root").value;
-    cache.clear();
+    caches.clear();
     open(base, { fresh: true });
 });
 $("ts-root").addEventListener("change", controls);
+try {
+    const saved = localStorage.getItem(ADDED_KEY);
+    if (saved && [...$("ts-added").options].some(option => option.value === saved)) $("ts-added").value = saved;
+} catch { /* storage unavailable */ }
+$("ts-added").addEventListener("change", () => {
+    try { localStorage.setItem(ADDED_KEY, $("ts-added").value) } catch { /* storage unavailable */ }
+    if (current && !process) { setStatus(""); open(current.node.path) }
+});
 $("ts-dupes-here").addEventListener("click", () => current && openWith("deduplication", current.node.path));
 $("ts-encode-here").addEventListener("click", () => current && openWith("encode", current.node.path));
 $("ts-cancel").addEventListener("click", () => process?.close("cancelled"));
