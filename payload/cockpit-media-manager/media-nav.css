@@ -226,7 +226,7 @@
 }
 .media-service section :is(button, .button):not(.sort) { border-color: var(--storage-line); }
 /* Buttons as in the shared kit: outlined; primary filled blue; Remove and Delete red text; hover outlines in colour. */
-.media-manager main :is(button, .button):not(.sort) { font-weight: 400; background: var(--storage-panel); color: var(--storage-text); border: 1px solid var(--storage-line); padding: 0 12px; }
+.media-manager main :is(button, .button):not(.sort, .ck-tile) { font-weight: 400; background: var(--storage-panel); color: var(--storage-text); border: 1px solid var(--storage-line); padding: 0 12px; }
 .media-manager main :is(button, .button):disabled { opacity: .5; }
 .media-manager main :is(button.remove-torrent, button.danger, .button.danger) { color: var(--storage-remove); }
 .media-manager :is(button.primary, #search-button, #save-settings, #save-connection, #add-button) {
