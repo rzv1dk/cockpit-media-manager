@@ -95,6 +95,12 @@
       <ul id="savings" class="storage-grid"></ul>
       <ol id="review-items" class="jobs"></ol>
     </section>
+    <section id="encode-originals" aria-labelledby="originals-heading" hidden>
+      <h2 id="originals-heading">Rollback copies</h2>
+      <p class="note">When an encode replaces a file, the original is kept in .cockpit-originals beside it, so its space is still in use. Mark the encode reviewed, then delete the original here to free the space.</p>
+      <p><button type="button" id="delete-reviewed-originals" class="danger">Delete originals of reviewed encodes</button></p>
+      <ol id="original-items" class="jobs"></ol>
+    </section>
     <section id="results" aria-labelledby="results-heading" hidden>
       <h2 id="results-heading">Scan results</h2>
       <ul id="space" class="storage-grid"></ul>

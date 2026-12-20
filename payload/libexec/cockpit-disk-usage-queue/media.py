@@ -29,9 +29,11 @@ def inspect(path):
     if Path(path).suffix.lower() not in VIDEO:
         return None
     try:
+        from encoder import ffmpeg_tools  # FFprobe from PATH or an Emby install folder in Settings
+        _, ffprobe, cwd = ffmpeg_tools()
         data = json.loads(subprocess.check_output([
-            "/usr/bin/ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", path,
-        ], stderr=subprocess.DEVNULL, timeout=15))
+            ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", path,
+        ], cwd=cwd, stderr=subprocess.DEVNULL, timeout=15))
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"error": "Could not read media details"}
     streams = data.get("streams", [])

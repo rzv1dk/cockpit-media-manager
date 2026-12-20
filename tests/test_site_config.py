@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Simulated tests for site configuration: no media, services or network are used."""
+import hashlib
 import json
 import re
 import sys
@@ -84,6 +85,10 @@ with tempfile.TemporaryDirectory() as folder:
     assert site_config.library_of(base / "elsewhere.mkv") is None
     assert site_config.in_downloads(downloads / "a.mkv") and not site_config.in_downloads(movies / "a.mkv")
     assert not site_config.is_excluded(downloads / "working" / "part.mkv"), "no folder is excluded unless configured"
+    # Media Manager's own rollback and working folders are always excluded (Encode's and Audio Languages').
+    for name in (".cockpit-originals", ".cockpit-encode-x1", ".cockpit-audio-originals", ".cockpit-audio-x1"):
+        assert site_config.is_excluded(movies / "Film (2020)" / name / "a.mkv"), name
+    assert not site_config.is_excluded(movies / "Film (2020)" / ".cockpit-audio" / "a.mkv")
     assert site_config.managed(movies / "Film (2020)") and not site_config.managed(base / "empty" / "x")
     described = site_config.describe(site_config.CONFIG_DATA)
     assert [s["available"] for s in described["libraries"]] == [True, True, False]
@@ -95,8 +100,23 @@ with tempfile.TemporaryDirectory() as folder:
     except ValueError:
         pass
 
-site = re.compile(r"local-zfs|subvol-\d+|media-hot|Data1|LXC ?\d+|stored on Emby", re.I)
+# Payload hygiene: no site-specific storage names. Generic shapes are matched directly; specific names
+# are matched by hash, so this public test doesn't list them.
+site = re.compile(r"subvol-\d+|LXC ?\d+", re.I)
+SITE_HASHES = {'6745d915f594fe3c', '7d657a59631dd5c7', '5b41362bc82b7f3d', 'f97a52d5466c5da6'}
+
+
+def site_words(text):
+    words = re.findall(r"[a-z0-9][a-z0-9-]*", text.lower())
+    for size in (1, 2, 3):
+        for i in range(len(words) - size + 1):
+            yield " ".join(words[i:i + size])
+
+
 for path in root.rglob("*"):
     if path.is_file() and not {".git", "tests"} & set(path.relative_to(root).parts) and path.suffix != ".pyc":
-        assert not site.search(path.read_text(errors="ignore")), f"site-specific path in {path}"
+        text = path.read_text(errors="ignore")
+        assert not site.search(text), f"site-specific path in {path}"
+        assert not any(hashlib.sha256(w.encode()).hexdigest()[:16] in SITE_HASHES for w in site_words(text)), \
+            f"site-specific name in {path}"
 print("Site configuration, earlier-format conversion, folder checks and payload hygiene tests passed.")

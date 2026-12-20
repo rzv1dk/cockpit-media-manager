@@ -11,6 +11,11 @@
     <script defer src="cockpit-kit.js"></script>
     <script defer src="plugin-update.js"></script>
   <script defer src="media-nav.js"></script>
+    <script defer src="rename-options.js"></script>
+    <script defer src="rename-opt-technical.js"></script>
+    <script defer src="rename-opt-characters.js"></script>
+    <script defer src="rename-opt-subtitles.js"></script>
+    <script defer src="rename-opt-folders.js"></script>
     <script defer src="rename-formats.js"></script>
     <link rel="stylesheet" href="cockpit-kit.css">
 </head>
@@ -33,7 +38,25 @@
     <p class="note">Movie fields: {title}, {year}</p>
     <label>TV shows <input id="tv-format" maxlength="300" required></label>
     <p class="note">TV fields: {show}, {year}, {episodeCode}, {episodeTitle}, {season}, {episode}</p>
-    <p class="note">Both: {technical}, {resolution}, {videoCodec}, {audioCodec}, {bitrate}. File extensions are kept automatically.</p>
+    <p class="note">Both: {technical}, {resolution}, {hdr}, {videoCodec}, {audioCodec}, {audioChannels}, {bitrate}. File extensions are kept automatically.</p>
+    <details id="naming-options"><summary>Naming options</summary>
+      <p class="note">Change how the technical tag, characters, subtitles and folders are named. Save to keep them; a scan uses what is shown here.</p>
+      <fieldset><legend>Technical tag</legend>
+        <div id="opt-technical"></div>
+      </fieldset>
+
+      <fieldset><legend>Characters and length</legend>
+        <div id="opt-characters"></div>
+      </fieldset>
+
+      <fieldset><legend>Subtitles</legend>
+        <div id="opt-subtitles"></div>
+      </fieldset>
+
+      <fieldset><legend>Folders</legend>
+        <div id="opt-folders"></div>
+      </fieldset>
+    </details>
     <details><summary>Emby metadata (optional)</summary>
       <p class="note"><span id="rename-emby">Emby identifies titles and episodes that cannot be verified from their folders and filenames.</span>
         <a id="rename-settings" href="/cockpit-media-manager/settings" target="_parent">Emby connection settings</a></p>
@@ -72,6 +95,15 @@
       <tbody id="format-rows"></tbody>
     </table></div>
   </div>
+</section>
+<section id="rename-recent">
+  <h2>Recent renames</h2>
+  <p class="note">Renames made on this page or with a single file's Rename button. Undo puts the previous names back on the video and its sidecars, only if the files are unchanged since the rename and the previous names are still free.</p>
+  <p id="recent-status" role="status">Loading recent renames…</p>
+  <div class="format-table"><table id="recent-table" hidden>
+    <thead><tr><th>When</th><th>Filename changes</th><th>Status</th></tr></thead>
+    <tbody id="recent-rows"></tbody>
+  </table></div>
 </section>
 
     <section id="manual-panel" aria-label="Find an individual file to rename">

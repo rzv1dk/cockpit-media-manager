@@ -9,7 +9,14 @@ Reads one JSON request from standard input and writes JSON lines: {"progress": .
 while it works and a final {"result": ...} or {"error": ...}.
 `tvshows.py scheduled` is run hourly by cockpit-media-tvshows@USER.timer and checks the
 watch list when automatic checks are on and the chosen interval has passed.
+
+A check of the whole watch list starts with the shows checked longest ago and shares its
+Prowlarr searches between them, one search per show in turn. Episodes and season packs that
+were not found wait longer before each new automatic search; Get missing on a show, season or
+episode searches at once.
 """
+
+import collections
 
 import base64
 import datetime
@@ -25,7 +32,7 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from urllib.request import Request
 
 HERE = Path(__file__).resolve().parent
@@ -35,10 +42,19 @@ QUALITY_LABELS = {"2160": "4K", "1080": "1080p", "720": "720p"}
 INTERVALS = (1, 3, 6, 12, 24)
 COOLDOWN = 7 * 24 * 3600                     # a request is not repeated automatically for a week
 MAX_SEARCHES = 30                            # Prowlarr searches per run
+NOT_FOUND_HOURS = (6, 12, 24)                # wait after the 1st, 2nd and 3rd search that found nothing; daily after that
+BACKOFF_SLACK = 1800                         # a check up to half an hour early still counts as due
 MAX_SHOWS = 200
 MAX_TORRENT = 2 * 1024 * 1024
 TV_CATEGORY = 5000
 DEFAULTS = {"auto": False, "interval": 6, "category": "tv", "qualities": ["1080", "720"]}
+MB, GB = 1024 ** 2, 1024 ** 3
+# A believable size for one episode at each quality. A season pack may be this times the
+# season's aired episodes; a release of several episodes, this times their number.
+EPISODE_SIZE = {"720": (100 * MB, 4 * GB), "1080": (200 * MB, 10 * GB), "2160": (1 * GB, 30 * GB)}
+# Releases that are never a TV episode: password-protected archives, key generators, programs.
+FAKE_RE = re.compile(r"(?i)(?<![a-z0-9])(password(?:ed)?|keygen)(?![a-z0-9])"
+                     r"|\.(exe|scr|lnk|bat|cmd|msi|vbs)(?![a-z0-9])")
 
 
 def emit(data):
@@ -59,13 +75,18 @@ def read(name, default):
 
 
 def write(name, value):
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=STATE, delete=False) as handle:
+    write_file(STATE / f"{name}.json", value)
+
+
+def write_file(path, value):
+    """Write JSON in one step, so a reader never sees half a file."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
             json.dump(value, handle)
             handle.close()
-            os.replace(temporary, STATE / f"{name}.json")
+            os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -81,6 +102,34 @@ def watchlist():
 
 def requests_made():
     return read("requests", {})
+
+
+def not_found():
+    """Searches that found nothing: {"SHOW:S01E02" or "SHOW:S01": {"at": time, "tries": count}}."""
+    saved = read("notfound", {})
+    if not isinstance(saved, dict):
+        return {}
+    return {key: {"at": entry["at"], "tries": entry["tries"]} for key, entry in saved.items()
+            if re.fullmatch(r"[A-Za-z0-9-]{1,64}:S\d{2,3}(E\d{2,4})?", key) and isinstance(entry, dict)
+            and type(entry.get("at")) is int and type(entry.get("tries")) is int and entry["tries"] >= 1}
+
+
+def next_try(entry):
+    """When an automatic check may search again for something that wasn't found."""
+    return entry["at"] + NOT_FOUND_HOURS[min(entry["tries"], len(NOT_FOUND_HOURS)) - 1] * 3600
+
+
+def save_checks(checked):
+    """Record when shows were checked and how many episodes they miss, keeping any change made
+    to the watch list (a show added or removed, its qualities) while the check ran."""
+    by_id = {show["id"]: show for show in checked}
+    shows = watchlist()
+    for show in shows:
+        done = by_id.get(show["id"])
+        if done:
+            show.update({k: done[k] for k in ("checked", "missing") if k in done})
+    write("watchlist", shows)
+    return shows
 
 
 def valid_qualities(value):
@@ -239,8 +288,13 @@ class Services:
             return "magnet", magnet
         url = release.get("downloadUrl")
         server, _ = self.prowlarr
-        if not isinstance(url, str) or urlsplit(url).netloc != urlsplit(server).netloc:
+        # Prowlarr's link carries its API key: fetch it only from the saved server, and only over
+        # HTTPS (a link Prowlarr wrote as http:// for the same server and port is fetched as https://).
+        parts = urlsplit(url) if isinstance(url, str) and len(url) <= 8192 else None
+        if (not parts or parts.scheme not in ("http", "https") or parts.netloc != urlsplit(server).netloc
+                or re.search(r"[\x00-\x20\x7f]", url)):
             raise ValueError("Prowlarr gave no download link for this release.")
+        url = urlunsplit(("https", *parts[1:]))
         try:
             import ssl
             from urllib.request import HTTPSHandler, ProxyHandler, build_opener
@@ -371,8 +425,7 @@ def guide(services, series_id, refresh=False):
                                 "airdate": e.get("airdate") or None, "airstamp": e.get("airstamp") or None}
                                for e in episodes if isinstance(e, dict) and type(e.get("season")) is int
                                and type(e.get("number")) is int and e["season"] >= 1])
-    cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cache.write_text(json.dumps(entry))
+    write_file(cache, entry)
     return entry
 
 
@@ -408,23 +461,47 @@ EPISODE_RE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?:(?:[ ._]?-[
 SEASON_RE = re.compile(r"(?<![a-z0-9])s(\d{1,2})(?![0-9]|[ ._-]?e\d|[ ._-]?-[ ._-]?s?\d)", re.I)
 
 
-def covers(title, season, episode):
-    """Whether a release title is this episode (episode set) or this whole season (episode None)."""
+def span(title, season, episode):
+    """How many episodes a release title holds when it is this episode (episode set; more than
+    one for a multi-episode release), or 1 when it is this whole season (episode None). 0 when
+    it is neither."""
     if episode is None:
         if EPISODE_RE.search(title) or re.search(r"(?i)s\d{1,2}[ ._-]?-[ ._-]?s?\d{1,2}", title):
-            return False
+            return 0
         found = [int(m.group(1)) for m in SEASON_RE.finditer(title)]
-        return found == [season] or (found and set(found) == {season})
+        return 1 if found and set(found) == {season} else 0
     for m in EPISODE_RE.finditer(title):
         first = int(m.group(2))
-        last = int(m.group(3)) if m.group(3) else first
-        if int(m.group(1)) == season and first <= episode <= max(first, last) and last - first < 10:
-            return True
-    return False
+        last = max(first, int(m.group(3)) if m.group(3) else first)
+        if int(m.group(1)) == season and first <= episode <= last and last - first < 10:
+            return last - first + 1
+    return 0
 
 
-def pick(results, names, season, episode, allowed):
-    """The best result for an episode or season: the highest allowed quality, then most seeders."""
+def covers(title, season, episode):
+    """Whether a release title is this episode (episode set) or this whole season (episode None)."""
+    return span(title, season, episode) > 0
+
+
+def fake(title, names):
+    """Whether a release is plainly not a TV episode. A word that is part of the show's own
+    name (a show called Password) doesn't count."""
+    words = {word for name in names for word in name.split()}
+    return any(m.group(2) or m.group(1).lower() not in words for m in FAKE_RE.finditer(title))
+
+
+def plausible(size, q, episodes):
+    """Whether a release size is believable for this many episodes at this quality."""
+    if type(size) not in (int, float) or not size > 0:
+        return False
+    low, high = EPISODE_SIZE[q]
+    return low * episodes <= size <= high * episodes
+
+
+def pick(results, names, season, episode, allowed, aired=1, skipped=None):
+    """The best result for an episode or season: the highest allowed quality, then most seeders.
+    Results with no size, an unbelievable size (a season pack is measured against the season's
+    `aired` episodes) or a fake look are left out, and counted in `skipped` when given."""
     best = None
     for release in results:
         title = release.get("title")
@@ -433,8 +510,18 @@ def pick(results, names, season, episode, allowed):
             continue
         if not any(normal(title).startswith(n + " ") for n in names):
             continue
+        count = span(title, season, episode)
+        if not count:
+            continue
         q = quality(title)
-        if q not in allowed or not covers(title, season, episode):
+        reason = "fake" if fake(title, names) else None
+        if q not in allowed and not reason:
+            continue
+        if not reason and not plausible(release.get("size"), q, aired if episode is None else count):
+            reason = "size"
+        if reason:
+            if skipped is not None:
+                skipped[reason] = skipped.get(reason, 0) + 1
             continue
         rank = (allowed.index(q), -seeders)
         if best is None or rank < best[0]:
@@ -459,23 +546,51 @@ def info_hash(kind, value):
     return hashlib.sha1(value[span[0]:span[1]]).hexdigest() if span else None
 
 
+BENCODE_DEPTH = 64  # lists and dictionaries nested deeper than this are refused
+BENCODE_INTEGER = re.compile(rb"-?\d{1,20}")
+BENCODE_LENGTH = re.compile(rb"\d{1,10}")
+
+
 def bencode_info_span(data):
+    """Where the top-level "info" value of a .torrent starts and ends, or None. The .torrent comes
+    from an indexer through Prowlarr, so it is read without recursion, and every length and
+    integer is checked: each step moves forward, so no input can loop or nest without end."""
     def skip(i):
-        c = data[i:i + 1]
-        if c == b"i":
-            return data.index(b"e", i) + 1
-        if c in (b"l", b"d"):
-            i += 1
-            while data[i:i + 1] != b"e":
-                i = skip(i)
-            return i + 1
-        colon = data.index(b":", i)
-        return colon + 1 + int(data[i:colon])
+        depth = 0
+        while True:
+            c = data[i:i + 1]
+            if c in (b"l", b"d"):
+                depth += 1
+                if depth > BENCODE_DEPTH:
+                    raise ValueError("nested too deeply")
+                i += 1
+                continue
+            if c == b"e" and depth:
+                depth -= 1
+                i += 1
+            elif c == b"i":
+                end = data.index(b"e", i + 1)
+                if not BENCODE_INTEGER.fullmatch(data[i + 1:end]):
+                    raise ValueError("invalid integer")
+                i = end + 1
+            elif c.isdigit():
+                colon = data.index(b":", i)
+                if not BENCODE_LENGTH.fullmatch(data[i:colon]):
+                    raise ValueError("invalid length")
+                i = colon + 1 + int(data[i:colon])
+                if i > len(data):
+                    raise ValueError("string runs past the end")
+            else:
+                raise ValueError("unexpected byte")
+            if not depth:
+                return i
     try:
         if data[:1] != b"d":
             return None
         i = 1
         while data[i:i + 1] != b"e":
+            if not data[i:i + 1].isdigit():
+                return None  # dictionary keys are strings
             key_end = skip(i)
             key = data[data.index(b":", i) + 1:key_end]
             value_end = skip(key_end)
@@ -566,9 +681,10 @@ def request_state(show_id, season, episode, made, torrents, now):
     return None
 
 
-def show_status(services, show, made=None, torrents=None, refresh=False):
+def show_status(services, show, made=None, torrents=None, refresh=False, misses=None):
     made = requests_made() if made is None else made
     torrents = services.torrents() if torrents is None else torrents
+    misses = not_found() if misses is None else misses
     episodes, source = episode_list(services, show, refresh=refresh)
     now = time.time()
     for e in episodes:
@@ -577,19 +693,27 @@ def show_status(services, show, made=None, torrents=None, refresh=False):
             extra = request_state(show["id"], e["season"], e["episode"], made, torrents, now)
             if extra:
                 e.update(extra)
+        miss = misses.get(f"{show['id']}:{code(e['season'], e['episode'])}")
+        if e["state"] == "missing" and miss:
+            e["notFound"] = {"tries": miss["tries"], "at": miss["at"], "next": next_try(miss)}
+    wanted_seasons = {e["season"] for e in episodes if e["state"] == "missing"}
+    packs = {str(season): {"tries": miss["tries"], "at": miss["at"], "next": next_try(miss)}
+             for season in sorted(wanted_seasons) for miss in [misses.get(f"{show['id']}:{code(season)}")] if miss}
     counts = {"have": sum(e["have"] for e in episodes),
               "missing": sum(not e["have"] and e["hasAired"] for e in episodes),
               "unaired": sum(not e["have"] and not e["hasAired"] for e in episodes),
               "wanted": sum(e["state"] == "missing" for e in episodes)}
-    return {"episodes": episodes, "counts": counts, "source": source,
+    return {"episodes": episodes, "counts": counts, "source": source, "packs": packs,
             "emptyHint": source["source"] == "Emby" and not source.get("virtual") and counts["have"] > 0}
 
 
 # ---------- fetching ----------
 
-def plan(episodes):
+def plan(episodes, waiting=frozenset()):
     """What to search for: a season pack when more than half of a season's aired episodes are
-    missing, otherwise single episodes. Episodes already requested are left out."""
+    missing, otherwise single episodes. Episodes already requested are left out, and so is
+    anything in `waiting` (codes such as "S01E02" or "S01" not found lately): when the season
+    pack is waiting, its episodes are searched for one by one."""
     seasons = {}
     for e in episodes:
         if e["hasAired"]:
@@ -599,78 +723,140 @@ def plan(episodes):
         wanted = [e for e in items if e["state"] == "missing"]
         if not wanted:
             continue
+        ready = [e["episode"] for e in wanted if code(season, e["episode"]) not in waiting]
         missing = [e for e in items if e["state"] not in ("have", "unaired")]
-        if len(missing) * 2 > len(items) and len(items) > 1:
-            steps.append({"season": season, "episode": None, "fallback": [e["episode"] for e in wanted]})
+        if len(missing) * 2 > len(items) and len(items) > 1 and code(season) not in waiting:
+            steps.append({"season": season, "episode": None, "fallback": ready})
         else:
-            steps.extend({"season": season, "episode": e["episode"]} for e in wanted)
+            steps.extend({"season": season, "episode": number} for number in ready)
     return steps
 
 
-def fetch(services, show, only_season=None, only_episode=None, budget=None, made=None):
-    """Search for and send what this show is missing. Returns what happened."""
-    services.need("emby", "prowlarr", "qbittorrent")
-    made = requests_made() if made is None else made
-    status = show_status(services, show, made)
-    episodes = status["episodes"]
-    if only_season is not None:
-        episodes = [e for e in episodes if e["season"] == only_season
-                    and (only_episode is None or e["episode"] == only_episode)]
-        if only_episode is not None:  # asked for by hand: retry even if requested before
-            for e in episodes:
-                if not e["have"] and e["hasAired"]:
-                    e["state"] = "missing"
-                    e.pop("release", None)
-    names = show_names(show["name"], show.get("year"))
-    bare = re.sub(r"\s*\((?:19|20)\d{2}\)\s*$", "", show["name"]).strip()
-    allowed = valid_qualities(show.get("qualities") or DEFAULTS["qualities"])
-    category = settings()["category"]
-    budget = budget if budget is not None else {"left": MAX_SEARCHES}
-    sent, notfound, errors = [], [], []
+class Stop(Exception):
+    """Prowlarr or qBittorrent itself is failing: nothing more can be fetched in this run."""
 
-    def search_and_send(season, episode):
-        if budget["left"] <= 0:
-            return None
-        budget["left"] -= 1
-        label = f"{bare} {code(season, episode)}"
-        progress(f"Searching Prowlarr for {label}…")
-        release, q = pick(services.search(f"{normal(bare)} {code(season, episode)}"), names, season, episode, allowed)
-        if not release:
-            return False
-        kind, value = services.fetch_torrent(release)
-        services.add(kind, value, category)
-        made[f"{show['id']}:{code(season, episode)}"] = {
-            "at": int(time.time()), "title": release["title"][:300], "quality": q, "hash": info_hash(kind, value)}
-        write("requests", made)
-        sent.append({"code": code(season, episode), "release": release["title"][:300], "quality": QUALITY_LABELS[q]})
-        return True
 
-    for step in plan(episodes):
+class Run:
+    """What the shows in one run share: the requests made, the searches that found nothing,
+    qBittorrent's torrents and the number of Prowlarr searches left."""
+
+    def __init__(self, services, backoff, searches=MAX_SEARCHES):
+        self.services, self.backoff, self.left = services, backoff, searches
+        self.made, self.misses = requests_made(), not_found()
+        self.torrents = services.torrents()
+        self.category = settings()["category"]
+        self.last_error = None
+
+
+class Fetch:
+    """Fetching what one show is missing, one Prowlarr search at a time, so that a run can share
+    its searches fairly between shows."""
+
+    def __init__(self, run, show, only_season=None, only_episode=None):
+        services = run.services
+        services.need("emby", "prowlarr", "qbittorrent")
+        self.run, self.show = run, show
+        status = show_status(services, show, run.made, run.torrents, misses=run.misses)
+        episodes = status["episodes"]
+        self.forget_found(episodes)
+        self.aired = collections.Counter(e["season"] for e in episodes if e["hasAired"])
+        if only_season is not None:
+            episodes = [e for e in episodes if e["season"] == only_season
+                        and (only_episode is None or e["episode"] == only_episode)]
+            if only_episode is not None:  # asked for by hand: retry even if requested before
+                for e in episodes:
+                    if not e["have"] and e["hasAired"]:
+                        e["state"] = "missing"
+                        e.pop("release", None)
+        waiting = set()
+        if run.backoff:  # a check of the whole watch list waits; a show asked for by hand doesn't
+            now = time.time()
+            prefix = f"{show['id']}:"
+            waiting = {key[len(prefix):] for key, entry in run.misses.items()
+                       if key.startswith(prefix) and now < next_try(entry) - BACKOFF_SLACK}
+        self.queue = collections.deque(plan(episodes, waiting))
+        # Wanted episodes left out because they (and their season pack) weren't found lately.
+        planned = {(s["season"], s["episode"]) for s in self.queue}
+        packs = {s["season"] for s in self.queue if s["episode"] is None}
+        self.waiting = sum(e["state"] == "missing" and e["season"] not in packs
+                           and (e["season"], e["episode"]) not in planned for e in episodes)
+        self.names = show_names(show["name"], show.get("year"))
+        self.bare = re.sub(r"\s*\((?:19|20)\d{2}\)\s*$", "", show["name"]).strip()
+        self.allowed = valid_qualities(show.get("qualities") or DEFAULTS["qualities"])
+        self.sent, self.notfound, self.errors = [], [], []
+        show["checked"] = int(time.time())
+        show["missing"] = status["counts"]["missing"]
+
+    def forget_found(self, episodes):
+        """Drop the not-found record of anything this show no longer wants."""
+        prefix = f"{self.show['id']}:"
+        wanted = {code(e["season"], e["episode"]) for e in episodes if e["state"] == "missing"}
+        wanted |= {code(e["season"]) for e in episodes if e["state"] == "missing"}
+        stale = [key for key in self.run.misses if key.startswith(prefix) and key[len(prefix):] not in wanted]
+        for key in stale:
+            del self.run.misses[key]
+        if stale:
+            write("notfound", self.run.misses)
+
+    def step(self):
+        """One Prowlarr search, and the release it finds sent to qBittorrent."""
+        run, services = self.run, self.run.services
+        task = self.queue.popleft()
+        season, episode = task["season"], task["episode"]
+        key = f"{self.show['id']}:{code(season, episode)}"
+        progress(f"Searching Prowlarr for {self.bare} {code(season, episode)}…")
         try:
-            if step["episode"] is None:
-                found = search_and_send(step["season"], None)
-                if found is None:
-                    break
-                if found:
-                    continue
-                notfound.append(f"{code(step['season'])} season pack")
-                targets = step["fallback"]
-            else:
-                targets = [step["episode"]]
-            for number in targets:
-                found = search_and_send(step["season"], number)
-                if found is None:
-                    break
-                if not found:
-                    notfound.append(code(step["season"], number))
+            results = services.search(f"{normal(self.bare)} {code(season, episode)}")
+        except (ValueError, OSError, services.pr.ApiError) as error:
+            self.errors.append(f"{code(season, episode)}: {error}")
+            raise Stop(str(error)) from None
+        skipped = {}
+        release, q = pick(results, self.names, season, episode, self.allowed, self.aired.get(season, 1), skipped)
+        if not release:
+            tries = run.misses.get(key, {}).get("tries", 0) + 1
+            run.misses[key] = {"at": int(time.time()), "tries": tries}
+            write("notfound", run.misses)
+            notes = [f"{n} looked fake" if why == "fake" else f"{n} had an unlikely size"
+                     for why, n in sorted(skipped.items())]
+            self.notfound.append(f"{code(season)} season pack" if episode is None else code(season, episode))
+            if notes:
+                self.notfound[-1] += f" (left out: {', '.join(notes)})"
+            if episode is None:
+                self.queue.extendleft({"season": season, "episode": n} for n in reversed(task["fallback"]))
+            return
+        try:
+            kind, value = services.fetch_torrent(release)
+            services.add(kind, value, run.category)
         except (ValueError, OSError, services.pr.ApiError, services.qb.UserError) as error:
-            errors.append(f"{code(step['season'], step['episode'])}: {error}")
-        if budget["left"] <= 0:
+            self.errors.append(f"{code(season, episode)}: {error}")
+            repeated, run.last_error = run.last_error == str(error), str(error)
+            if repeated:  # the same problem twice in a row: the service, not this release
+                raise Stop(str(error)) from None
+            return
+        run.last_error = None
+        run.made[key] = {"at": int(time.time()), "title": release["title"][:300], "quality": q,
+                         "hash": info_hash(kind, value)}
+        write("requests", run.made)
+        if run.misses.pop(key, None):
+            write("notfound", run.misses)
+        self.sent.append({"code": code(season, episode), "release": release["title"][:300], "quality": QUALITY_LABELS[q]})
+
+    def outcome(self):
+        return {"show": self.show["name"], "sent": self.sent, "notFound": self.notfound, "errors": self.errors,
+                "waiting": self.waiting, "limited": bool(self.queue)}
+
+
+def fetch(services, show, only_season=None, only_episode=None, searches=MAX_SEARCHES):
+    """Search for and send what one show is missing, at once: Get missing on a show, season or
+    episode. Returns what happened."""
+    job = Fetch(Run(services, backoff=False, searches=searches), show, only_season, only_episode)
+    while job.queue and job.run.left > 0:
+        job.run.left -= 1
+        try:
+            job.step()
+        except Stop:
             break
-    show["checked"] = int(time.time())
-    show["missing"] = status["counts"]["missing"]
-    return {"show": show["name"], "sent": sent, "notFound": notfound, "errors": errors,
-            "limited": budget["left"] <= 0}
+    return job.outcome()
 
 
 def library_check(services):
@@ -700,20 +886,54 @@ def library_check(services):
 
 
 def run_all(services, reason):
-    shows = watchlist()
-    made = requests_made()
-    budget = {"left": MAX_SEARCHES}
-    outcomes = []
-    for show in shows:
-        try:
-            outcomes.append(fetch(services, show, budget=budget, made=made))
-        except (ValueError, OSError) as error:
-            outcomes.append({"show": show["name"], "sent": [], "notFound": [], "errors": [str(error)]})
-        if budget["left"] <= 0:
-            break
-    write("watchlist", shows)
-    summary = {"at": int(time.time()), "reason": reason, "outcomes": outcomes,
-               "sent": sum(len(o["sent"]) for o in outcomes), "limited": budget["left"] <= 0}
+    """Get missing for every watched show. Shows checked longest ago (or never) go first, and
+    the searches are shared out one per show in turn, so a long watch list can't starve the
+    shows at its end. What wasn't found lately waits (see NOT_FOUND_HOURS)."""
+    shows = sorted(watchlist(), key=lambda show: show.get("checked") or 0)
+    run = Run(services, backoff=True)
+    watched = {f"{show['id']}:" for show in shows}
+    gone = [key for key in run.misses if key[:key.index(":") + 1] not in watched]
+    for key in gone:
+        del run.misses[key]
+    if gone:
+        write("notfound", run.misses)
+    jobs, outcomes, turn, stopped, last_problem = {}, {}, list(shows), None, None
+    while turn and run.left > 0 and not stopped:
+        for show in list(turn):
+            if run.left <= 0:
+                break
+            job = jobs.get(show["id"])
+            if job is None:
+                progress(f"Checking {show['name']} ({len(jobs) + len(outcomes) + 1} of {len(shows)})…")
+                try:
+                    job = jobs[show["id"]] = Fetch(run, show)
+                except (ValueError, OSError) as error:
+                    outcomes[show["id"]] = {"show": show["name"], "sent": [], "notFound": [], "errors": [str(error)],
+                                            "waiting": 0, "limited": False}
+                    turn.remove(show)
+                    if str(error) == last_problem:  # Emby is down: every show would fail the same way
+                        stopped = str(error)
+                        break
+                    last_problem = str(error)
+                    continue
+                last_problem = None
+            if job.queue:
+                run.left -= 1
+                try:
+                    job.step()
+                except Stop as error:
+                    stopped = str(error)
+                    break
+            if not job.queue:
+                turn.remove(show)
+    for show_id, job in jobs.items():
+        outcomes[show_id] = job.outcome()
+    save_checks([show for show in shows if show["id"] in jobs])
+    listed = [outcomes[show["id"]] for show in shows if show["id"] in outcomes]
+    waiting = sum(show["id"] not in outcomes or outcomes[show["id"]]["limited"] for show in shows)
+    summary = {"at": int(time.time()), "reason": reason, "outcomes": listed,
+               "sent": sum(len(o["sent"]) for o in listed), "limited": run.left <= 0 and waiting > 0,
+               "waiting": waiting, "stopped": stopped}
     write("last-run", summary)
     return summary
 
@@ -794,7 +1014,7 @@ def handle(request):
         services = Services()
         result = show_status(services, show, refresh=request.get("refresh") is True)
         show["missing"] = result["counts"]["missing"]
-        write("watchlist", shows)
+        save_checks([show])
         return {**result, "watched": True}
     raise ValueError("Invalid TV Shows request.")
 
@@ -821,7 +1041,7 @@ def main(request):
             if episode is not None and (season is None or type(episode) is not int or not 0 < episode < 10000):
                 raise ValueError("Invalid episode.")
             outcome = fetch(Services(), show, season, episode)
-            write("watchlist", shows)
+            save_checks([show])
             return outcome
         return locked(work)
     if action == "library-check":

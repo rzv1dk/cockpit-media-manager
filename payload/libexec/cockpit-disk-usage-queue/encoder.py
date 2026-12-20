@@ -29,12 +29,18 @@ def run(tool, directory, *args):
 
 def tools(bin_dir):
     if not bin_dir and all(shutil.which(name) for name in ("ffmpeg", "ffprobe")):
-        return "ffmpeg", "ffprobe", None
+        return shutil.which("ffmpeg"), shutil.which("ffprobe"), None
     for directory in ([bin_dir.resolve()] if bin_dir else [bundle / "bin" for bundle in BUNDLES]):
         ffmpeg, ffprobe = (directory / name for name in ("ffmpeg", "ffprobe"))
         if ffmpeg.is_file() and ffprobe.is_file():
             return str(ffmpeg), str(ffprobe), directory.parent if directory.parent in BUNDLES else None
     raise ValueError("FFmpeg and FFprobe not found; provide their directory with --bin-dir")
+
+
+def ffmpeg_tools():
+    """(ffmpeg, ffprobe, folder to run them in): the system's copies on PATH, else the bundled
+    copies of an Emby install folder from Settings. Every helper that runs FFmpeg uses this."""
+    return tools(None)
 
 
 def probe(tool, cwd, path):
@@ -253,7 +259,11 @@ def encode(source, target, args, ffmpeg, ffprobe, cwd, progress=None):
             "-map", "0:v:0", "-f", "null", "-")
         if fingerprint(source) != before:
             raise ValueError("source changed during processing")
-        check_path(target.parent)
+        # The target folder is a private staging folder (the queue) or the output folder the
+        # command line checked before starting. Excluded-folder rules are for media, not for
+        # staging, so only confirm the folder was not swapped for a link while encoding.
+        if os.path.realpath(target.parent) != str(target.parent) or Path(target.parent).is_symlink():
+            raise ValueError(f"output folder changed during processing: {target.parent}")
         os.link(candidate, target)
 
 
@@ -270,7 +280,7 @@ def main():
     args = parser.parse_args()
     if (args.encoder == "hevc_videotoolbox") != bool(args.bitrate):
         parser.error("--bitrate is required for and only applies to VideoToolbox")
-    destination = Path(os.path.abspath(args.output_dir))
+    destination = Path(os.path.realpath(args.output_dir))
     if not destination.is_dir():
         parser.error("--output-dir must already exist")
     try:

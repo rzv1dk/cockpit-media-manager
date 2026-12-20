@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as folder:
         pass
 
     # Replacement and the encode output follow libraries and downloads.
-    assert encode_queue.OUTPUT == base / "encoded"
+    assert encode_queue.output_folder() == base / "encoded"
     os.chmod(movie.parent, 0o755)
     assert encode_queue.replacement_allowed(movie)
     assert not encode_queue.replacement_allowed(download), "downloads must never be replaced"

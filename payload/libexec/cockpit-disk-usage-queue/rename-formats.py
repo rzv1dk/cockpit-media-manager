@@ -1,21 +1,30 @@
 """Scan and apply filename templates for the Cockpit Rename tab."""
 
 from collections import Counter
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 from string import Formatter
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import encoder
 import library_naming as naming
+import rename_options
+import rename_chars
+import rename_folders
+import rename_subtitles
+import rename_tags
 import queue
 import site_config
 
@@ -27,7 +36,8 @@ DEFAULTS = {
     "movies": "{title} ({year}) - {technical}",
     "tvshows": "{show} ({year}) - {episodeCode} - {episodeTitle} - {technical}",
 }
-COMMON = {"technical", "resolution", "videoCodec", "audioCodec", "bitrate", "year"}
+TECHNICAL = set(rename_tags.FIELDS)
+COMMON = TECHNICAL | {"year"}
 FIELDS = {
     "movies": COMMON | {"title"},
     "tvshows": COMMON | {"show", "season", "episode", "episodeCode", "episodeTitle"},
@@ -98,7 +108,21 @@ def validate_source(source, root):
         raise ValueError("Samples and extras need separate review.")
 
 
-def metadata(source, kind, emby_name):
+def strip_tag(text, options):
+    """text without a technical tag at its end, in the default shape or the shape options build."""
+    head, _, tail = text.rpartition(" - ")
+    if head and (naming.DEFAULT_TAG.fullmatch(tail) or rename_tags.matches(tail, options["technical"])):
+        return head
+    return text
+
+
+def emby_clean(text):
+    """Emby titles keep their characters here; the character rules clean the finished name."""
+    return " ".join(text.split()).rstrip(".")
+
+
+def metadata(source, kind, emby_name, options=None):
+    options = rename_options.defaults() if options is None else options
     if kind == "movies":
         candidate = emby_name
         if not candidate:
@@ -122,7 +146,7 @@ def metadata(source, kind, emby_name):
             code = f"S{int(number[1]):02d}E{int(number[2]):02d}"
             if number[3]:
                 code += f"-E{int(number[3]):02d}"
-            tail = re.fullmatch(r"\s+-\s+(.+?)(?: - \[\d+p-[^]]+\])?", source.stem[number.end():])
+            tail = re.fullmatch(r"\s+-\s+(.+)", strip_tag(source.stem[number.end():], options))
             return {"show": show[1], "year": show[2],
                     "episodeCode": code, "season": f"{int(number[1]):02d}", "episode": f"{int(number[2]):02d}",
                     "episodeTitle": tail[1] if tail else None}
@@ -133,25 +157,39 @@ def metadata(source, kind, emby_name):
             "season": f"{int(match[4]):02d}", "episode": f"{int(match[5]):02d}", "episodeTitle": match[6]}
 
 
-def group(source, root, kind, template, values, ownership=None):
+def ffprobe():
+    """(ffprobe, folder to run it in) from the shared FFmpeg lookup."""
+    try:
+        _, probe, cwd = encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFprobe was not found. Install FFmpeg, or add an Emby install folder in Settings.") from None
+    return probe, cwd
+
+
+def group(source, root, kind, template, values, ownership=None, probe=None, options=None):
+    options = rename_options.defaults() if options is None else options
     validate_source(source, root)
     tokens = fields(template, kind)
     if kind == "tvshows" and "-E" in values["episodeCode"] and "episodeCode" not in tokens:
         raise ValueError("Use {episodeCode} to preserve both episode numbers in a multi-episode file.")
     before = naming.file_fingerprint(source)
-    if tokens & (COMMON - {"year"}):
-        tag = naming.technical(source, before[2], ("/usr/bin/ffprobe", None))
-        resolution, video, audio, bitrate = tag[1:-1].split("-", 3)
-        values = {**values, "technical": tag, "resolution": resolution, "videoCodec": video,
-                  "audioCodec": audio, "bitrate": bitrate}
+    if tokens & TECHNICAL:
+        _, technical = rename_tags.tag(source, before[2], probe or ffprobe(), options["technical"])
+        values = {**values, **technical}
     if any(not values.get(field) for field in tokens):
         raise ValueError("A metadata field required by this format could not be verified.")
     if before != naming.file_fingerprint(source):
         raise ValueError("File changed during the scan.")
-    name = naming.clean_title(template.format_map(values))
+    def clean(text):
+        return rename_chars.clean(text, options["characters"])
+
+    name = clean(template.format_map(values))
     if not name or name.startswith("."):
         raise ValueError("The format produced an empty or hidden filename.")
-    target = source.with_name(name + source.suffix)
+    folder = rename_folders.target_folder(source, root, kind, values, options["folders"], clean)
+    maximum = os.pathconf(source.parent, "PC_NAME_MAX")
+    name = rename_chars.fit(name, source.suffix, maximum, options["characters"])
+    target = folder / (name + source.suffix)
     if ownership is None:
         siblings = [p for p in source.parent.iterdir() if not p.is_symlink() and p.is_file()]
         ownership = naming.sidecar_owners(
@@ -163,10 +201,9 @@ def group(source, root, kind, template, values, ownership=None):
         raise ValueError("A sidecar may belong to more than one video.")
     moves = [naming.Move(source, target, before)] if source != target else []
     for sidecar, prefix, tail in owners[source]:
-        destination = source.parent / naming.sidecar_name(sidecar, target, prefix, tail)
+        destination = folder / rename_subtitles.name(sidecar, target, prefix, tail, options["subtitles"])
         if sidecar != destination:
             moves.append(naming.Move(sidecar, destination, naming.file_fingerprint(sidecar)))
-    maximum = os.pathconf(source.parent, "PC_NAME_MAX")
     if len({move.target for move in moves}) != len(moves):
         raise ValueError("Multiple files would receive the same name.")
     for move in moves:
@@ -181,6 +218,7 @@ def records(moves):
 
 def scan(request):
     templates = formats(request)
+    options = rename_options.validate(request.get("options"))
     selection = request.get("libraries")
     roots = {str(folder): (folder, kind) for folder, kind, _ in site_config.LIBRARIES if site_config.available(folder)}
     if (not isinstance(selection, list) or not selection
@@ -218,9 +256,14 @@ def scan(request):
         emit({"progress": "Loading matching titles and episode details from Emby…"})
         mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
         try:
-            names = naming.emby_names(naming.emby_items(config["embyUrl"], token), wanted, mappings)
+            names = naming.emby_names(list(naming.emby_items(config["embyUrl"], token)), wanted, mappings,
+                                      clean=emby_clean,
+                                      is_tag=lambda tail: bool(naming.DEFAULT_TAG.fullmatch(tail)
+                                                               or rename_tags.matches(tail, options["technical"])))
         except (OSError, RuntimeError, ValueError):
             raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
+    # Look FFprobe up once, and stop with a clear message rather than skipping every video.
+    probe = ffprobe() if any(fields(templates[kind], kind) & TECHNICAL for _, kind, _, _ in inventories) else None
     candidates = []
     checked = 0
     for root, kind, videos, sidecars in inventories:
@@ -230,27 +273,41 @@ def scan(request):
             if checked == 1 or checked % 10 == 0:
                 emit({"progress": f"Checking {checked:,} of {total:,} videos · {len(candidates):,} proposed changes"})
             try:
-                values = metadata(source, kind, names.get(source))
-                moves = group(source, root, kind, templates[kind], values, ownership)
+                values = metadata(source, kind, names.get(source), options)
+                moves = group(source, root, kind, templates[kind], values, ownership, probe, options)
                 if moves:
                     candidates.append({"source": str(source), "root": str(root), "kind": kind,
-                                       "values": values, "moves": records(moves)})
+                                       "values": values, "moves": records(moves),
+                                       "folder": rename_folders.describe(source, moves, root)})
             except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
                 reason = str(error) if isinstance(error, ValueError) else "File could not be read or probed."
                 skipped[reason] += 1
     destinations = Counter(move[1] for item in candidates for move in item["moves"])
-    preview = {}
-    visible = []
+    unique = []
     for item in candidates:
         if any(destinations[move[1]] > 1 for move in item["moves"]):
             skipped["Two videos or sidecars would receive the same name."] += 1
-            continue
+        else:
+            unique.append(item)
+    candidates = unique
+    # A folder that every proposed move leaves is removed once it is empty (with tidy on).
+    leaving = {Path(move[0]) for item in candidates for move in item["moves"]}
+    preview = {}
+    visible = []
+    for item in candidates:
+        folder = item.pop("folder")
+        if folder and options["folders"]["tidy"] and folder["from"]:
+            old = Path(item["source"]).parent
+            if rename_folders.leaves_empty(old, leaving):
+                folder["removes"] = folder["from"]
+            else:
+                folder["notes"].append(f"Other files in {folder['from']} stay there, so it is kept.")
         identity = secrets.token_hex(12)
         preview[identity] = item
         visible.append({"id": identity, "source": item["source"],
-                        "moves": [move[:2] for move in item["moves"]]})
+                        "moves": [move[:2] for move in item["moves"]], "folder": folder})
     revision = secrets.token_hex(12)
-    write(PREVIEW, {"revision": revision, "formats": templates, "entries": preview})
+    write(PREVIEW, {"revision": revision, "formats": templates, "options": options, "entries": preview})
     return {"revision": revision, "checked": checked, "entries": visible, "skipped": dict(skipped)}
 
 
@@ -263,6 +320,8 @@ def apply(request):
         raise ValueError("Select up to 50 entries from the current preview.")
     outcomes = []
     rename = naming.no_replace_renamer()
+    probe = ffprobe() if any(fields(template, kind) & TECHNICAL
+                             for kind, template in preview["formats"].items()) else None
     for identity in dict.fromkeys(selected):
         item = preview["entries"][identity]
         try:
@@ -274,16 +333,121 @@ def apply(request):
                 if db.execute("SELECT 1 FROM jobs WHERE path = ? AND status IN (?, ?, ?)",
                               (str(source), *queue.ACTIVE)).fetchone():
                     raise ValueError("This video has an active or queued encode.")
-                moves = group(source, root, kind, preview["formats"][kind], item["values"])
+                options = rename_options.validate(preview.get("options"))
+                moves = group(source, root, kind, preview["formats"][kind], item["values"], probe=probe,
+                              options=options)
                 if not moves or records(moves) != item["moves"]:
                     raise ValueError("The rename plan changed. Scan again before applying.")
-                with naming.open_journal(source.parent, None) as journal:
-                    naming.write_journal(journal, item["moves"])
-                    naming.apply_group(moves, rename)
-                    outcomes.append({"id": identity, "journal": journal.name})
+                if any(move.source.parent != move.target.parent for move in moves):
+                    # Moving into another folder: journal version 4 records the folders made and removed.
+                    with naming.open_journal(root, None, version=naming.RELOCATE) as journal:
+                        naming.apply_relocation(journal, moves, root, rename, options["folders"]["tidy"])
+                else:
+                    with naming.open_journal(source.parent, None) as journal:
+                        naming.write_journal(journal, item["moves"])
+                        naming.apply_group(moves, rename)
+                outcomes.append({"id": identity, "journal": Path(journal.name).stem,
+                                 "undo": naming.remember_applied(journal.name, item["moves"], "batch")})
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
             outcomes.append({"id": identity, "error": str(error)})
     return {"outcomes": outcomes}
+
+
+def recent():
+    """Applied renames, newest first, and whether each can still be undone here."""
+    rows = []
+    for row in reversed(naming.applied_renames()[-50:]):
+        moves = [move[:2] for move in row.get("moves", []) if isinstance(move, list) and len(move) >= 2]
+        status = row.get("status") if row.get("status") in ("applied", "undone") else "applied"
+        if status == "applied" and not (naming.journal_folder() / f"{row['id']}.jsonl").is_file():
+            status = "unavailable"
+        rows.append({"id": row["id"], "at": row.get("at"), "origin": row.get("origin", "batch"),
+                     "status": status, "undoneAt": row.get("undoneAt"), "moves": moves})
+    return {"renames": rows}
+
+
+def undo_problem(lines):
+    """A plain reason from library_naming.undo's BLOCKED report."""
+    text = " ".join(lines)
+    name = lambda: Path(text.rsplit(": ", 1)[-1].strip("'\"")).name  # noqa: E731
+    if "original path is occupied" in text:
+        reason = f"another file now has the previous name {name()}"
+    elif "renamed file changed" in text or "file changed since" in text:
+        reason = f"{name()} was changed, moved or replaced after the rename"
+    elif "now holds other files" in text:
+        reason = (f"a folder this rename created now holds other files, such as {name()}. "
+                  "Undo later renames into that folder first")
+    elif "created folder was replaced" in text:
+        reason = "a folder this rename created was replaced"
+    elif "No such file or directory" in text:
+        reason = "a renamed file is no longer there"
+    elif "excluded" in text:
+        reason = "the folder is now excluded from renaming"
+    else:
+        reason = text.split(": ", 1)[-1] if text else "a file could not be checked"
+    return f"Undo was refused because {reason}. Nothing was changed."
+
+
+def undo(request):
+    ident = request.get("id")
+    if not isinstance(ident, str) or not naming.JOURNAL_ID.fullmatch(ident):
+        raise ValueError("Choose a rename from Recent renames.")
+    entry = next((row for row in naming.applied_renames() if row["id"] == ident), None)
+    if entry is None:
+        raise ValueError("This rename is not in Recent renames.")
+    if entry.get("status") == "undone":
+        raise ValueError("This rename was already undone.")
+    journal = naming.journal_folder() / f"{ident}.jsonl"
+    try:
+        info = journal.lstat()
+    except FileNotFoundError:
+        raise ValueError("The undo record for this rename no longer exists.") from None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("The undo record for this rename is not a regular file.")
+    paths = [Path(path) for move in entry.get("moves", []) for path in move[:2]]
+    if not paths:
+        raise ValueError("These files are no longer in an available library.")
+    # The journal names its own root, and undo moves files anywhere below it: that root must be in a
+    # library too, so an altered journal can't move files outside the libraries set in Settings.
+    try:
+        with journal.open() as handle:
+            journal_root = json.loads(handle.readline(65536))["root"]
+        paths.append(Path(journal_root))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError("The undo record for this rename could not be read.") from None
+    if any(not path.is_absolute() or ".." in path.parts
+                        or site_config.library_of(path) is None or not site_config.available(site_config.library_of(path)[0])
+                        or site_config.in_downloads(path) for path in paths):
+        raise ValueError("These files are no longer in an available library.")
+    output, problems = io.StringIO(), io.StringIO()
+    with closing(queue.connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute(f"SELECT 1 FROM jobs WHERE path IN ({','.join('?' * len(paths))}) AND status IN (?, ?, ?)",
+                      (*map(str, paths), *queue.ACTIVE)).fetchone():
+            raise ValueError("Cancel the queued or running encode for this video before undoing its rename.")
+        try:
+            with redirect_stdout(output), redirect_stderr(problems):
+                naming.undo(journal, True)
+        except BlockingIOError:
+            raise ValueError("This rename is still being applied. Try again in a moment.") from None
+        except ValueError as error:
+            if "root unavailable" in str(error):
+                raise ValueError("The folder that held these files is no longer available.") from None
+            raise ValueError(f"The undo record could not be used: {error}.") from None
+        except RuntimeError:
+            raise RuntimeError("Undo stopped part way and could not put every file back. "
+                               "Check the folder before renaming anything else: " + str(paths[0].parent)) from None
+    blocked = [line for line in problems.getvalue().splitlines() if line.startswith("BLOCKED ")]
+    if blocked:
+        raise ValueError(undo_problem(blocked))
+    restored = sum(line.startswith("RESTORED ") for line in output.getvalue().splitlines())
+
+    def mark(records):
+        for row in records:
+            if row["id"] == ident:
+                row.update(status="undone", undoneAt=int(time.time()))
+    naming.applied_renames(mark)
+    return {"id": ident, "restored": restored}
 
 
 def emby_url(value):
@@ -373,7 +537,11 @@ def main(request):
     action = request.get("action")
     if action == "settings":
         saved = read(SETTINGS, {})
-        return {"formats": saved.get("formats", DEFAULTS), "emby": bool(saved.get("embyKey")),
+        try:
+            options = rename_options.validate(saved.get("options"))
+        except ValueError:
+            options = rename_options.defaults()
+        return {"formats": saved.get("formats", DEFAULTS), "options": options, "emby": bool(saved.get("embyKey")),
                 "libraries": [{"path": str(folder), "kind": kind, "name": name, "available": site_config.available(folder)}
                               for folder, kind, name in site_config.LIBRARIES]}
     if action in {"emby-settings", "emby-test", "emby-save", "emby-libraries"}:
@@ -381,16 +549,19 @@ def main(request):
     if action == "save":
         saved = read(SETTINGS, {})
         saved["formats"] = formats(request)
+        saved["options"] = rename_options.validate(request.get("options"))
         write(SETTINGS, saved)
         return {"emby": bool(saved.get("embyKey"))}
-    if action in {"scan", "apply"}:
+    if action == "recent":
+        return recent()
+    if action in {"scan", "apply", "undo"}:
         STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (STATE / "rename.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise ValueError("Another rename scan or apply is running.") from None
-            return scan(request) if action == "scan" else apply(request)
+                raise ValueError("Another rename scan, apply or undo is running. Try again when it finishes.") from None
+            return {"scan": scan, "apply": apply, "undo": undo}[action](request)
     raise ValueError("Invalid rename request.")
 
 

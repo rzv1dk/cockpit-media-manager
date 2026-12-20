@@ -5,15 +5,19 @@ on:
     tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch:
+# Tests run with a read-only token: they install packages from PyPI and browsers from the
+# internet, so nothing they run can push to the repository or sign a release. Only the
+# release job, for a version tag and after the tests pass, can write; it builds the release
+# from the tagged commit itself and installs nothing.
 permissions:
-  contents: write
-  id-token: write      # signs the attestation (Sigstore)
-  attestations: write  # stores it with the repository
+  contents: read
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Shared kit
         shell: bash
         run: |
@@ -22,18 +26,33 @@ jobs:
           if master=$(curl -fsSL https://raw.githubusercontent.com/rzv1dk/cockpit-updates/main/kit/kit.sha256); then
             [ "$master" = "$(cat kit.sha256)" ] || echo "::warning::The shared kit differs from rzv1dk/cockpit-updates kit/. Copy the newer files in."
           fi
+      - name: FFmpeg for the encode queue test
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
       - name: Build and validate
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"; fi
           python3 tests/test_site_config.py
           python3 tests/logs.test.py
           python3 tests/test_deduplication.py
+          python3 tests/test_dedup_actions.py
+          python3 tests/test_dedup_qbittorrent.py
           python3 tests/test_library_rules.py
+          python3 tests/test_rename_undo.py
+          python3 tests/test_rename_tags.py
+          python3 tests/test_rename_chars.py
+          python3 tests/test_rename_subtitles.py
+          python3 tests/test_rename_folders.py
+          python3 tests/test_rename_options_flow.py
+          python3 tests/test_audio_originals.py
           python3 tests/test_emby_import.py
           python3 tests/test_qbittorrent.py
+          python3 tests/test_prowlarr.py
           python3 tests/test_tree_size.py
           python3 tests/test_tvshows.py
           python3 tests/test_tvshows_services.py
+          python3 tests/test_tvshows_runs.py
+          python3 tests/test_encode_queue.py
+          python3 tests/test_youtube.py
           python3 tests/test_install.py
           cmp VERSION payload/VERSION  # the version, in one place for the Overview's check and in the release archive
           shellcheck install.sh package-release
@@ -52,14 +71,38 @@ jobs:
               updater["extract"](Path("dist/cockpit-media-manager.tar.gz").read_bytes(),
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
+  release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write      # signs the attestation (Sigstore)
+      attestations: write  # stores it with the repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build release files
+        run: |
+          test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"
+          cmp VERSION payload/VERSION
+          sh package-release dist
+          test "$(wc -l < dist/SHA256SUMS)" = 1  # installed v1.0.0 helpers accept exactly one line
+          python3 - <<'PY'
+          import runpy, tempfile
+          from pathlib import Path
+          updater = runpy.run_path("cockpit-media-manager-update")
+          with tempfile.TemporaryDirectory() as root:
+              updater["extract"](Path("dist/cockpit-media-manager.tar.gz").read_bytes(),
+                                 Path(root), Path("payload/VERSION").read_text().strip())
+          PY
       - name: Sign release files (GitHub artifact attestation)
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*
       - name: Publish stable release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"

@@ -98,6 +98,15 @@
                 </label>
                 <label>Min size (GiB) <input id="min-size" type="number" min="0" step="any" placeholder="No minimum"></label>
                 <label>Max size (GiB) <input id="max-size" type="number" min="0" step="any" placeholder="No maximum"></label>
+                <label>Min seeders <input id="min-seeders" type="number" min="0" step="1" placeholder="Any"></label>
+                <label>Max age (days) <input id="max-age" type="number" min="0" step="any" placeholder="Any age"></label>
+                <label>Protocol
+                    <select id="protocol">
+                        <option value="">Torrent and Usenet</option>
+                        <option value="torrent">Torrent only</option>
+                        <option value="usenet">Usenet only</option>
+                    </select>
+                </label>
                 <button id="clear-filters" type="button">Clear filters</button>
             </fieldset>
             <fieldset>
@@ -106,7 +115,7 @@
                 <div id="indexer-options" class="actions"></div>
             </fieldset>
         </form>
-        <p class="muted">Codec and resolution are read from release titles. Size filters use the reported release size.</p>
+        <p class="muted">Codec and resolution are read from release titles. Size, seeders and age use what the indexer reported; Usenet releases have no seeders, so a seeders minimum leaves them out. Select a column heading to sort.</p>
         <p id="search-status" role="status">Download sends the selected release to Prowlarr’s configured download client.</p>
         <p id="download-status" role="status"></p>
         <div id="search-results"></div>
@@ -115,6 +124,7 @@
     <div class="overview-grid">
     <section aria-labelledby="indexers-heading">
         <h2 id="indexers-heading">Indexer status</h2>
+        <p id="indexer-summary" role="status"></p>
         <div id="indexers">Loading…</div>
     </section>
 

@@ -195,7 +195,8 @@ async function loadVersion() {
         holder.replaceChildren(PluginUpdate.panel({ name: "Media Manager", repo: "rzv1dk/cockpit-media-manager", installer: "media-manager",
             version, versionFile: "VERSION" }));
     } catch {
-        holder.querySelector(".empty").textContent = "The installed version couldn't be read. Updates > Plugins can still update Media Manager.";
+        const note = holder.querySelector(".empty") || holder.appendChild(el("p", "empty"));
+        note.textContent = "The installed version couldn't be read. Updates > Plugins can still update Media Manager.";
     }
 }
 
@@ -203,20 +204,26 @@ async function loadVersion() {
 async function loadRecent() {
     const rows = $("recent-rows");
     try {
-        const out = JSON.parse(await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "logs", "168"], { err: "message" }));
-        const list = out.entries.slice(0, 6);
-        if (!list.length) { const td = el("td", "empty", "Nothing in the last 7 days."); const tr = el("tr"); tr.append(td); rows.replaceChildren(tr); return }
+        // Change records are root-only, so read them with administrative access when it is on (as Logs does).
+        const out = JSON.parse(await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "logs", "168"],
+            { err: "message", superuser: "try" }));
+        const list = (Array.isArray(out.entries) ? out.entries : []).slice(0, 6);
+        const zone = out.timezone || undefined;  // the server's time zone, like Logs
+        if (!list.length) { const td = el("td", "empty", "Nothing in the last 7 days."); td.colSpan = 3; const tr = el("tr"); tr.append(td); rows.replaceChildren(tr); return }
         rows.replaceChildren(...list.map(e => {
             const tr = el("tr");
             const what = el("td", "", e.title);
             if (e.message) what.append(el("div", "ts", e.message));
             const st = el("td");
             if (e.level === "error") st.append(badge("Failed", "bad"));
-            tr.append(what, el("td", "nowrap", new Date(e.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })), st);
+            let when;
+            try { when = new Date(e.at * 1000).toLocaleString([], { timeZone: zone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) }
+            catch { when = new Date(e.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) }
+            tr.append(what, el("td", "nowrap", when), st);
             return tr;
         }));
     } catch (error) {
-        const td = el("td", "empty", `Activity unavailable: ${error.message || error}`); const tr = el("tr"); tr.append(td); rows.replaceChildren(tr);
+        const td = el("td", "empty", `Activity unavailable: ${error.message || error}`); td.colSpan = 3; const tr = el("tr"); tr.append(td); rows.replaceChildren(tr);
     }
 }
 

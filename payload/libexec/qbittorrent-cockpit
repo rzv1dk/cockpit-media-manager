@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """The qBittorrent operations used by Media Manager's qBittorrent page, through qBittorrent's
-Web API with the URL and API key saved in Settings (qBittorrent 5.2 or newer). No server or
-key is built in: nothing works until a connection is saved."""
+Web API with the URL and sign-in saved in Settings: an API key (qBittorrent 5.2 or newer) or
+the Web UI username and password (any qBittorrent from 4.1). No server, key or password is
+built in: nothing works until a connection is saved."""
 
 import base64
 import binascii
@@ -10,8 +11,10 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import tempfile
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -27,6 +30,8 @@ TORRENT_FIELDS = ("hash", "name", "state", "progress", "size", "total_size", "dl
                   "eta", "ratio", "added_on", "category", "tags", "save_path", "amount_left",
                   "completion_on", "num_seeds", "num_leechs", "has_metadata")
 FILE_FIELDS = ("index", "name", "size", "progress", "priority")
+PROPERTY_FIELDS = ("total_downloaded", "total_uploaded", "time_elapsed", "seeding_time", "seeds", "seeds_total",
+                   "peers", "peers_total", "pieces_have", "pieces_num", "last_seen", "comment")
 
 
 
@@ -35,40 +40,171 @@ class UserError(Exception):
     pass
 
 
+class Rejected(UserError):
+    """qBittorrent answered 401 or 403: the sign-in or session was not accepted."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
 
+class Login:
+    """A Web UI username and password, for qBittorrent before 5.2 (or a newer one without an
+    API key). qBittorrent's session cookie is kept for this process only and never saved."""
+
+    def __init__(self, username, password):
+        self.username, self.password = username, password
+        self.cookie = None  # None: not signed in; "": signed in without a cookie (sign-in bypassed)
+        self.legacy = None  # True for qBittorrent before 5.0, found on first use
+
+    def __repr__(self):
+        return f"Login({self.username!r}, [redacted])"
+
+
+KEY_REJECTED = ("qBittorrent rejected the API key or Web API request. API keys need qBittorrent 5.2 or newer: "
+                "for an older qBittorrent, sign in with Username and password instead.")
+
+
+def send(url, payload, headers, *, change, rejected, timeout=8):
+    """One Web API request. Returns the body and the response headers."""
+    try:
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        with opener.open(Request(url, data=payload, headers=headers), timeout=timeout) as response:
+            body = response.read(16 * 1024 * 1024 + 1)
+            reply_headers = response.headers
+        if len(body) > 16 * 1024 * 1024:
+            raise UserError("qBittorrent returned too much data.")
+        return body.decode(), reply_headers
+    except HTTPError as error:
+        if error.code in (401, 403):
+            raise Rejected(rejected, error.code) from None
+        if 300 <= error.code < 400:
+            raise UserError("qBittorrent redirected the request. Check the server URL, including http or https "
+                            "and any base path.") from None
+        if error.code == 404:
+            raise UserError("qBittorrent does not support this request (HTTP 404). Check that the server URL "
+                            "is qBittorrent's Web UI.") from None
+        raise UserError(f"qBittorrent returned HTTP {error.code}.") from None
+    except (URLError, OSError) as error:
+        reason = getattr(error, "reason", error)
+        if isinstance(reason, SSLCertVerificationError):
+            raise UserError("Cockpit could not verify the qBittorrent server’s HTTPS certificate.") from None
+        # Refused or unknown servers never received the request; anything else may have.
+        if isinstance(reason, ConnectionRefusedError):
+            raise UserError("qBittorrent refused the connection. Check the server URL and that the Web UI "
+                            "is turned on.") from None
+        if isinstance(reason, socket.gaierror):
+            raise UserError("The qBittorrent server name could not be found. Check the server URL.") from None
+        if change:
+            raise UserError("qBittorrent did not confirm the change. Refresh the queue before retrying.") from None
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise UserError("qBittorrent did not respond in time.") from None
+        raise UserError("qBittorrent did not respond.") from None
+
+
+def base_headers():
+    parsed = urlsplit(URL)
+    return {"Origin": f"{parsed.scheme}://{parsed.netloc}", "Referer": URL + "/"}
+
+
+def sign_in(login):
+    """Signs in with the username and password and keeps the session cookie."""
+    login.cookie = None
+    form = urlencode({"username": login.username, "password": login.password}).encode()
+    try:
+        body, headers = send(f"{URL}/api/v2/auth/login", form, base_headers(), change=False, rejected="")
+    except Rejected as error:
+        if error.code == 403:  # qBittorrent bans an address after repeated failed sign-ins
+            raise UserError("qBittorrent has blocked sign-ins from this server after too many failed attempts. "
+                            "Wait, or restart qBittorrent, then try again.") from None
+        raise UserError("qBittorrent rejected the username or password.") from None
+    if body.strip() != "Ok.":
+        raise UserError("qBittorrent rejected the username or password.")
+    cookies = []
+    for header in headers.get_all("Set-Cookie") or []:
+        try:
+            jar = SimpleCookie(header)
+        except CookieError:
+            continue
+        for name, morsel in jar.items():
+            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name) and re.fullmatch(r"[A-Za-z0-9_.+/=%-]{1,512}", morsel.value):
+                cookies.append(f"{name}={morsel.value}")
+    login.cookie = "; ".join(cookies)
+
+
+def sign_out(login):
+    """Ends a session this process opened, so short-lived sessions don't pile up in qBittorrent."""
+    if isinstance(login, Login) and login.cookie:
+        try:
+            send(f"{URL}/api/v2/auth/logout", b"", {**base_headers(), "Cookie": login.cookie},
+                 change=False, rejected="", timeout=3)
+        except UserError:
+            pass
+        login.cookie = None
+
+
 def api(key, endpoint, *, query=None, form=None, multipart=None):
+    """One Web API request with the saved sign-in: an API key (a string) or a Login. With a
+    Login, a 403 (an expired session) signs in again once and repeats the request."""
     url = f"{URL}/api/v2/{endpoint}"
     if query:
         url += "?" + urlencode(query)
-    parsed = urlsplit(URL)
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    headers = {"Authorization": f"Bearer {key}", "Origin": origin, "Referer": URL + "/"}
+    headers = base_headers()
     payload = None
     if form is not None:
         payload = urlencode(form).encode()
     if multipart is not None:
         payload, headers["Content-Type"] = multipart
+    change = payload is not None
+    if not isinstance(key, Login):
+        return send(url, payload, {**headers, "Authorization": f"Bearer {key}"}, change=change,
+                    rejected=KEY_REJECTED)[0]
+    fresh = key.cookie is None
+    if fresh:
+        sign_in(key)
+    refused = "qBittorrent refused the request after signing in. Check the account and the Web UI settings."
     try:
-        opener = build_opener(ProxyHandler({}), NoRedirect())
-        with opener.open(Request(url, data=payload, headers=headers), timeout=8) as response:
-            body = response.read(16 * 1024 * 1024 + 1)
-        if len(body) > 16 * 1024 * 1024:
-            raise UserError("qBittorrent returned too much data.")
-        return body.decode()
-    except HTTPError as error:
-        if error.code in (401, 403):
-            raise UserError("qBittorrent rejected the API key or Web API request.") from None
-        raise UserError(f"qBittorrent returned HTTP {error.code}.") from None
-    except (URLError, OSError) as error:
-        if isinstance(getattr(error, "reason", None), SSLCertVerificationError):
-            raise UserError("Cockpit could not verify the qBittorrent server’s HTTPS certificate.") from None
-        text = ("qBittorrent did not confirm the change. Refresh the queue before retrying."
-                if payload is not None else "qBittorrent did not respond.")
-        raise UserError(text) from None
+        return send(url, payload, {**headers, **({"Cookie": key.cookie} if key.cookie else {})},
+                    change=change, rejected=refused)[0]
+    except Rejected:
+        if fresh:
+            raise
+    sign_in(key)  # the session expired or qBittorrent restarted: sign in again, once
+    return send(url, payload, {**headers, **({"Cookie": key.cookie} if key.cookie else {})},
+                change=change, rejected=refused)[0]
+
+
+def legacy(key):
+    """True for qBittorrent before 5.0 (Web API before 2.11), which calls stop and start
+    "pause" and "resume", and the add option "paused". API keys need 5.2, so only a
+    username and password sign-in can reach an older qBittorrent."""
+    if not isinstance(key, Login):
+        return False
+    if key.legacy is None:
+        try:
+            found = re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)*", api(key, "app/webapiVersion").strip())
+            if found:
+                key.legacy = (int(found[1]), int(found[2])) < (2, 11)
+        except UserError:
+            pass
+    if key.legacy is None:
+        try:
+            found = re.match(r"v?(\d+)\.\d+", api(key, "app/version").strip())
+            if found:
+                key.legacy = int(found[1]) < 5
+        except UserError:
+            pass
+    return key.legacy is True
+
+
+def verb(key, action):
+    """The Web API name of start and stop for this qBittorrent."""
+    return {"start": "resume", "stop": "pause"}[action] if legacy(key) else action
 
 
 def fields(row, names):
@@ -94,7 +230,10 @@ def current(key, hash_id):
 
 
 def files(key, hash_id):
-    return json.loads(api(key, "torrents/files", query={"hash": hash_id}))
+    rows = json.loads(api(key, "torrents/files", query={"hash": hash_id}))
+    for position, row in enumerate(rows):
+        row.setdefault("index", position)  # qBittorrent before 4.4 lists files without an index
+    return rows
 
 
 def tracker_info(row):
@@ -105,14 +244,32 @@ def tracker_info(row):
     label = row.get("url", "")
     if label not in ("** [DHT] **", "** [PeX] **", "** [LSD] **"):
         label = "Tracker"
-    return {"host": host or label, **fields(row, ("status", "num_seeds", "num_leeches"))}
+    message = row.get("msg")
+    # A tracker's own message ("unregistered torrent" and the like), without any link in it,
+    # since tracker links can carry a private passkey.
+    message = re.sub(r"\S+://\S+", "[link]", message)[:200] if isinstance(message, str) else ""
+    return {"host": host or label, **fields(row, ("status", "num_seeds", "num_leeches")), "message": message}
+
+
+def properties(key, hash_id):
+    """Transfer totals, peers and pieces for the details view, or None if qBittorrent doesn't say."""
+    try:
+        data = json.loads(api(key, "torrents/properties", query={"hash": hash_id}))
+    except (UserError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    result = {name: data.get(name) if type(data.get(name)) in (int, float) else None for name in PROPERTY_FIELDS}
+    result["comment"] = data["comment"][:500] if isinstance(data.get("comment"), str) else ""
+    return result
 
 
 def add(key, request):
     stopped = request.get("stopped")
     if type(stopped) is not bool:
         raise UserError("Specify whether to add the torrent stopped.")
-    values = {"stopped": str(stopped).lower()}
+    option = "paused" if legacy(key) else "stopped"  # qBittorrent before 5.0 ignores "stopped"
+    values = {option: str(stopped).lower()}
     category = request.get("category")
     if category:
         if not isinstance(category, str) or not re.fullmatch(r"[A-Za-z0-9 ._-]{1,60}", category):
@@ -136,7 +293,7 @@ def add(key, request):
             raise UserError("Select a valid .torrent file up to 2 MiB.")
         boundary = secrets.token_hex(20)
         payload = (
-            f'--{boundary}\r\nContent-Disposition: form-data; name="stopped"\r\n\r\n{values["stopped"]}\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{option}"\r\n\r\n{values[option]}\r\n'
             + (f'--{boundary}\r\nContent-Disposition: form-data; name="category"\r\n\r\n{category}\r\n'
                if category else "")
             + f'--{boundary}\r\nContent-Disposition: form-data; name="torrents"; filename="upload.torrent"\r\n'
@@ -193,7 +350,8 @@ def dispatch(key, request):
         return {"torrent": fields(current(key, hash_id), TORRENT_FIELDS),
                 "files": [fields(row, FILE_FIELDS) for row in files(key, hash_id)],
                 "trackers": [tracker_info(row) for row in
-                             json.loads(api(key, "torrents/trackers", query={"hash": hash_id}))]}
+                             json.loads(api(key, "torrents/trackers", query={"hash": hash_id}))],
+                "properties": properties(key, hash_id)}
     current(key, hash_id)
     if action == "file-priority":
         priority, indexes = request.get("priority"), request.get("indexes")
@@ -231,7 +389,7 @@ def change_many(key, action, request):
         if left:
             raise UserError(f"qBittorrent did not confirm removing {len(left)} of {len(hashes)} torrents. Refresh the queue.")
         return {"count": len(hashes), "deletedFiles": delete_files}
-    api(key, f"torrents/{action}", form={"hashes": joined})
+    api(key, f"torrents/{verb(key, action)}", form={"hashes": joined})
     return {"count": len(hashes)}
 
 
@@ -244,6 +402,14 @@ def acquire(lock):
 
 def valid_key(key):
     return isinstance(key, str) and re.fullmatch(r"qbt_[A-Za-z0-9]{28}", key)
+
+
+def valid_username(value):
+    return isinstance(value, str) and 0 < len(value) <= 200 and not re.search(r"[\x00-\x1f\x7f]", value)
+
+
+def valid_password(value):
+    return isinstance(value, str) and 0 < len(value) <= 500 and not re.search(r"[\x00-\x1f\x7f]", value)
 
 
 def server_url(value):
@@ -261,47 +427,90 @@ def server_url(value):
 
 
 def connection(path):
+    """The saved connection, or None. Its "key" is what api() signs in with: the API key, or a
+    Login for a username and password. Files saved before sign-in choices existed hold an API key."""
     try:
         saved = json.loads(path.read_text())
     except FileNotFoundError:
         return None
     if saved.get("mode") not in ("http", "https"):
         return None  # the former built-in connection, which no longer exists
-    if not valid_key(saved.get("key")):
-        raise UserError("The saved API key is invalid. Enter it again in Connection settings.")
+    auth = saved.setdefault("auth", "key")
+    if auth == "key":
+        if not valid_key(saved.get("key")):
+            raise UserError("The saved API key is invalid. Enter it again in Connection settings.")
+    elif auth == "password":
+        if not valid_username(saved.get("username")) or not valid_password(saved.get("password")):
+            raise UserError("The saved username or password is invalid. Enter them again in Connection settings.")
+        saved["key"] = Login(saved["username"], saved["password"])
+    else:
+        raise UserError("The saved qBittorrent connection is invalid. Save it again in Connection settings.")
     saved["server"] = server_url(saved.get("server"))
     return saved
 
 
 def connection_info(saved):
+    """What the pages may see of the saved connection: never the key or password."""
     configured = bool(saved)
     return {"server": saved["server"] if configured else "", "configured": configured,
-            "revision": saved["revision"] if configured else "none"}
+            "revision": saved["revision"] if configured else "none",
+            "auth": saved["auth"] if configured else "key",
+            "username": saved.get("username", "") if configured and saved["auth"] == "password" else ""}
+
+
+def saved_for(path, server, auth):
+    """The saved connection when it is for this server and sign-in kind, to reuse its secret."""
+    try:
+        saved = connection(path)
+    except UserError:
+        return None
+    return saved if saved and saved["server"] == server and saved["auth"] == auth else None
 
 
 def test_connection(path, request):
+    """Signs in with the request's details (or the saved secret for the same server) and checks
+    that the URL answers like qBittorrent. Returns the server, the saved form and the version."""
     global URL
     server = server_url(request.get("server"))
-    key = request.get("key")
-    if not key:
-        saved = connection(path)
-        if saved and saved.get("server") == server:
-            key = saved.get("key")
-    if not valid_key(key):
-        raise UserError("Enter the qBittorrent API key (qBittorrent 5.2 or newer).")
+    auth = request.get("auth", "key")
+    if auth == "key":
+        key = request.get("key")
+        if not key:
+            saved = saved_for(path, server, "key")
+            key = saved and saved["key"]
+        if not valid_key(key):
+            raise UserError("Enter the qBittorrent API key (qBittorrent 5.2 or newer). "
+                            "For an older qBittorrent choose Username and password.")
+        credential, stored = key, {"auth": "key", "key": key}
+    elif auth == "password":
+        username, password = request.get("username"), request.get("password")
+        if not valid_username(username):
+            raise UserError("Enter the qBittorrent Web UI username.")
+        if not password:
+            saved = saved_for(path, server, "password")
+            password = saved["password"] if saved and saved["username"] == username else None
+        if not valid_password(password):
+            raise UserError("Enter the qBittorrent Web UI password.")
+        credential, stored = Login(username, password), {"auth": "password", "username": username, "password": password}
+    else:
+        raise UserError("Choose how Media Manager signs in to qBittorrent.")
     URL = server
-    version = api(key, "app/version").strip()
-    if not re.fullmatch(r"v?\d+\.\d+\.\d+[A-Za-z0-9.+_-]*", version) or not isinstance(info(key), list):
-        raise UserError("The URL did not return a qBittorrent version and queue.")
-    return server, key, version
+    try:
+        version = api(credential, "app/version").strip()
+        if not re.fullmatch(r"v?\d+\.\d+\.\d+[A-Za-z0-9.+_-]*", version) or not isinstance(info(credential), list):
+            raise UserError("The URL did not return a qBittorrent version and queue.")
+    finally:
+        sign_out(credential)
+    return server, stored, version
 
 
 def save_connection(path, request):
-    server, key, _ = test_connection(path, request)  # only a working connection is saved
-    data = {"mode": urlsplit(server).scheme, "server": server, "key": key, "revision": secrets.token_hex(16)}
+    server, stored, _ = test_connection(path, request)  # only a working connection is saved
+    data = {"mode": urlsplit(server).scheme, "server": server, **stored, "revision": secrets.token_hex(16)}
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
         staging = Path(stream.name)
         try:
+            os.fchmod(stream.fileno(), 0o600)  # it holds a key or password
             json.dump(data, stream)
             stream.close()
             os.replace(staging, path)
@@ -322,6 +531,19 @@ def cockpit(request):
     return cockpit_request(request, path)
 
 
+def redact(value, secrets_):
+    """Removes saved secrets from anything qBittorrent sent back, should it ever echo one."""
+    if isinstance(value, str):
+        for secret in secrets_:
+            value = value.replace(secret, "[redacted]")
+        return value
+    if isinstance(value, list):
+        return [redact(item, secrets_) for item in value]
+    if isinstance(value, dict):
+        return {name: redact(item, secrets_) for name, item in value.items()}
+    return value
+
+
 def cockpit_request(request, path):
     global URL
     action = request.get("action")
@@ -335,12 +557,18 @@ def cockpit_request(request, path):
     if action == "connection":
         return settings
     if not settings["configured"]:
-        raise UserError("No qBittorrent connection is saved. Enter the Web UI URL and API key in Settings.")
+        raise UserError("No qBittorrent connection is saved. Enter the Web UI URL and sign-in in Settings.")
     if request.get("revision") != settings["revision"]:
         raise UserError("The qBittorrent connection changed. Reload the page before continuing.")
     URL = settings["server"]
-    response = dispatch(saved["key"], request)
-    return json.loads(json.dumps(response).replace(saved["key"], "[redacted]"))
+    try:
+        response = dispatch(saved["key"], request)
+    finally:
+        sign_out(saved["key"])
+    # Short passwords are left alone: replacing them would garble ordinary text.
+    hidden = [secret for secret in (saved.get("password"), saved["key"] if saved["auth"] == "key" else None)
+              if isinstance(secret, str) and len(secret) >= 8]
+    return redact(response, hidden)
 
 
 def main():

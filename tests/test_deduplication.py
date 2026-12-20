@@ -36,6 +36,10 @@ with tempfile.TemporaryDirectory() as folder:
         "libraries": [{"name": "Movies", "type": "movies", "path": str(media / "movies")},
                       {"name": "TV", "type": "tvshows", "path": str(media / "tvshows")}],
         "downloads": [str(media / "downloads")], "excluded": [str(media / "downloads" / "working")]}))
+    # qBittorrent is never contacted here (tests/test_dedup_qbittorrent.py covers the lookup).
+    lookups = []
+    dedup.torrent_files = lambda: lookups.append(1)
+
     def run(request):
         with redirect_stdout(io.StringIO()):
             return dedup.main(request)
@@ -51,6 +55,14 @@ with tempfile.TemporaryDirectory() as folder:
     files = {Path(f["path"]).relative_to(media).as_posix(): f for f in result["groups"][0]["files"]}
     assert "downloads/Arrival (2016).mkv" in files and "downloads/working/partial.mkv" not in files
     assert not files["downloads/Arrival (2016).mkv"]["keep"], "a library copy should be kept over a download"
+    assert result["seedingCheck"] == "none" and len(lookups) == 1, "no saved connection: one lookup, nothing marked"
+    assert not any(f["seeding"] for f in files.values())
+    dedup.torrent_files = lambda: {media / "downloads/Arrival (2016).mkv"}
+    result = run({"mode": "exact", "minSize": 1, "roots": [str(media / "movies"), str(media / "downloads")]})
+    files = {Path(f["path"]).relative_to(media).as_posix(): f for f in result["groups"][0]["files"]}
+    assert result["seedingCheck"] == "ok" and files["downloads/Arrival (2016).mkv"]["seeding"]
+    assert not files["downloads/Arrival (2016).mkv"]["keep"], "a seeding copy is still not the one suggested to keep"
+    dedup.torrent_files = lambda: lookups.append(1)
 
     result = run({"mode": "title", "minSize": 1})
     labels = sorted(g["label"] for g in result["groups"])
@@ -90,4 +102,4 @@ with tempfile.TemporaryDirectory() as folder:
         raise AssertionError("scanned with no roots")
     except ValueError:
         pass
-print("Deduplication identical-file, hard link, downloads, same-title, size and folder validation tests passed.")
+print("Deduplication identical-file, hard link, downloads, seeding, same-title, size and folder validation tests passed.")

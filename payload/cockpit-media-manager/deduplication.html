@@ -58,7 +58,7 @@
 
     <section id="results-panel" aria-labelledby="results-heading" hidden>
       <h2 id="results-heading">Duplicates</h2>
-      <p class="note">One file in each group is marked <span class="mm-badge ok">Keep</span>: the oldest copy outside downloads for identical files, or the largest file for the same title. Select the copies to delete. A file that changed since the scan, or has a queued encode, is not deleted.</p>
+      <p class="note">One file in each group is marked <span class="mm-badge ok">Keep</span>: the oldest copy outside downloads for identical files, or the largest file for the same title. Select the copies to delete. At least one file in each group is always kept. A file that changed since the scan, has a queued encode, or is still in qBittorrent's queue (marked <span class="mm-badge warn">Seeding</span>) is not deleted.</p>
       <div class="dedup-filter" role="group" aria-label="Select by filter">
         <span class="label">Select by filter</span>
         <select id="filter-field" aria-label="Filter on">

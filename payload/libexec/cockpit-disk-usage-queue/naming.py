@@ -3,14 +3,29 @@ from contextlib import closing
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
+import encoder
 import library_naming as naming
 import media
 import queue
+import rename_chars
+import rename_options
+import rename_subtitles
+import rename_tags
 import site_config
+
+
+def ffprobe():
+    """(ffprobe, folder to run it in) from the shared FFmpeg lookup."""
+    try:
+        _, probe, cwd = encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFprobe was not found. Install FFmpeg, or add an Emby install folder in Settings.") from None
+    return probe, cwd
 
 
 def plan(source, title):
@@ -28,7 +43,8 @@ def plan(source, title):
         raise ValueError("Samples and extras need separate review.")
 
     proposed = (naming.organized_movie_title(source) or naming.canonical_episode(source) or media.title(source))
-    clean = naming.clean_title(proposed if title is None else title)
+    options = rename_options.saved()
+    clean = rename_chars.clean(proposed if title is None else title, options["characters"])
     if not clean or clean in {".", ".."}:
         raise ValueError("Enter the movie or episode title.")
     episode = naming.EPISODE_NUMBER.search(source.stem.replace("_", " "))
@@ -48,13 +64,15 @@ def plan(source, title):
     if source in ambiguous:
         raise ValueError("A sidecar may belong to more than one video version.")
     before = naming.file_fingerprint(source)
-    tag = naming.technical(source, before[2], ("/usr/bin/ffprobe", None))
+    tag, _ = rename_tags.tag(source, before[2], ffprobe(), options["technical"])
     if before != naming.file_fingerprint(source):
         raise ValueError("File changed while reading media metadata.")
-    target = directory / f"{clean} - {tag}{source.suffix}"
+    stem = rename_chars.fit(f"{clean} - {tag}", source.suffix, os.pathconf(directory, "PC_NAME_MAX"),
+                            options["characters"])
+    target = directory / f"{stem}{source.suffix}"
     moves = [naming.Move(source, target, before)] if source != target else []
     for sidecar, prefix, tail in owners[source]:
-        destination = directory / naming.sidecar_name(sidecar, target, prefix, tail)
+        destination = directory / rename_subtitles.name(sidecar, target, prefix, tail, options["subtitles"])
         if sidecar != destination:
             moves.append(naming.Move(sidecar, destination, naming.file_fingerprint(sidecar)))
     if len({move.target for move in moves}) != len(moves):
@@ -92,7 +110,9 @@ def main():
             with naming.open_journal(source.parent, None) as journal:
                 naming.write_journal(journal, records)
                 naming.apply_group(moves, naming.no_replace_renamer())
-                result["journal"] = journal.name
+                result["journal"] = Path(journal.name).stem
+            # Listed under Recent renames on the Rename page, where it can be undone.
+            result["undo"] = naming.remember_applied(journal.name, records, "file")
     print(json.dumps(result))
 
 

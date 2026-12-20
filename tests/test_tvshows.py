@@ -30,8 +30,9 @@ assert tv.show_names("The Office (US)", 2005) == {"the office us", "the office u
 assert tv.show_names("Severance (2022)", 2022) == {"severance", "severance 2022"}
 
 
-def release(title, seeders=10, magnet=None):
-    return {"title": title, "seeders": seeders, "magnetUrl": magnet or f"magnet:?xt=urn:btih:{hashlib.sha1(title.encode()).hexdigest()}"}
+def release(title, seeders=10, magnet=None, size=1500 * tv.MB):
+    return {"title": title, "seeders": seeders, "size": size,
+            "magnetUrl": magnet or f"magnet:?xt=urn:btih:{hashlib.sha1(title.encode()).hexdigest()}"}
 
 
 names = tv.show_names("Severance", 2022)
@@ -47,6 +48,38 @@ assert q == "720", "falls back to a lower quality that was allowed"
 assert tv.pick(results[:1], names, 1, 2, ["1080"]) == (None, None), "never a quality that wasn't chosen"
 assert tv.pick([release("Severanced.S01E02.1080p")], names, 1, 2, ["1080"])[0] is None, "another show's name"
 
+# Release sizes: none, zero or unbelievable for one episode at that quality are left out.
+skipped = {}
+assert tv.pick([release("Severance.S01E02.1080p.A", size=None), release("Severance.S01E02.1080p.B", size=0),
+                release("Severance.S01E02.1080p.C", size=150 * tv.MB), release("Severance.S01E02.1080p.D", size=11 * tv.GB),
+                {"title": "Severance.S01E02.1080p.E", "seeders": 5}],
+               names, 1, 2, ["1080"], skipped=skipped) == (None, None)
+assert skipped == {"size": 5}, skipped
+small = [release("Severance.S01E02.2160p.WEB", 900, size=800 * tv.MB), release("Severance.S01E02.720p.WEB", 5, size=3 * tv.GB)]
+assert tv.pick(small, names, 1, 2, ["2160", "720"])[1] == "720", "a 4K episode under 1 GB is not believable"
+assert tv.pick([release("Severance.S01E02.720p.WEB", size=90 * tv.MB)], names, 1, 2, ["720"])[0] is None
+assert tv.pick([release("Severance.S01E02.2160p.WEB", size=25 * tv.GB)], names, 1, 2, ["2160"])[1] == "2160"
+# A multi-episode release may be as large as its episodes together.
+assert tv.span("Severance S01E01-E03 1080p", 1, 2) == 3 and tv.span("Severance.S01E02.1080p", 1, 2) == 1
+assert tv.pick([release("Severance.S01E01-E03.1080p", size=25 * tv.GB)], names, 1, 2, ["1080"])[1] == "1080"
+assert tv.pick([release("Severance.S01E02.1080p", size=25 * tv.GB)], names, 1, 2, ["1080"])[0] is None
+# A season pack is measured against the season's aired episodes.
+pack = [release("Severance.S01.1080p.WEB", size=1500 * tv.MB)]
+assert tv.pick(pack, names, 1, None, ["1080"], aired=10)[0] is None, "1.5 GB is too small for ten 1080p episodes"
+assert tv.pick(pack, names, 1, None, ["1080"], aired=7)[1] == "1080", "but enough for seven"
+assert tv.pick([release("Severance.S01.1080p.WEB", size=15 * tv.GB)], names, 1, None, ["1080"], aired=10)[1] == "1080"
+assert tv.pick([release("Severance.S01.1080p.WEB", size=120 * tv.GB)], names, 1, None, ["1080"], aired=10)[0] is None
+# Fakes: password-protected archives, key generators and programs.
+skipped = {}
+fakes = [release("Severance.S01E02.1080p.WEB.exe", 999), release("Severance S01E02 1080p PASSWORDED", 999),
+         release("Severance.S01E02.1080p.KEYGEN", 999), release("Severance.S01E02.1080p.mkv.lnk", 999),
+         release("Severance.S01E02.1080p.Password.Protected.rar", 999), release("Severance.S01E02.1080p.WEB", 3)]
+chosen, q = tv.pick(fakes, names, 1, 2, ["1080"], skipped=skipped)
+assert chosen["title"] == "Severance.S01E02.1080p.WEB" and skipped == {"fake": 5}, (chosen, skipped)
+assert tv.pick([release("Password.S01E02.1080p.WEB")], tv.show_names("Password", None), 1, 2, ["1080"])[1] == "1080", \
+    "a show called Password is not a fake"
+assert tv.pick([release("Password.S01E02.1080p.WEB.exe")], tv.show_names("Password", None), 1, 2, ["1080"])[0] is None
+
 # Info hashes: magnet (hex and base32) and a .torrent's info dictionary.
 assert tv.info_hash("magnet", "magnet:?xt=urn:btih:" + "AB" * 20 + "&dn=x") == "ab" * 20
 assert tv.info_hash("magnet", "magnet:?xt=urn:btih:" + "A" * 32) == "00" * 20
@@ -54,6 +87,52 @@ info = b"d6:lengthi5e4:name3:abc12:piece lengthi16384e6:pieces20:" + b"x" * 20 +
 torrent = b"d8:announce3:url4:info" + info + b"e"
 assert tv.info_hash("torrent", torrent) == hashlib.sha1(info).hexdigest()
 assert tv.info_hash("torrent", b"d4:junki1ee") is None
+# A hostile .torrent from an indexer: refused quickly, never looping, recursing or reading past the end.
+started = time.monotonic()
+for hostile in (b"d1:a-3:xxxe", b"d1:a+3:xxxe", b"d1:a 3:xxxe", b"d1:a1_0:xxxe", b"d4:infol" + b"l" * 100000,
+                b"d4:info" + b"d" * 100000, b"d" + b"l" * 100000, b"d4:info99:short", b"d4:infoi1x2e",
+                b"di1e4:infoe", b"d4:info", b"d4:info" + b"9" * 5000 + b":x", b"d4:infoi" + b"9" * 5000 + b"e"):
+    assert tv.info_hash("torrent", hostile) is None, hostile[:20]
+assert time.monotonic() - started < 5, "hostile .torrent files are refused quickly"
+deep = b"d4:info" + b"l" * tv.BENCODE_DEPTH + b"e" * tv.BENCODE_DEPTH + b"e"
+assert tv.info_hash("torrent", deep) == hashlib.sha1(b"l" * tv.BENCODE_DEPTH + b"e" * tv.BENCODE_DEPTH).hexdigest()
+
+
+# The .torrent link Prowlarr gives carries its API key: only the saved Prowlarr server is asked, over HTTPS.
+class Opened(Exception):
+    pass
+
+
+def opened_url(link, server="https://prowlarr.test:9696"):
+    import urllib.request
+    services = object.__new__(tv.Services)
+    services.prowlarr = (server, "0" * 32)
+    services.pr = type("pr", (), {"SERVER_CERT": Path(folder.name) / "no-cert.pem", "NoRedirect": urllib.request.HTTPRedirectHandler})
+    real = urllib.request.build_opener
+
+    class Opener:
+        def open(self, request, timeout):
+            raise Opened(request.full_url)
+    urllib.request.build_opener = lambda *handlers: Opener()
+    try:
+        services.fetch_torrent({"downloadUrl": link})
+    except Opened as sent:
+        return str(sent)
+    except ValueError:
+        return None
+    finally:
+        urllib.request.build_opener = real
+    raise AssertionError("fetch_torrent neither fetched nor refused")
+
+
+assert opened_url("https://prowlarr.test:9696/1/download?apikey=k&link=x") == "https://prowlarr.test:9696/1/download?apikey=k&link=x"
+assert opened_url("http://prowlarr.test:9696/1/download?apikey=k") == "https://prowlarr.test:9696/1/download?apikey=k", \
+    "an http:// link to the saved server is fetched over HTTPS, so the key never travels in the clear"
+for refused in ("https://elsewhere.test:9696/1/download?apikey=k", "https://prowlarr.test/1/download",
+                "file://prowlarr.test:9696/etc/passwd", "ftp://prowlarr.test:9696/x", "https://prowlarr.test:9696/a b",
+                "https://user@prowlarr.test:9696/x", None, 42):
+    assert opened_url(refused) is None, refused
+assert opened_url("file://localhost/etc/passwd", "https://localhost") is None, "a local file is never read"
 
 
 # What to search for: a season pack when more than half the aired season is missing.
@@ -69,6 +148,13 @@ assert steps[0] == {"season": 1, "episode": None, "fallback": [1, 2, 3, 4, 5, 6]
 assert steps[1:] == [{"season": 2, "episode": 1}, {"season": 2, "episode": 2}], steps
 half = [ep(3, n, "missing" if n <= 5 else "have") for n in range(1, 11)]
 assert all(s["episode"] is not None for s in tv.plan(half)), "exactly half is not more than half"
+# Not found lately: left out. A season pack that waits means its episodes are searched one by one.
+steps = tv.plan(episodes, {"S01E02", "S02E01"})
+assert steps == [{"season": 1, "episode": None, "fallback": [1, 3, 4, 5, 6]}, {"season": 2, "episode": 2}], steps
+steps = tv.plan(episodes, {"S01", "S01E02"})
+assert [s["episode"] for s in steps] == [1, 3, 4, 5, 6, 1, 2], steps
+# How long a search that found nothing waits: 6, 12 and 24 hours, then daily.
+assert [tv.next_try({"at": 0, "tries": n}) // 3600 for n in (1, 2, 3, 4, 9)] == [6, 12, 24, 24, 24]
 
 
 class FakeError(Exception):
@@ -148,7 +234,7 @@ assert fake.searches == ["severance S01E03"], fake.searches
 
 # A season pack is taken when one exists, and covers the season's episodes.
 os.unlink(Path(folder.name) / "cockpit-media-tvshows/requests.json")
-fake = Fake([release("Severance.S01.1080p.WEB.Complete"), release("Severance.S01E01.1080p")])
+fake = Fake([release("Severance.S01.1080p.WEB.Complete", size=20 * tv.GB), release("Severance.S01E01.1080p")])
 with redirect_stdout(io.StringIO()):
     outcome = tv.fetch(fake, show, 1)
 assert [s["code"] for s in outcome["sent"]] == ["S01"] and fake.searches == ["severance S01"], outcome
@@ -157,10 +243,9 @@ assert len(season1) == 6 and all(e["release"] == "Severance.S01.1080p.WEB.Comple
 
 # The search limit per run.
 os.unlink(Path(folder.name) / "cockpit-media-tvshows/requests.json")
-budget = {"left": 3}
 fake = Fake([])
 with redirect_stdout(io.StringIO()):
-    limited = tv.fetch(fake, show, budget=budget)
+    limited = tv.fetch(fake, show, searches=3)
 assert len(fake.searches) == 3 and limited["limited"]
 
 # Watch list and settings requests.
@@ -199,4 +284,5 @@ assert len(runs) == 2, "nothing runs when automatic checks are off"
 tv.handle({"action": "remove-show", "id": "abc123"})
 assert tv.watchlist() == []
 folder.cleanup()
-print("TV Shows quality choice, release matching, season packs, requests, search limit, watch list and schedule tests passed.")
+print("TV Shows quality choice, release sizes and fakes, release matching, season packs, requests, search limit, "
+      "watch list and schedule tests passed.")

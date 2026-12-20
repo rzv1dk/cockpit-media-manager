@@ -5,6 +5,7 @@ const movieFormat = field("movie-format");
 const tvFormat = field("tv-format");
 const scanStatus = field("format-scan-status");
 const rows = field("format-rows");
+const recentStatus = field("recent-status");
 const pageSize = 50;
 let scanProcess;
 let busy = false;
@@ -51,6 +52,139 @@ function controls() {
     field("cancel-format-scan").disabled = !scanProcess;
     field("format-apply").disabled = busy || !selected.size;
     field("format-select").disabled = busy;
+    for (const button of document.querySelectorAll(".undo-rename")) button.disabled = busy;
+}
+
+const baseName = path => path.split("/").pop();
+const dirName = path => path.slice(0, path.lastIndexOf("/"));
+
+// The destination folder of a move that changes folders, relative to the part both paths share,
+// for example "Show (2020)/Season 01/"; empty when the file stays in its folder.
+function movedTo(from, to) {
+    if (dirName(from) === dirName(to)) return "";
+    const a = dirName(from).split("/");
+    const b = dirName(to).split("/");
+    let shared = 0;
+    while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared += 1;
+    return `${b.slice(shared).join("/") || baseName(dirName(to))}/`;
+}
+
+function undoButton(id, moves, status) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "undo-rename";
+    button.textContent = "Undo";
+    button.disabled = busy;
+    button.setAttribute("aria-label", `Undo rename of ${baseName(moves[0]?.[1] ?? "")}`);
+    button.addEventListener("click", () => undoRename(id, moves, status));
+    return button;
+}
+
+async function undoRename(id, moves, status) {
+    const [from, to] = moves[0] ?? ["", ""];
+    const others = moves.length - 1;
+    const folders = movedTo(from, to)
+        ? "Files go back to their previous folder, and folders the rename created are removed once empty. "
+        : "";
+    if (busy || !await Kit.confirm({
+        title: "Undo rename",
+        message: `${baseName(to)} goes back to ${baseName(from)}${others ? `, and ${others} sidecar ${others === 1 ? "file goes" : "files go"} back to ${others === 1 ? "its" : "their"} previous ${others === 1 ? "name" : "names"}` : ""}. ` +
+            folders + "Nothing is changed if a file was modified since the rename, a previous name is in use, or a folder the rename created now holds other files.",
+        confirmLabel: "Undo rename",
+    })) return;
+    busy = true;
+    listMatches();
+    status.textContent = "Restoring the previous names…";
+    try {
+        const result = await call({ action: "undo", id });
+        status.textContent = result.restored
+            ? `Previous names restored for ${result.restored} ${result.restored === 1 ? "file" : "files"}.`
+            : "The files already had their previous names.";
+        for (const outcome of outcomes.values()) if (outcome.journal === id) outcome.undone = true;
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        busy = false;
+        listMatches();
+        if (status === recentStatus) recentStatus.dataset.keep = "1";
+        loadRecent();
+    }
+}
+
+function folderNote(text, className = "note") {
+    const line = document.createElement("div");
+    line.className = className;
+    line.textContent = text;
+    return line;
+}
+
+// folder: the preview's folder change ({ to, create, removes, notes }); without it (Recent
+// renames) the destination folder is worked out from the paths.
+function changeList(cell, moves, before, after, folder) {
+    const destination = folder?.to || (moves.length ? movedTo(moves[0][0], moves[0][1]) : "");
+    if (destination) {
+        const change = document.createElement("div");
+        change.className = "filename-change folder-change";
+        change.append(folderNote(`Moves to ${destination}`, "proposed-filename"));
+        if (folder?.create?.length) {
+            change.append(folderNote(`New ${folder.create.length === 1 ? "folder" : "folders"}: ${folder.create.join(", ")}`));
+        }
+        if (folder?.removes) change.append(folderNote(`Removes ${folder.removes} once it is empty`));
+        for (const note of folder?.notes ?? []) change.append(folderNote(note));
+        cell.append(change);
+    }
+    for (const [from, to] of moves) {
+        const change = document.createElement("div");
+        change.className = "filename-change";
+        const oldName = document.createElement("div");
+        oldName.textContent = `${before}: ${baseName(from)}`;
+        oldName.title = from;
+        const newName = document.createElement("div");
+        newName.className = "proposed-filename";
+        newName.textContent = `${after}: ${baseName(to)}`;
+        newName.title = to;
+        change.append(oldName, newName);
+        cell.append(change);
+    }
+}
+
+function renderRecent(renames) {
+    const body = field("recent-rows");
+    body.replaceChildren();
+    field("recent-table").hidden = !renames.length;
+    if (!recentStatus.dataset.keep) {
+        recentStatus.textContent = renames.length
+            ? `The ${renames.length} most recent ${renames.length === 1 ? "rename" : "renames"}, newest first.`
+            : "No renames yet. Renames you apply are listed here so you can undo them.";
+    }
+    delete recentStatus.dataset.keep;
+    for (const entry of renames) {
+        const row = body.insertRow();
+        const when = row.insertCell();
+        when.textContent = entry.at ? new Date(entry.at * 1000).toLocaleString() : "Unknown";
+        const origin = document.createElement("div");
+        origin.className = "note";
+        origin.textContent = entry.origin === "file" ? "Single file" : "Rename page";
+        when.append(origin);
+        changeList(row.insertCell(), entry.moves, "Before", "After");
+        const state = row.insertCell();
+        if (entry.status === "applied") {
+            state.append("Renamed ", undoButton(entry.id, entry.moves, recentStatus));
+        } else if (entry.status === "undone") {
+            state.textContent = `Undone${entry.undoneAt ? ` ${new Date(entry.undoneAt * 1000).toLocaleString()}` : ""}`;
+        } else {
+            state.textContent = "Renamed · the undo record was removed, so it cannot be undone here";
+        }
+    }
+    controls();
+}
+
+async function loadRecent() {
+    try {
+        renderRecent((await call({ action: "recent" })).renames);
+    } catch (error) {
+        recentStatus.textContent = `Could not load recent renames: ${error.message}`;
+    }
 }
 
 function listMatches() {
@@ -71,21 +205,14 @@ function listMatches() {
             controls();
         });
         row.insertCell().append(check);
-        const names = row.insertCell();
-        for (const [from, to] of entry.moves) {
-            const change = document.createElement("div");
-            change.className = "filename-change";
-            const oldName = document.createElement("div");
-            oldName.textContent = `Current: ${from.split("/").pop()}`;
-            oldName.title = from;
-            const newName = document.createElement("div");
-            newName.className = "proposed-filename";
-            newName.textContent = `Proposed: ${to.split("/").pop()}`;
-            change.append(oldName, newName);
-            names.append(change);
-        }
+        changeList(row.insertCell(), entry.moves, "Current", "Proposed", entry.folder);
         const outcome = outcomes.get(entry.id);
-        row.insertCell().textContent = outcome?.error ?? (outcome ? `Renamed · undo: ${outcome.journal}` : "Ready");
+        const state = row.insertCell();
+        if (!outcome) state.textContent = "Ready";
+        else if (outcome.error) state.textContent = `Not renamed: ${outcome.error}`;
+        else if (outcome.undone) state.textContent = "Undone · previous names restored";
+        else if (outcome.undo === false) state.textContent = "Renamed · could not be added to Recent renames";
+        else state.append("Renamed ", undoButton(outcome.journal, entry.moves, scanStatus));
     }
     field("format-back").disabled = busy || page === 0;
     field("format-next").disabled = busy || (page + 1) * pageSize >= entries.length;
@@ -108,8 +235,8 @@ field("format-settings").addEventListener("submit", async event => {
     busy = true;
     controls();
     try {
-        await call({ action: "save", formats: draft() });
-        field("format-status").textContent = "Movie and TV filename formats saved.";
+        await call({ action: "save", formats: draft(), options: RenameOptions.read() });
+        field("format-status").textContent = "Filename formats and naming options saved.";
     } catch (error) {
         field("format-status").textContent = error.message;
     } finally {
@@ -131,7 +258,7 @@ field("format-scan").addEventListener("submit", async event => {
     busy = true;
     page = 0;
     scanStatus.textContent = "Reading library folders…";
-    const running = call({ action: "scan", formats: draft(), libraries, scope: field("rename-scope").value.trim() });
+    const running = call({ action: "scan", formats: draft(), options: RenameOptions.read(), libraries, scope: field("rename-scope").value.trim() });
     controls();
     try {
         preview = await running;
@@ -173,13 +300,14 @@ field("format-apply").addEventListener("click", async () => {
         const result = await call({ action: "apply", revision: preview.revision, ids: [...selected] });
         for (const outcome of result.outcomes) outcomes.set(outcome.id, outcome);
         const count = result.outcomes.filter(outcome => outcome.journal).length;
-        scanStatus.textContent = `${count} renamed · ${result.outcomes.length - count} skipped. See each row for the outcome.`;
+        scanStatus.textContent = `${count} renamed · ${result.outcomes.length - count} not renamed. See each row for the outcome; Undo puts the previous names back.`;
         selected.clear();
     } catch (error) {
         scanStatus.textContent = error.message;
     } finally {
         busy = false;
         listMatches();
+        loadRecent();
     }
 });
 
@@ -219,6 +347,11 @@ function renderLibraries(libraries) {
         const saved = await call({ action: "settings" });
         movieFormat.value = saved.formats.movies;
         tvFormat.value = saved.formats.tvshows;
+        RenameOptions.render(saved.options, () => {
+            invalidate();
+            field("format-status").textContent = "Naming options edited. Save to keep them for next time.";
+            scanStatus.textContent = "";
+        });
         field("rename-emby").textContent = saved.emby
             ? "Emby titles and episodes are matched using the connection saved in Settings."
             : "No Emby connection is saved, so names come from folders and filenames only. Add one in Settings.";
@@ -229,4 +362,5 @@ function renderLibraries(libraries) {
         busy = false;
         controls();
     }
+    await loadRecent();
 })();

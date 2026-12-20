@@ -139,15 +139,19 @@ class Prowlarr(Handler):
             q = query["query"][0]
             results = {
                 "severance S01": [  # a season pack, offered by download link that redirects to a magnet
-                    {"title": "Severance.S01.1080p.ATVP.WEB-DL", "seeders": 50, "protocol": "torrent",
+                    {"title": "Severance.S01.1080p.ATVP.WEB-DL", "seeders": 50, "protocol": "torrent", "size": 30 * 1024 ** 3,
                      "downloadUrl": f"{base}/1/download?apikey={PROWLARR_KEY}&link=pack"},
-                    {"title": "Severance.S01.2160p.ATVP.WEB-DL", "seeders": 90, "protocol": "torrent",
+                    {"title": "Severance.S01.1080p.ATVP.WEB-DL.Tiny", "seeders": 500, "protocol": "torrent", "size": 700 * 1024 ** 2,
+                     "downloadUrl": f"{base}/1/download?apikey={PROWLARR_KEY}&link=tiny"},
+                    {"title": "Severance.S01.2160p.ATVP.WEB-DL", "seeders": 90, "protocol": "torrent", "size": 90 * 1024 ** 3,
                      "downloadUrl": f"{base}/1/download?apikey={PROWLARR_KEY}&link=uhd"}],
                 "severance S02E03": [  # a .torrent file
-                    {"title": "Severance.S02E03.720p.WEB", "seeders": 30, "protocol": "torrent",
+                    {"title": "Severance.S02E03.720p.WEB", "seeders": 30, "protocol": "torrent", "size": 1200 * 1024 ** 2,
                      "downloadUrl": f"{base}/2/download?apikey={PROWLARR_KEY}&link=ep"},
-                    {"title": "Severance.S02E03.1080p.WEB", "seeders": 0, "protocol": "torrent",
+                    {"title": "Severance.S02E03.1080p.WEB", "seeders": 0, "protocol": "torrent", "size": 3 * 1024 ** 3,
                      "downloadUrl": f"{base}/2/download?apikey={PROWLARR_KEY}&link=dead"},
+                    {"title": "Severance.S02E03.1080p.WEB.exe", "seeders": 80, "protocol": "torrent", "size": 3 * 1024 ** 3,
+                     "downloadUrl": f"{base}/2/download?apikey={PROWLARR_KEY}&link=fake"},
                     {"title": "Severance.S02E03.1080p.usenet", "seeders": 99, "protocol": "usenet"}],
             }.get(q, [])
             return self.reply(200, json.dumps(results).encode())
@@ -257,8 +261,9 @@ with tempfile.TemporaryDirectory() as folder:
     assert len(seen["tvmaze"]) == 3, "the guide is kept for a while: no new TVmaze calls"
 
     outcome, steps = call({"action": "fetch", "id": "abc123"})
-    # Season 1 is mostly missing: its 1080p pack (4K wasn't chosen). Season 2: one 720p episode,
-    # since the 1080p release has no seeders and the usenet one isn't a torrent.
+    # Season 1 is mostly missing: its 1080p pack (4K wasn't chosen, and the 700 MB "pack" is too
+    # small for nine episodes). Season 2: one 720p episode, since one 1080p release has no
+    # seeders, the other is a program, and the usenet one isn't a torrent.
     assert [(s["code"], s["quality"]) for s in outcome["sent"]] == [("S01", "1080p"), ("S02E03", "720p")], outcome
     assert not outcome["errors"] and steps == ["Searching Prowlarr for Severance S01…", "Searching Prowlarr for Severance S02E03…"], steps
     adds = [(ctype, body) for path, ctype, body in seen["qb"] if path == "/api/v2/torrents/add"]

@@ -17,7 +17,7 @@
 </head>
 <body>
   <main>
-    <header><div><h1>YouTube</h1><p>Create YouTube .strm shortcuts for an Emby library.</p></div></header>
+    <header><div><h1>YouTube</h1><p>Create YouTube .strm shortcuts for an Emby or Kodi library.</p></div></header>
     <div class="youtube-layout">
     <div class="youtube-controls">
     <section class="audio-panel">
@@ -29,11 +29,19 @@
         <label>Filename template <input name="filename" required></label>
         <p class="note">Fields: <code>{channel}</code>, <code>{date}</code>, <code>{year}</code>, <code>{month}</code>, <code>{day}</code>, <code>{title}</code>, <code>{id}</code>. Use slashes to nest folders, or leave the folder template empty for a flat library. The creator adds <code>.strm</code> to filenames.</p>
         <p id="youtube-example" class="note"></p>
+        <label>Link format
+          <select name="link">
+            <option value="page">YouTube page link</option>
+            <option value="kodi">Kodi YouTube add-on</option>
+          </select>
+        </label>
+        <p class="note">Page links need a player or plugin that opens YouTube pages (Emby needs a YouTube plugin); add-on links play in Kodi with the YouTube add-on installed.</p>
+        <label class="yt-check"><input name="shorts" type="checkbox"> Include Shorts</label>
         <h3>Daily schedule</h3>
         <label class="yt-check"><input name="enabled" type="checkbox"> Run automatically each day</label>
         <label>Start time <input name="time" type="time" required></label>
         <label>Look back (days, including today) <input name="days" type="number" min="1" max="90" required></label>
-        <p class="note">Uses the server's local time. The server must be running at the selected time. Scheduled runs add verified public uploads. Existing shortcuts are never overwritten or moved.</p>
+        <p class="note">Uses the server's local time. The server checks every hour, so a run starts at the first check on or after this time. Scheduled runs add verified public uploads. Existing shortcuts are never overwritten or moved.</p>
         <div class="actions"><button class="primary" type="submit">Save</button></div>
       </form>
     </section>
@@ -55,18 +63,25 @@
           <label>From <input type="date" name="start" required></label>
           <label>Through <input type="date" name="end" required></label>
         </div>
-        <p class="note">Preview up to 90 days of public, regular uploads using saved settings. Shorts, streams, premieres listed as live, and members-only videos are excluded.</p>
+        <p class="note">Preview up to 90 days of public uploads using saved settings. Live streams, upcoming premieres and members-only videos are excluded, and Shorts unless Include Shorts is on. Recent uploads come from each channel's feed (its latest 15); older ones come from the channel's Videos tab, which lists no Shorts.</p>
         <div class="actions">
           <button class="primary" type="submit">Preview files</button>
           <button id="youtube-create" type="button" disabled>Create previewed files</button>
         </div>
       </form>
       <p id="youtube-message" role="status" aria-live="polite"></p>
-      <details id="youtube-results" hidden><summary id="youtube-summary"></summary><ul id="youtube-files"></ul></details>
+      <details id="youtube-results" hidden>
+        <summary id="youtube-summary"></summary>
+        <h3 id="youtube-plan-issues-title" hidden>Issues</h3>
+        <ul id="youtube-plan-issues"></ul>
+        <h3 id="youtube-files-title" hidden>New files</h3>
+        <ul id="youtube-files"></ul>
+      </details>
     </section>
     <section class="audio-panel">
       <h2>Last completed run</h2>
-      <p id="youtube-last">No runs yet.</p>
+      <p><span id="youtube-last-badge" class="mm-badge"></span> <span id="youtube-last">No runs yet.</span></p>
+      <p id="youtube-next" class="note"></p>
       <ul id="youtube-issues"></ul>
       <button id="youtube-refresh" type="button">Refresh status</button>
     </section>
@@ -75,7 +90,7 @@
       <h2>Channels <span id="youtube-count"></span></h2>
       <label for="youtube-channels">Edit channel list</label>
       <textarea id="youtube-channels" form="youtube-settings" name="channels" rows="30" maxlength="40000" spellcheck="false" wrap="off" required placeholder="Example Channel | @examplechannel"></textarea>
-      <p class="note">One <code>Folder name | @handle</code> or <code>Folder name | UC…</code> per line. Use a third field to pin the expected ID. Select Save to keep additions or edits.</p>
+      <p class="note">One <code>Folder name | @handle</code> or <code>Folder name | UC…</code> per line. A third field pins the channel ID; for an @handle without one, the first preview or run finds the ID and adds it, so later runs read only the channel feed. Select Save to keep additions or edits.</p>
     </section>
     </div>
   </main>

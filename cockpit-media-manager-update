@@ -1,6 +1,10 @@
 #!/usr/bin/python3 -I
-"""Install a checked GitHub release by switching a root-owned version pointer."""
+"""Install a checked GitHub release by switching a root-owned version pointer.
 
+Usage: cockpit-media-manager-update status | list | install-local FOLDER | rollback [X.Y.Z]
+(install-local and rollback as root). Each release stays in BASE/releases/X.Y.Z; BASE/current points at one."""
+
+import contextlib
 import fcntl
 import hashlib
 import io
@@ -18,6 +22,8 @@ BASE = Path("/opt/cockpit-media-manager")
 ARCHIVE = "cockpit-media-manager.tar.gz"
 LIMIT = 8 * 1024 * 1024
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+# The exact libexec layout every release has, which installed helpers check. cockpit-disk-usage and
+# cockpit-disk-usage-encoder.py are retired stubs that stay only so this layout holds.
 HELPERS = {"cockpit-media-manager", "cockpit-disk-usage", "cockpit-disk-usage-actions", "cockpit-disk-usage-encoder.py",
            "cockpit-disk-usage-queue", "cockpit-youtube", "prowlarr-cockpit-reader",
            "qbittorrent-cockpit"}
@@ -54,6 +60,11 @@ def extract(data, destination, expected):
             with archive.extractfile(member) as source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
             target.chmod(0o755 if parts[-1] in {"prowlarr-cockpit-reader", "qbittorrent-cockpit", "cockpit-media-manager"} else 0o644)
+    check_release(destination, expected)
+
+
+def check_release(destination, expected):
+    """A release folder has the expected VERSION, helper layout and pages, and every helper compiles."""
     if (destination / "VERSION").read_text().strip() != expected:
         raise ValueError("The archive version does not match the release.")
     if {p.name for p in (destination / "libexec").iterdir()} != HELPERS:
@@ -77,12 +88,70 @@ def installed():
     return value
 
 
+@contextlib.contextmanager
+def update_lock():
+    """One install or rollback at a time."""
+    with (BASE / "update.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another install or rollback is running; try again when it has finished.") from None
+        yield
+
+
+def retained():
+    """Release folders under BASE/releases, newest first (staging folders and anything else are left out)."""
+    folder = BASE / "releases"
+    if not folder.is_dir():
+        return []
+    found = [p.name for p in folder.iterdir() if VERSION.fullmatch(p.name) and p.is_dir() and not p.is_symlink()]
+    return sorted(found, key=version, reverse=True)
+
+
+def releases_list():
+    current = installed()
+    return {"current": current, "releases": [{"version": v, "current": v == current} for v in retained()]}
+
+
+def rollback(target=None):
+    """Point BASE/current at an older retained release (the newest one older than the current, unless one is named)."""
+    if target is not None:
+        version(target)
+    if not (BASE / "current").is_symlink():
+        raise ValueError("No release is installed, so there is nothing to roll back.")
+    with update_lock():
+        current = installed()
+        if current is None:
+            raise ValueError("No release is installed, so there is nothing to roll back.")
+        if target is None:
+            older = [v for v in retained() if version(v) < version(current)]
+            if not older:
+                raise ValueError(f"No release older than {current} is kept under {BASE / 'releases'}.")
+            target = older[0]
+        if target == current:
+            raise ValueError(f"{target} is already the current release.")
+        release = BASE / "releases" / target
+        if release.is_symlink() or not release.is_dir():
+            raise ValueError(f"Release {target} is not kept under {BASE / 'releases'}.")
+        info = release.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError(f"Release {target} is not owned by root or can be changed by others; an administrator must review it.")
+        try:
+            check_release(release, target)
+        except (OSError, SyntaxError, ValueError) as error:
+            raise ValueError(f"Release {target} can't be used ({error}); choose another, or reinstall it.") from None
+        with tempfile.TemporaryDirectory(prefix=".swap-", dir=BASE) as temp:
+            pointer = Path(temp) / "current"
+            pointer.symlink_to(Path("releases") / target, target_is_directory=True)
+            pointer.replace(BASE / "current")
+    return {"installed": target, "previous": current}
+
+
 def install(data, target):
     BASE.mkdir(mode=0o755, parents=True, exist_ok=True)
     releases = BASE / "releases"
     releases.mkdir(mode=0o755, exist_ok=True)
-    with (BASE / "update.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with update_lock():
         current = installed()
         if current and version(target) <= version(current):
             raise ValueError("The installed version is already equal or newer.")
@@ -92,7 +161,8 @@ def install(data, target):
             extract(data, stage, target)
             release = releases / target
             if release.exists():
-                raise ValueError("This release directory already exists; an administrator must review it.")
+                raise ValueError(f"This release directory already exists; switch to it with: cockpit-media-manager-update rollback {target}, "
+                                 "or an administrator must review it.")
             stage.rename(release)
             pointer = Path(temp) / "current"
             pointer.symlink_to(Path("releases") / target, target_is_directory=True)
@@ -106,19 +176,28 @@ def install(data, target):
 def main(args):
     if args == ["status"]:
         return {"installed": installed()}
+    if args == ["list"]:
+        return releases_list()
+    if args[:1] == ["rollback"] and len(args) <= 2:
+        if os.geteuid() != 0:
+            raise ValueError("rollback needs root: sudo cockpit-media-manager-update rollback [X.Y.Z]")
+        return rollback(args[1] if len(args) == 2 else None)
     if len(args) == 2 and args[0] == "install-local" and os.geteuid() == 0:
         # Install release files already downloaded into a folder (for offline or
         # scripted installs): the same checksum, layout and version checks apply.
         folder = Path(args[1])
         checksum = (folder / "SHA256SUMS").read_bytes()[:4096].decode("ascii")
-        target = verify_archive(folder / ARCHIVE, checksum)
-        install((folder / ARCHIVE).read_bytes(), target)
+        # Read the archive once: the bytes checked are the bytes installed, even if the file is
+        # replaced meanwhile (the folder may belong to another account).
+        data = read_archive(folder / ARCHIVE)
+        target = verify_data(data, checksum)
+        install(data, target)
         return {"installed": target}
     if args[:1] in (["check"], ["install"]):
         # Since 2.8.0 Media Manager is updated like every other plugin in the collection: Updates > Plugins,
         # or `sudo cockpit-plugins-update --only media-manager`. This helper only installs release files.
         raise ValueError("Media Manager is updated in Updates > Plugins, or with: sudo cockpit-plugins-update --only media-manager")
-    raise ValueError("Use status, or install-local FOLDER as root.")
+    raise ValueError("Use status, list, or as root: install-local FOLDER, rollback [X.Y.Z].")
 
 
 def check_sum(data, checksum):
@@ -129,11 +208,22 @@ def check_sum(data, checksum):
         raise ValueError("The release download failed SHA-256 verification.")
 
 
+def read_archive(path):
+    """The archive's bytes, read once and at most LIMIT of them."""
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("Release download exceeds the size limit.")
+    return data
+
+
 def verify_archive(path, checksum):
     """Check a downloaded archive against SHA256SUMS and return the version inside it."""
-    if path.stat().st_size > LIMIT:
-        raise ValueError("Release download exceeds the size limit.")
-    data = path.read_bytes()
+    return verify_data(read_archive(path), checksum)
+
+
+def verify_data(data, checksum):
+    """Check archive bytes against SHA256SUMS and return the version inside them."""
     check_sum(data, checksum)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         member = archive.getmember("VERSION")

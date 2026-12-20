@@ -13,6 +13,7 @@
     --shadow: 0 3px 14px #15305c0a;
     --error: #a30000;
     --warning: #795600;
+    --ok: #1f7a45;
 }
 :root.pf-v5-theme-dark, :root.pf-v6-theme-dark, :root.dark {
     --background: #111620;
@@ -28,6 +29,7 @@
     --shadow: 0 3px 14px #080f1855;
     --error: #ffb7b7;
     --warning: #ffd778;
+    --ok: #7fd8a2;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
@@ -136,6 +138,11 @@ tbody tr:hover { background: var(--surface); }
 }
 .error { color: var(--error); }
 .warning { color: var(--warning); }
+#search-status.ok, #download-status.ok, #indexer-summary.ok, .grab small.ok { color: var(--ok); }
+/* The Action cell: the button, then what happened to the release (sent, not confirmed, failed). */
+.grab { display: grid; gap: 4px; justify-items: start; }
+#search-results td .grab small { white-space: normal; max-width: 16rem; font-size: .8rem; }
+#indexer-summary:empty { display: none; }
 @media (max-width: 1100px) {
     .overview-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }

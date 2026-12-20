@@ -74,3 +74,6 @@ section button.remove-torrent { color: var(--error); }
 section button.remove-torrent:enabled:hover { border-color: var(--error); }
 progress { width: 5rem; display: block; accent-color: var(--blue); }
 .path { overflow-wrap: anywhere; }
+/* Details: the torrent's facts as a compact two-column table. */
+.table-wrap.facts { max-width: 40rem; }
+.table-wrap.facts td:first-child { min-width: 9rem; font-weight: 600; }

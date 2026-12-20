@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,10 +18,23 @@ import media
 import site_config
 
 
-OUTPUT = site_config.ENCODED
 STATE = Path.home() / ".local/state/cockpit-disk-usage"
 PRESETS = ("fast", "medium", "slow")
 ACTIVE = ("queued", "running", "cancelling")
+ROLLBACK = site_config.ROLLBACK_NAME
+
+
+def output_folder():
+    """The folder for separate re-encoded copies, from Settings (None when not set)."""
+    return site_config.ENCODED
+
+
+def media_tools():
+    """(ffmpeg, ffprobe, folder to run them in), from PATH or an Emby install folder in Settings."""
+    try:
+        return encoder.ffmpeg_tools()
+    except ValueError:
+        raise ValueError("FFmpeg was not found. Install FFmpeg, or add an Emby install folder in Settings.") from None
 
 
 def connect():
@@ -38,6 +52,9 @@ def connect():
         output_path TEXT NOT NULL, backup_path TEXT, backup_allocated INTEGER NOT NULL,
         hdr INTEGER NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0
     )""")
+    # Space freed by deleting rollback copies. A table of its own, not a new column in outputs, so an
+    # older release (after a rollback) can still write outputs rows the way it always has.
+    db.execute("CREATE TABLE IF NOT EXISTS purged (job_id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0)")
     return db
 
 
@@ -96,15 +113,17 @@ def estimate(source, info):
 def check_video(source, info):
     video = encoder.supported_video(info)
     if video.get("color_transfer") == "smpte2084":
-        encoder.hdr_metadata("/usr/bin/ffprobe", None, source, full=False)
+        _, ffprobe, cwd = media_tools()
+        encoder.hdr_metadata(ffprobe, cwd, source, full=False)
 
 
 def enqueue(db, args):
     source = checked_source(args.path, args.fingerprint)
-    check_video(source, encoder.probe("/usr/bin/ffprobe", None, source))
+    _, ffprobe, cwd = media_tools()
+    check_video(source, encoder.probe(ffprobe, cwd, source))
     if args.replace and not replacement_allowed(source):
         raise ValueError("Replacement is available only for writable library MKVs outside Downloads.")
-    if not args.replace and OUTPUT is None:
+    if not args.replace and output_folder() is None:
         raise ValueError("No folder for re-encoded copies is set. Choose one in Media Manager Settings, or replace the original.")
 
     with db:
@@ -125,7 +144,7 @@ def enqueue(db, args):
 def publish(source, candidate, job):
     checked_source(source, job["fingerprint"])
     if not job["replace_source"]:
-        output = OUTPUT / f"{source.stem[:150]} - HEVC [{job['id']}].mkv"
+        output = output_folder() / f"{source.stem[:150]} - HEVC [{job['id']}].mkv"
         os.link(candidate, output)
         return output, None
 
@@ -147,7 +166,7 @@ def publish(source, candidate, job):
     if acl in os.listxattr(source) and os.getxattr(source, acl) != os.getxattr(candidate, acl):
         raise ValueError("Cannot preserve the original file's access rules.")
 
-    backups = source.parent / ".cockpit-originals"
+    backups = source.parent / ROLLBACK
     backups.mkdir(mode=0o700, exist_ok=True)
     if backups.resolve(strict=True) != backups or backups.stat().st_uid != os.getuid():
         raise ValueError("The rollback folder is not owned by the encoding user.")
@@ -167,7 +186,7 @@ def publish(source, candidate, job):
 def encode_job(db, job, staging):
     source = checked_source(job["path"], job["fingerprint"])
     args = SimpleNamespace(encoder="libx265", preset=job["preset"], bitrate=f"{job['bitrate']}k")
-    ffmpeg, ffprobe, cwd = "/usr/bin/ffmpeg", "/usr/bin/ffprobe", None
+    ffmpeg, ffprobe, cwd = media_tools()
     candidate = Path(staging) / "validated.mkv"
 
     def progress(message, percent):
@@ -187,7 +206,8 @@ def encode_job(db, job, staging):
             return
         size = candidate.stat().st_size
         output, backup = publish(source, candidate, job)
-        db.execute("INSERT INTO outputs VALUES (?, ?, ?, ?, ?, ?, ?, 0)", (
+        db.execute("INSERT INTO outputs (job_id, source_bytes, output_bytes, output_path, backup_path, "
+                   "backup_allocated, hdr, reviewed) VALUES (?, ?, ?, ?, ?, ?, ?, 0)", (
             job["id"], original_size, size, str(output), str(backup) if backup else None,
             backup.stat().st_blocks * 512 if backup else 0, video.get("color_transfer") == "smpte2084",
         ))
@@ -211,11 +231,13 @@ def run_worker(db):
             continue
         try:
             source = checked_source(job["path"], job["fingerprint"])
-            location = source.parent if job["replace_source"] else OUTPUT
+            output = output_folder()
+            location = source.parent if job["replace_source"] else output
             if job["replace_source"] and not replacement_allowed(source):
                 raise ValueError("Replacement is no longer available for this file.")
-            if not job["replace_source"] and (OUTPUT is None or not site_config.available(OUTPUT.parent) or OUTPUT.resolve(strict=True) != OUTPUT):
-                raise ValueError("The Media output folder is not available.")
+            if not job["replace_source"] and (output is None or not site_config.available(output.parent)
+                                              or output.resolve(strict=True) != output):
+                raise ValueError("The folder for re-encoded copies is not available. Check it in Settings.")
             with tempfile.TemporaryDirectory(prefix=".cockpit-encode-", dir=location) as staging:
                 with tempfile.TemporaryFile(mode="w+t") as log:
                     with subprocess.Popen([sys.executable, __file__, "job", str(job["id"]), staging],
@@ -235,6 +257,82 @@ def run_worker(db):
                        (message, job["id"]))
             db.execute("UPDATE jobs SET status = 'cancelled', message = 'Cancelled.' WHERE id = ? AND status = 'cancelling'",
                        (job["id"],))
+
+
+def review(db):
+    """Encodes awaiting review, the rollback copies still kept, and the space each has saved."""
+    rows = [dict(row) for row in db.execute(
+        "SELECT outputs.*, jobs.replace_source, jobs.path AS source_path FROM outputs "
+        "JOIN jobs ON jobs.id = outputs.job_id ORDER BY job_id DESC")]
+    retained = 0
+    inodes = set()
+    unknown = False
+    originals = []
+    for row in rows:
+        if not row["backup_path"]:
+            continue
+        try:
+            info = Path(row["backup_path"]).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unknown = True
+            continue
+        identity = (info.st_dev, info.st_ino)
+        allocated = info.st_blocks * 512 if info.st_nlink == 1 else 0
+        if identity not in inodes:
+            retained += allocated
+            inodes.add(identity)
+        originals.append({"job_id": row["job_id"], "backup_path": row["backup_path"], "path": row["output_path"],
+                          "allocated": allocated, "reviewed": bool(row["reviewed"])})
+    replaced = [row for row in rows if row["replace_source"]]
+    return {"items": [row for row in rows if not row["reviewed"]],
+            "library_saved": sum(row["source_bytes"] - row["output_bytes"] for row in replaced),
+            "retained": retained, "retained_partial": unknown,
+            "reclaimed": db.execute("SELECT COALESCE(SUM(bytes), 0) FROM purged").fetchone()[0],
+            "originals": originals}
+
+
+def delete_original(db, job_id):
+    """Delete the rollback copy of one reviewed replacement. Returns the bytes freed."""
+    row = db.execute("SELECT outputs.*, jobs.replace_source FROM outputs JOIN jobs ON jobs.id = outputs.job_id "
+                     "WHERE job_id = ?", (job_id,)).fetchone()
+    if not row or not row["backup_path"]:
+        raise ValueError("This encode has no rollback copy.")
+    if not row["reviewed"]:
+        raise ValueError("Mark the encode reviewed before deleting its original.")
+    backup, replacement = Path(row["backup_path"]), Path(row["output_path"])
+    folder = backup.parent
+    if (folder.name != ROLLBACK or not folder.is_absolute() or folder.resolve(strict=True) != folder
+            or folder.stat().st_uid != os.getuid() or folder.parent != replacement.parent):
+        raise ValueError("The rollback folder is not the one Media Manager created.")
+    try:
+        info = backup.lstat()
+    except FileNotFoundError:
+        with db:
+            db.execute("UPDATE outputs SET backup_path = NULL WHERE job_id = ?", (job_id,))
+        return 0
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("The rollback copy is not a regular file.")
+    try:
+        current = replacement.lstat()
+    except FileNotFoundError:
+        raise ValueError("The re-encoded file is no longer in place, so the original is kept.") from None
+    if not stat.S_ISREG(current.st_mode) or os.path.samestat(current, info):
+        raise ValueError("The re-encoded file is no longer in place, so the original is kept.")
+    freed = info.st_blocks * 512 if info.st_nlink == 1 else 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        backup.unlink()
+        db.execute("UPDATE outputs SET backup_path = NULL, backup_allocated = 0 WHERE job_id = ?", (job_id,))
+        db.execute("INSERT INTO purged (job_id, bytes) VALUES (?, ?) "
+                   "ON CONFLICT (job_id) DO UPDATE SET bytes = bytes + excluded.bytes", (job_id, freed))
+    # Remove the rollback folder once nothing but its marker is left.
+    with suppress(OSError):
+        if {item.name for item in folder.iterdir()} <= {".ignore"}:
+            (folder / ".ignore").unlink(missing_ok=True)
+            folder.rmdir()
+    return freed
 
 
 def stop(child):
@@ -264,6 +362,7 @@ def main():
     sub.add_parser("cancel").add_argument("id", type=int)
     sub.add_parser("retry").add_argument("id", type=int)
     sub.add_parser("reviewed").add_argument("id", type=int)
+    sub.add_parser("delete-original").add_argument("id", help="job id, or 'reviewed' for every reviewed encode")
     sub.add_parser("hashes").add_argument("files", type=json.loads)
     job_parser = sub.add_parser("job")
     job_parser.add_argument("id", type=int)
@@ -271,7 +370,8 @@ def main():
     args = parser.parse_args()
     if args.command == "estimate":
         source = checked_source(args.path, args.fingerprint)
-        return estimate(source, encoder.probe("/usr/bin/ffprobe", None, source))
+        _, ffprobe, cwd = media_tools()
+        return estimate(source, encoder.probe(ffprobe, cwd, source))
     if args.command == "hashes":
         return media.hashes(args.files)
     with closing(connect()) as db:
@@ -284,26 +384,24 @@ def main():
             history = db.execute("SELECT * FROM jobs WHERE status NOT IN (?, ?, ?) ORDER BY id DESC LIMIT 10", ACTIVE)
             return [dict(row) for row in (*current, *history)]
         if args.command == "review":
-            rows = [dict(row) for row in db.execute("SELECT * FROM outputs ORDER BY job_id DESC")]
-            retained = 0
-            inodes = set()
-            unknown = False
-            for row in rows:
-                if row["backup_path"]:
-                    try:
-                        info = Path(row["backup_path"]).stat()
-                        identity = (info.st_dev, info.st_ino)
-                        if identity not in inodes:
-                            retained += info.st_blocks * 512
-                            inodes.add(identity)
-                    except FileNotFoundError:
-                        pass
-                    except OSError:
-                        unknown = True
-            return {"items": [row for row in rows if not row["reviewed"]],
-                    "library_saved": sum(row["source_bytes"] - row["output_bytes"]
-                                         for row in rows if row["backup_path"]),
-                    "retained": retained, "retained_partial": unknown, "reclaimed": 0}
+            return review(db)
+        if args.command == "delete-original":
+            if args.id == "reviewed":
+                ids = [row[0] for row in db.execute(
+                    "SELECT job_id FROM outputs WHERE reviewed = 1 AND backup_path IS NOT NULL ORDER BY job_id")]
+            elif args.id.isdigit():
+                ids = [int(args.id)]
+            else:
+                raise ValueError("Give a job number, or reviewed.")
+            freed, failed = 0, []
+            for job_id in ids:
+                try:
+                    freed += delete_original(db, job_id)
+                except (OSError, ValueError) as error:
+                    failed.append(f"job {job_id}: {error}")
+            if failed and len(ids) == 1:
+                raise ValueError(failed[0].split(": ", 1)[1])
+            return {"deleted": len(ids) - len(failed), "freed": freed, "failed": failed}
         if args.command == "reviewed":
             with db:
                 db.execute("UPDATE outputs SET reviewed = 1 WHERE job_id = ?", (args.id,))
