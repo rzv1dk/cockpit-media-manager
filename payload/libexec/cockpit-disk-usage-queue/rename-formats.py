@@ -611,9 +611,7 @@ def main(request):
         except ValueError:
             options = rename_options.defaults()
         return {"formats": rename_options.templates(saved.get("formats"), saved.get("options")), "options": options,
-                "emby": bool(saved.get("embyKey")),
-                "libraries": [{"path": str(folder), "kind": kind, "name": name, "available": site_config.available(folder)}
-                              for folder, kind, name in site_config.LIBRARIES]}
+                "emby": bool(saved.get("embyKey"))}
     if action in {"emby-settings", "emby-test", "emby-save", "emby-libraries"}:
         return emby_connection(action, request)
     if action == "save":

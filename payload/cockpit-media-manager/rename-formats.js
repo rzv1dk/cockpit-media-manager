@@ -22,6 +22,11 @@ try {
 field("rename-added").addEventListener("change", () => {
     try { window.localStorage.setItem(ADDED_KEY, field("rename-added").value); } catch (error) { /* storage unavailable */ }
 });
+// The folders to scan come from Settings, through the shared picker. Rename never touches downloads.
+const folders = MediaFolders.picker(field("rename-folders"), { key: "rename", downloads: false, scope: true });
+let foldersReady = false;
+let foldersDisabled = false;
+void folders.ready.then(() => { foldersReady = true; controls(); });
 let scanProcess;
 let busy = false;
 let preview;
@@ -61,8 +66,13 @@ async function call(payload) {
 }
 
 function controls() {
-    for (const control of document.querySelectorAll("#format-settings input, #format-settings button, #format-scan input, #format-scan button[type=submit]")) {
+    for (const control of document.querySelectorAll("#format-settings input, #format-settings button, #rename-added, #format-scan button[type=submit]")) {
         control.disabled = busy;
+    }
+    // The picker redraws when disabled, so only tell it when busy changes, and only once it has loaded.
+    if (foldersReady && foldersDisabled !== busy) {
+        foldersDisabled = busy;
+        folders.disable(busy);
     }
     field("cancel-format-scan").disabled = !scanProcess;
     const open = (preview?.entries ?? []).filter(entry => !outcomes.has(entry.id)).length;
@@ -373,11 +383,15 @@ field("format-scan").addEventListener("submit", async event => {
     event.preventDefault();
     if (busy) return;
     invalidate();
-    const libraries = [...event.target.querySelectorAll("input:checked")].map(input => input.value);
+    const libraries = folders.paths();
+    if (!libraries.length) {
+        scanStatus.textContent = "Tick at least one movie or TV folder to scan.";
+        return;
+    }
     busy = true;
     page = 0;
     scanStatus.textContent = "Reading library folders…";
-    const running = call({ action: "scan", formats: draft(), options: RenameOptions.read(), libraries, scope: field("rename-scope").value.trim(), added: addedChoice() });
+    const running = call({ action: "scan", formats: draft(), options: RenameOptions.read(), libraries, scope: folders.scope(), added: addedChoice() });
     controls();
     try {
         preview = await running;
@@ -469,29 +483,6 @@ field("rename-settings").addEventListener("click", event => {
     cockpit.jump("/cockpit-media-manager/settings");
 });
 
-function renderLibraries(libraries) {
-    const box = field("rename-libraries");
-    box.replaceChildren();
-    if (!libraries.length) {
-        const note = document.createElement("p");
-        note.textContent = "No libraries are configured. Add them under Settings, Library folders.";
-        box.append(note);
-        return;
-    }
-    for (const item of libraries) {
-        const label = document.createElement("label");
-        const input = document.createElement("input");
-        input.type = "checkbox";
-        input.name = "rename-library";
-        input.value = item.path;
-        input.checked = item.available !== false;
-        input.disabled = item.available === false;
-        const kind = item.kind === "tvshows" ? "TV shows" : "Movies";
-        label.append(input, ` ${item.name || kind} (${kind})${item.available === false ? " · not available" : ""}`);
-        box.append(label);
-    }
-}
-
 (async () => {
     busy = true;
     controls();
@@ -508,7 +499,6 @@ function renderLibraries(libraries) {
         field("rename-emby").textContent = saved.emby
             ? "Emby titles and episodes are matched using the connection saved in Settings."
             : "No Emby connection is saved, so names come from folders and filenames only. Add one in Settings.";
-        renderLibraries(saved.libraries || []);
     } catch (error) {
         field("format-status").textContent = error.message;
     } finally {
