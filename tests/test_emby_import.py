@@ -21,7 +21,7 @@ class Emby(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         seen.update(path=self.path, token=self.headers.get("X-Emby-Token"))
         if self.path == "/emby/Library/VirtualFolders":
-            body = json.dumps([{"Name": "Movies", "CollectionType": "movies", "Locations": ["/media/movies", "relative"]},
+            body = json.dumps([{"Name": "Movies", "ItemId": "f137a2dd", "CollectionType": "movies", "Locations": ["/media/movies", "relative"]},
                                {"Name": "Home", "Locations": ["/media/home"]},
                                {"Name": "Music", "CollectionType": "music", "Locations": []}]).encode()
             self.send_response(200)
@@ -57,9 +57,12 @@ spec.loader.exec_module(rename)
 
 libraries = rename.emby_libraries(url, "k" * 32)
 assert seen == {"path": "/emby/Library/VirtualFolders", "token": "k" * 32}, seen
-assert libraries == [{"name": "Movies", "type": "movies", "locations": ["/media/movies"]},
-                     {"name": "Home", "type": "mixed", "locations": ["/media/home"]},
-                     {"name": "Music", "type": "music", "locations": []}], libraries
+assert [{k: v for k, v in item.items() if k != "id"} for item in libraries] == [
+    {"name": "Movies", "type": "movies", "locations": ["/media/movies"]},
+    {"name": "Home", "type": "mixed", "locations": ["/media/home"]},
+    {"name": "Music", "type": "music", "locations": []}], libraries
+assert libraries[0]["id"] == "f137a2dd", "Emby's library id"
+assert len({item["id"] for item in libraries}) == 3, "a library without an id gets a stable one from its name"
 assert rename.emby_libraries(f"{url}/emby/", "k" * 32) == libraries
 try:
     rename.emby_libraries(f"{url}/redirect", "k" * 32)

@@ -98,14 +98,23 @@
       <header class="mm-panel-head">
         <h2 id="libraries-heading">Libraries</h2>
         <span class="mm-spacer"></span>
-        <button type="button" id="import-emby" data-needs-admin>Import from Emby…</button>
-        <button type="button" id="add-library" data-needs-admin>Add folder…</button>
+        <label class="mf-follow"><input type="checkbox" id="emby-follow" data-needs-admin> Use Emby's libraries</label>
+        <button type="button" id="emby-refresh" data-needs-admin hidden>Refresh from Emby</button>
+        <button type="button" id="add-library" data-needs-admin>Add custom folder…</button>
       </header>
-      <p class="note">Movie and TV folders that Media Manager may scan, rename, re-encode and deduplicate. A folder that is missing or empty, for example because its disk is not mounted, is left alone.</p>
+      <p class="note">Movie and TV folders that Media Manager may scan, rename, re-encode and deduplicate, offered on every page that scans folders. With <strong>Use Emby's libraries</strong> on, Emby's movie and TV library folders are listed here and kept up to date (Emby's paths are translated with the path mappings in Advanced); add custom folders for anything Emby doesn't have. A folder that is missing or empty, for example because its disk is not mounted, is left alone.</p>
+      <p id="emby-status" class="mm-status" role="status"></p>
       <table class="mm-grid mm-folder-table">
         <thead><tr><th>Name</th><th>Type</th><th>Folder</th><th class="col-status">Status</th><th class="col-act"></th></tr></thead>
         <tbody id="library-rows"></tbody>
       </table>
+      <div id="emby-unused" hidden>
+        <h3>Emby folders not used</h3>
+        <table class="mm-grid mm-folder-table">
+          <thead><tr><th>Emby library</th><th>Folder on this server</th><th class="col-status">Why</th><th class="col-act"></th></tr></thead>
+          <tbody id="emby-unused-rows"></tbody>
+        </table>
+      </div>
     </section>
 
     <section id="downloads-panel" aria-labelledby="downloads-heading">
@@ -201,21 +210,6 @@
       </form>
     </dialog>
 
-    <dialog id="emby-import" aria-labelledby="emby-import-heading">
-      <form method="dialog" class="mm-dialog wide">
-        <h2 id="emby-import-heading">Import libraries from Emby</h2>
-        <p class="note">Emby's folders are translated to local paths with the Emby path mappings in Advanced. Only movie and TV folders found on this server can be added.</p>
-        <div class="mm-scroll"><table class="mm-grid">
-          <thead><tr><th></th><th>Emby library</th><th>Type</th><th>Folder on this server</th><th>Status</th></tr></thead>
-          <tbody id="emby-rows"></tbody>
-        </table></div>
-        <p id="emby-import-status" class="mm-status" role="status"></p>
-        <div class="actions">
-          <button value="cancel" type="submit">Cancel</button>
-          <button value="add" class="primary" type="submit" id="emby-add">Add selected</button>
-        </div>
-      </form>
-    </dialog>
   </main>
 </body>
 </html>

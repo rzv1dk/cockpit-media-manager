@@ -11,7 +11,8 @@ Example /etc/cockpit-media-manager/config.json:
       "excluded": ["/srv/media/downloads/incomplete"],
       "encodedFolder": "/srv/media/encoded",
       "pathMap": [{"local": "/srv/media", "library": "/media"}],
-      "embyInstallDirs": ["/opt/emby-server"]
+      "embyInstallDirs": ["/opt/emby-server"],
+      "embyLibraries": {"follow": true, "types": {"f137a2dd": "movies", "9a8b": "skip"}}
     }
 
 No folder is built in: every location comes from this file.
@@ -25,6 +26,12 @@ pathMap pairs a local path with the path Emby reports for the same files, so
 Emby libraries can be imported and Emby titles matched. embyInstallDirs lists
 Emby Server folders whose bundled ffmpeg and ffprobe may be used.
 
+embyLibraries.follow keeps the libraries in step with Emby's: each Emby movie or TV
+library folder (through pathMap) is a library with "source": "emby" and "emby": its
+Emby library id. Those entries are replaced on every sync (--emby-sync, run by the
+pages when they load); libraries without a source are custom folders and are kept.
+embyLibraries.types gives a type to a mixed Emby library, or "skip" to leave one out.
+
 The earlier format, mediaRoots plus one movies/tvshows/downloads folder name for
 every root, is still read and converted to the folders it used to imply. Without
 the file, nothing is configured and the media features refuse to change anything.
@@ -34,6 +41,10 @@ Command line (used by the Settings page; each prints one JSON line):
   --write           validate a configuration from standard input and save it (root)
   --list PATH       subfolders of PATH, for the folder browser
   --exists          which of the paths in a JSON list from standard input are folders
+  --emby-merge      {"config": ..., "libraries": Emby's libraries} from standard input: the
+                    configuration with Emby's libraries merged in, and a report (nothing saved)
+  --emby-sync       {"libraries": Emby's libraries}: merge them into the saved configuration and
+                    save it if anything changed (root; only when embyLibraries.follow is on)
   --version         the installed Media Manager version
 """
 
@@ -46,6 +57,8 @@ import tempfile
 
 CONFIG = Path("/etc/cockpit-media-manager/config.json")
 TYPES = ("movies", "tvshows")
+# Emby library types that hold video but say nothing about movies or TV: they need a type.
+EMBY_ASSIGNABLE = ("mixed", "homevideos", "musicvideos")
 MAX_ENTRIES = 64
 # Media Manager's own rollback folder, created beside a file it replaces.
 ROLLBACK_NAME = ".cockpit-originals"
@@ -106,19 +119,28 @@ def parse(raw, path=CONFIG):
         if unknown:
             raise ValueError(f"{path}: unknown setting {sorted(unknown)[0]}.")
         raw = _legacy(raw, path)
-    unknown = set(raw) - {"libraries", "downloads", "excluded", "encodedFolder", "pathMap", "embyInstallDirs"}
+    unknown = set(raw) - {"libraries", "downloads", "excluded", "encodedFolder", "pathMap", "embyInstallDirs",
+                          "embyLibraries"}
     if unknown:
         raise ValueError(f"{path}: unknown setting {sorted(unknown)[0]}.")
     libraries = []
     for item in _list(raw, "libraries", (), path):
-        if not isinstance(item, dict) or set(item) != {"name", "type", "path"}:
+        if (not isinstance(item, dict) or not {"name", "type", "path"} <= set(item)
+                or not set(item) <= {"name", "type", "path", "source", "emby"}):
             raise ValueError(f"{path}: each library needs a name, type and path.")
         name = item["name"].strip() if isinstance(item["name"], str) else ""
         if not 0 < len(name) <= 60 or re.search(r"[\x00-\x1f]", name):
             raise ValueError(f"{path}: library names must be 1 to 60 characters.")
         if item["type"] not in TYPES:
             raise ValueError(f"{path}: library {name} must be a movies or tvshows library.")
-        libraries.append({"name": name, "type": item["type"], "path": str(_absolute(item["path"], "libraries", path))})
+        entry = {"name": name, "type": item["type"], "path": str(_absolute(item["path"], "libraries", path))}
+        if item.get("source") is not None:
+            if item["source"] != "emby" or not _emby_id(item.get("emby")):
+                raise ValueError(f"{path}: library {name} has an unknown source.")
+            entry.update(source="emby", emby=item["emby"])
+        elif "emby" in item:
+            raise ValueError(f"{path}: library {name} has an unknown source.")
+        libraries.append(entry)
     downloads = [str(_absolute(item, "downloads", path)) for item in _list(raw, "downloads", (), path)]
     folders = [Path(item["path"]) for item in libraries] + [Path(p) for p in downloads]
     for i, a in enumerate(folders):
@@ -148,8 +170,91 @@ def parse(raw, path=CONFIG):
         pairs.append({"local": str(_absolute(item["local"], "pathMap", path)),
                       "library": str(_absolute(item["library"], "pathMap", path))})
     emby = [str(_absolute(item, "embyInstallDirs", path)) for item in _list(raw, "embyInstallDirs", (), path)]
+    follow = raw.get("embyLibraries", {"follow": False, "types": {}})
+    if (not isinstance(follow, dict) or set(follow) - {"follow", "types"} or not isinstance(follow.get("follow", False), bool)
+            or not isinstance(follow.get("types", {}), dict) or len(follow.get("types", {})) > 200
+            or any(not _emby_id(key) or value not in (*TYPES, "skip") for key, value in follow.get("types", {}).items())):
+        raise ValueError(f"{path}: embyLibraries needs follow (true or false) and types (movies, tvshows or skip).")
     return {"libraries": libraries, "downloads": downloads, "excluded": excluded, "encodedFolder": encoded,
-            "pathMap": pairs, "embyInstallDirs": emby}
+            "pathMap": pairs, "embyInstallDirs": emby,
+            "embyLibraries": {"follow": follow.get("follow", False), "types": dict(follow.get("types", {}))}}
+
+
+def _emby_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value) is not None
+
+
+def to_local(emby_path, pairs):
+    """Emby's path for a folder as a path on this server, through the path mappings (the longest match)."""
+    matches = [pair for pair in pairs if emby_path == pair["library"]
+               or emby_path.startswith(pair["library"].rstrip("/") + "/")]
+    if not matches:
+        return emby_path
+    pair = max(matches, key=lambda item: len(item["library"]))
+    return pair["local"].rstrip("/") + emby_path[len(pair["library"].rstrip("/")):] or "/"
+
+
+def _emby_list(value):
+    """Emby's libraries as rename-formats' emby-libraries action gives them, checked."""
+    if not isinstance(value, list) or len(value) > 200:
+        raise ValueError("Expected Emby's library list.")
+    libraries = []
+    for item in value:
+        if (not isinstance(item, dict) or not _emby_id(item.get("id")) or not isinstance(item.get("name"), str)
+                or not isinstance(item.get("type"), str) or not isinstance(item.get("locations"), list)
+                or len(item["locations"]) > 50 or any(not isinstance(loc, str) or not loc.startswith("/")
+                                                       for loc in item["locations"])):
+            raise ValueError("Emby returned an unexpected library list.")
+        libraries.append(item)
+    return libraries
+
+
+def emby_merge(config, emby):
+    """config with its Emby libraries replaced by emby (Emby's library list, see _emby_list).
+    Custom libraries are kept, and win over an Emby folder that overlaps them. Returns the
+    configuration and a report: one row per Emby folder with its local path and what happened."""
+    config = parse(config)
+    types = config["embyLibraries"]["types"]
+    custom = [item for item in config["libraries"] if item.get("source") != "emby"]
+    taken = [Path(item["path"]) for item in custom] + [Path(p) for p in config["downloads"]]
+    names = {item["name"].casefold() for item in custom}
+    added, report = [], []
+    for library in _emby_list(emby):
+        chosen = types.get(library["id"])
+        kind = chosen or (library["type"] if library["type"] in TYPES else None)
+        for index, location in enumerate(library["locations"]):
+            local = to_local(location, config["pathMap"])
+            row = {"id": library["id"], "library": library["name"][:60], "embyType": library["type"],
+                   "type": kind, "emby": location, "path": local}
+            folder = Path(local)
+            clash = next((other for other in taken if folder == other or folder.is_relative_to(other)
+                          or other.is_relative_to(folder)), None)
+            if chosen == "skip":
+                row["status"] = "skipped"
+            elif library["type"] not in TYPES and library["type"] not in EMBY_ASSIGNABLE:
+                row["status"] = "unsupported"
+            elif kind is None:
+                row["status"] = "needs type"
+            elif not folder.is_dir() or folder.is_symlink():
+                row["status"] = "not found"
+            elif clash is not None:
+                row["status"] = "overlaps"
+                row["overlaps"] = str(clash)
+            else:
+                base = library["name"].strip()[:60] or "Library"
+                name = base if len(library["locations"]) == 1 else f"{base[:54]} {index + 1}"
+                number = 2
+                while name.casefold() in names:
+                    name = f"{base[:54]} ({number})"
+                    number += 1
+                names.add(name.casefold())
+                taken.append(folder)
+                added.append({"name": name, "type": kind, "path": local, "source": "emby", "emby": library["id"]})
+                row["status"] = "used"
+                row["name"] = name
+            report.append(row)
+    merged = parse({**config, "libraries": custom + added})
+    return merged, report
 
 
 def read(path=CONFIG):
@@ -268,31 +373,55 @@ except ValueError as error:
     LOAD_ERROR = str(error)
 
 
+def cli(args, stdin):
+    """One command (see the module note); returns its result or raises ValueError."""
+    if args == ["--show"]:
+        result = describe(CONFIG_DATA)
+        result["error"] = LOAD_ERROR
+    elif args == ["--write"]:
+        if os.geteuid() != 0:
+            raise ValueError("Saving library settings requires administrative access.")
+        result = describe(write(json.loads(stdin.readline(1024 * 1024)), CONFIG))
+    elif len(args) == 2 and args[0] == "--list":
+        result = list_folders(args[1])
+    elif args == ["--version"]:
+        # The release root holds VERSION: libexec/cockpit-disk-usage-queue/site_config.py
+        text = (Path(__file__).resolve().parents[2] / "VERSION").read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"\d+\.\d+\.\d+", text):
+            raise ValueError("The installed version is not recognised.")
+        result = {"version": text}
+    elif args in (["--emby-merge"], ["--emby-sync"]):
+        request = json.loads(stdin.readline(4 * 1024 * 1024))
+        if not isinstance(request, dict):
+            raise ValueError("Expected a JSON object.")
+        if args == ["--emby-merge"]:
+            merged, report = emby_merge(request.get("config"), request.get("libraries"))
+            result = {"config": merged, "report": report}
+        else:
+            if LOAD_ERROR:
+                raise ValueError("The saved library settings are invalid. Fix them in Settings first.")
+            if not CONFIG_DATA["embyLibraries"]["follow"]:
+                result = {**describe(CONFIG_DATA), "changed": False, "report": []}
+            else:
+                merged, report = emby_merge(CONFIG_DATA, request.get("libraries"))
+                changed = merged != CONFIG_DATA
+                if changed:
+                    if os.geteuid() != 0:
+                        raise ValueError("Updating libraries from Emby requires administrative access.")
+                    merged = write(merged, CONFIG)
+                result = {**describe(merged), "changed": changed, "report": report}
+    elif args == ["--exists"]:
+        paths = json.loads(stdin.readline(1024 * 1024))
+        if not isinstance(paths, list) or len(paths) > 200:
+            raise ValueError("Expected a list of paths.")
+        result = {p: isinstance(p, str) and p.startswith("/") and Path(p).is_dir() for p in paths}
+    else:
+        raise ValueError("Usage: site_config.py --show | --write | --list PATH | --exists | --emby-merge | --emby-sync")
+    return result
+
+
 if __name__ == "__main__":
     try:
-        args = sys.argv[1:]
-        if args == ["--show"]:
-            result = describe(CONFIG_DATA)
-            result["error"] = LOAD_ERROR
-        elif args == ["--write"]:
-            if os.geteuid() != 0:
-                raise ValueError("Saving library settings requires administrative access.")
-            result = describe(write(json.loads(sys.stdin.readline(1024 * 1024))))
-        elif len(args) == 2 and args[0] == "--list":
-            result = list_folders(args[1])
-        elif args == ["--version"]:
-            # The release root holds VERSION: libexec/cockpit-disk-usage-queue/site_config.py
-            text = (Path(__file__).resolve().parents[2] / "VERSION").read_text(encoding="utf-8").strip()
-            if not re.fullmatch(r"\d+\.\d+\.\d+", text):
-                raise ValueError("The installed version is not recognised.")
-            result = {"version": text}
-        elif args == ["--exists"]:
-            paths = json.loads(sys.stdin.readline(1024 * 1024))
-            if not isinstance(paths, list) or len(paths) > 200:
-                raise ValueError("Expected a list of paths.")
-            result = {p: isinstance(p, str) and p.startswith("/") and Path(p).is_dir() for p in paths}
-        else:
-            raise ValueError("Usage: site_config.py --show | --write | --list PATH | --exists")
-        print(json.dumps({"result": result}))
+        print(json.dumps({"result": cli(sys.argv[1:], sys.stdin)}))
     except (OSError, ValueError) as error:
         print(json.dumps({"error": str(error)}))
