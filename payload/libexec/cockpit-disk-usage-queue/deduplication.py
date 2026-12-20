@@ -4,7 +4,13 @@ Reads one JSON request from standard input and writes JSON lines: progress updat
 as {"progress": ...} and a final {"result": ...} or {"error": ...}.
 
 Request: {"mode": "exact" | "title", "roots": [configured library or downloads
-folders, or folders inside them] (optional, defaults to every library), "includeDownloads": bool, "minSize": bytes}
+folders, or folders inside them] (optional, defaults to every library), "includeDownloads": bool, "minSize": bytes,
+"added": 7 | 30 | 90 | 365 | "all" (optional, defaults to everything)}
+
+"added" limits the result to groups with at least one copy added within that many days (see
+file_dates.py): a new file that duplicates one you already had shows up with every copy, old ones
+included. Each file carries its "added" time (seconds) and "recent": whether it is one of those copies.
+Groups are only hashed when they hold a recent file.
 
 exact: files with identical contents (same size, then SHA-256). Hard links to the
 same file are reported once, because deleting one frees no space.
@@ -26,6 +32,7 @@ import subprocess
 import sys
 import time
 
+import file_dates
 import site_config
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg", ".ts", ".m2ts", ".webm", ".wmv", ".flv"}
@@ -34,6 +41,26 @@ EPISODE = re.compile(r"(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})(?!\d)")
 CHUNK = 1024 * 1024
 MAX_GROUPS = 2000
 QBITTORRENT = Path(__file__).resolve().parents[1] / "qbittorrent-cockpit"
+
+
+class Added:
+    """When each file was added, looked up once, and whether it is within the chosen range
+    (earliest None means everything, and no file is marked recent)."""
+
+    def __init__(self, earliest):
+        self.earliest = earliest
+        self.times = {}
+
+    def time(self, path, info):
+        if path not in self.times:
+            self.times[path] = file_dates.added(path, info)
+        return self.times[path]
+
+    def recent(self, path, info):
+        return self.earliest is None or self.time(path, info) >= self.earliest
+
+    def any_recent(self, files):
+        return self.earliest is None or any(self.recent(path, info) for path, info in files)
 
 
 def emit(data):
@@ -112,8 +139,9 @@ def walk(roots, include_downloads, min_size, videos_only):
                 yield path, info
 
 
-def entry(path, info, root_of):
+def entry(path, info, root_of, added):
     return {"path": str(path), "size": info.st_size, "mtime": info.st_mtime_ns // 1_000_000_000,
+            "added": int(added.time(path, info)), "recent": added.earliest is not None and added.recent(path, info),
             "fingerprint": fingerprint(info), "root": str(root_of(path)),
             "inDownloads": site_config.in_downloads(path), "seeding": False}
 
@@ -145,11 +173,12 @@ def edge_digest(path, size):
     return h.hexdigest()
 
 
-def exact(files, root_of):
+def exact(files, root_of, added):
     by_size = {}
     for path, info in files:
         by_size.setdefault(info.st_size, []).append((path, info))
-    candidates = [group for group in by_size.values() if len(group) > 1]
+    # Only sizes with a recently added file can make a group that is shown, so only those are hashed.
+    candidates = [group for group in by_size.values() if len(group) > 1 and added.any_recent(group)]
     total = sum(len(g) for g in candidates)
     done, last, groups = 0, time.monotonic(), []
     for group in candidates:
@@ -159,7 +188,7 @@ def exact(files, root_of):
                 by_edge.setdefault(edge_digest(path, info.st_size), []).append((path, info))
             except OSError:
                 pass
-        for subgroup in (g for g in by_edge.values() if len(g) > 1):
+        for subgroup in (g for g in by_edge.values() if len(g) > 1 and added.any_recent(g)):
             by_hash = {}
             for path, info in subgroup:
                 try:
@@ -171,9 +200,9 @@ def exact(files, root_of):
                     emit({"progress": f"Comparing contents: {done:,} of {total:,} candidate files…"})
                     last = time.monotonic()
             for key, same in by_hash.items():
-                if len(same) > 1:
+                if len(same) > 1 and added.any_recent(same):
                     groups.append({"key": key[:16], "label": same[0][0].name,
-                                   "files": [entry(p, i, root_of) for p, i in same]})
+                                   "files": [entry(p, i, root_of, added) for p, i in same]})
     return groups
 
 
@@ -201,15 +230,15 @@ def identity(path):
     return None
 
 
-def titles(files, root_of):
+def titles(files, root_of, added):
     groups = {}
     for path, info in files:
         found = identity(path)
         if found:
             key, label = found
-            group = groups.setdefault(key, {"key": key, "label": label, "files": []})
-            group["files"].append(entry(path, info, root_of))
-    return [g for g in groups.values() if len(g["files"]) > 1]
+            groups.setdefault(key, (label, []))[1].append((path, info))
+    return [{"key": key, "label": label, "files": [entry(p, i, root_of, added) for p, i in same]}
+            for key, (label, same) in groups.items() if len(same) > 1 and added.any_recent(same)]
 
 
 def torrent_files(helper=QBITTORRENT):
@@ -279,12 +308,12 @@ def mark_seeding(groups):
 
 
 def suggest(group, mode):
-    """Mark one file to keep: largest for titles; outside downloads, then oldest, for exact copies."""
+    """Mark one file to keep: largest for titles; outside downloads, then added first, for exact copies."""
     files = group["files"]
     if mode == "title":
-        keep = max(files, key=lambda f: (not f["inDownloads"], f["size"], -f["mtime"]))
+        keep = max(files, key=lambda f: (not f["inDownloads"], f["size"], -f["added"]))
     else:
-        keep = min(files, key=lambda f: (f["inDownloads"], f["mtime"], len(f["path"])))
+        keep = min(files, key=lambda f: (f["inDownloads"], f["added"], len(f["path"])))
     for f in files:
         f["keep"] = f is keep
     group["reclaimable"] = sum(f["size"] for f in files if not f["keep"])
@@ -300,15 +329,17 @@ def main(request):
     min_size = request.get("minSize", 1024 * 1024)
     if not isinstance(min_size, int) or min_size < 1:
         raise ValueError("Minimum size must be a positive number of bytes.")
+    choice = file_dates.days(request.get("added"))
+    added = Added(file_dates.since(choice))
     def root_of(path):
         return max((r for r in roots if path.is_relative_to(r)), key=lambda r: len(r.parts))
     include = bool(request.get("includeDownloads")) or any(site_config.in_downloads(root) for root in roots)
     files = list(walk(roots, include, min_size, mode == "title"))
     emit({"progress": f"Listed {len(files):,} files. Looking for duplicates…"})
-    groups = exact(files, root_of) if mode == "exact" else titles(files, root_of)
+    groups = exact(files, root_of, added) if mode == "exact" else titles(files, root_of, added)
     groups = sorted((suggest(g, mode) for g in groups), key=lambda g: -g["reclaimable"])
     seeding = mark_seeding(groups[:MAX_GROUPS])
-    return {"mode": mode, "scanned": len(files), "roots": [str(r) for r in roots],
+    return {"mode": mode, "added": choice, "scanned": len(files), "roots": [str(r) for r in roots],
             "groups": groups[:MAX_GROUPS], "truncated": len(groups) > MAX_GROUPS, "seedingCheck": seeding,
             "reclaimable": sum(g["reclaimable"] for g in groups)}
 
