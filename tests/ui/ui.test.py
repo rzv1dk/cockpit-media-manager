@@ -547,7 +547,11 @@ with tempfile.TemporaryDirectory() as folder:
         page.goto(f"{url}/rename.html")
         page.wait_for_function("document.querySelector('#movie-example').textContent.startsWith('Example: ')", timeout=10000)
         page.fill("#movie-format", "{title} ({year})")
-        page.uncheck("#rename-libraries input >> nth=1")
+        # The shared folder picker: libraries only (Rename never touches downloads), with Limit to a folder.
+        page.wait_for_selector("#rename-folders .mf-item", timeout=10000)
+        assert page.locator("#rename-folders .mf-group[aria-label='Downloads']").count() == 0
+        assert page.locator("#rename-folders .mf-scope-input").count() == 1
+        page.uncheck("#rename-folders .mf-group[aria-label='TV shows'] input")
         page.click("#format-scan button[type=submit]")
         page.wait_for_selector("#format-page:has-text('of 120')", timeout=30000)
         page.click("#format-select")
