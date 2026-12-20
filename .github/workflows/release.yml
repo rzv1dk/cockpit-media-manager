@@ -56,6 +56,7 @@ jobs:
           python3 tests/test_file_dates.py
           python3 tests/test_added_rename.py
           python3 tests/test_added_audio.py
+          python3 tests/test_added_encode.py
           python3 tests/test_youtube.py
           python3 tests/test_install.py
           cmp VERSION payload/VERSION  # the version, in one place for the Overview's check and in the release archive
