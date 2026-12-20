@@ -551,7 +551,7 @@
 .mf-picker { display: grid; gap: 0.6rem; }
 .mf-group { display: grid; gap: 0.25rem; }
 .mf-group-head { font-weight: 600; font-size: 0.85rem; color: var(--storage-muted); text-transform: none; }
-.mf-item { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; font-weight: normal; }
+.mf-item { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-weight: normal; }
 .mf-item input { margin: 0; }
 .mf-name { font-weight: 500; }
 .mf-path { color: var(--storage-muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
@@ -568,3 +568,6 @@
 #emby-unused h3 { font-size: 0.95rem; margin: 1rem 0 0.4rem; }
 .mm-folder-table td.mono { white-space: normal; }
 .mf-emby-name { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+/* Page styles give every input a tall box; the picker's tick boxes stay tick-box sized and in line. */
+.media-manager main .mf-item input { width: auto; min-height: 0; height: auto; padding: 0; margin: 0; flex: none; align-self: center; }
+.mf-scope { max-width: 48rem; }
