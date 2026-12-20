@@ -32,10 +32,7 @@ import site_config
 STATE = Path.home() / ".local/state/cockpit-media-rename"
 SETTINGS = STATE / "formats.json"
 PREVIEW = STATE / "preview.json"
-DEFAULTS = {
-    "movies": "{title} ({year}) - {technical}",
-    "tvshows": "{show} ({year}) - {episodeCode} - {episodeTitle} - {technical}",
-}
+DEFAULTS = rename_options.TEMPLATES
 TECHNICAL = set(rename_tags.FIELDS)
 COMMON = TECHNICAL | {"year"}
 FIELDS = {
@@ -77,8 +74,9 @@ def fields(template, kind):
         if re.search(r'[/\\:*?"<>|\x00-\x1f]', literal):
             raise ValueError("Use a filename format without directory separators or reserved characters.")
         if field is not None:
-            if field not in FIELDS[kind] or spec or conversion:
+            if field not in FIELDS[kind] or conversion or (spec and field not in TECHNICAL):
                 raise ValueError(f"Unsupported format field: {{{field}}}.")
+            rename_tags.check(field, spec)
             tokens.add(field)
     required = {"title"} if kind == "movies" else {"show"}
     if not required <= tokens or (kind == "tvshows" and
@@ -108,11 +106,22 @@ def validate_source(source, root):
         raise ValueError("Samples and extras need separate review.")
 
 
-def strip_tag(text, options):
-    """text without a technical tag at its end, in the default shape or the shape options build."""
-    head, _, tail = text.rpartition(" - ")
-    if head and (naming.DEFAULT_TAG.fullmatch(tail) or rename_tags.matches(tail, options["technical"])):
+def technical_end(template):
+    """A regular expression for what template puts after the episode title (its technical fields
+    and the text around them), or None when it puts no technical fields there."""
+    piece = rename_tags.tail(template or "", {"episodeTitle"})
+    return rename_tags.pattern(piece) if piece else None
+
+
+def strip_tag(text, template=None):
+    """text without the technical details at its end: the earlier default tag, or what template
+    puts after the episode title (so they aren't read back as part of the episode title)."""
+    head, _, last = text.rpartition(" - ")
+    if head and naming.DEFAULT_TAG.fullmatch(last):
         return head
+    end = technical_end(template)
+    if end and (match := re.fullmatch(f"(.+?){end}", text)):
+        return match[1]
     return text
 
 
@@ -121,8 +130,7 @@ def emby_clean(text):
     return " ".join(text.split()).rstrip(".")
 
 
-def metadata(source, kind, emby_name, options=None):
-    options = rename_options.defaults() if options is None else options
+def metadata(source, kind, emby_name, template=None):
     if kind == "movies":
         candidate = emby_name
         if not candidate:
@@ -146,7 +154,7 @@ def metadata(source, kind, emby_name, options=None):
             code = f"S{int(number[1]):02d}E{int(number[2]):02d}"
             if number[3]:
                 code += f"-E{int(number[3]):02d}"
-            tail = re.fullmatch(r"\s+-\s+(.+)", strip_tag(source.stem[number.end():], options))
+            tail = re.fullmatch(r"\s+-\s+(.+)", strip_tag(source.stem[number.end():], template))
             return {"show": show[1], "year": show[2],
                     "episodeCode": code, "season": f"{int(number[1]):02d}", "episode": f"{int(number[2]):02d}",
                     "episodeTitle": tail[1] if tail else None}
@@ -174,8 +182,8 @@ def group(source, root, kind, template, values, ownership=None, probe=None, opti
         raise ValueError("Use {episodeCode} to preserve both episode numbers in a multi-episode file.")
     before = naming.file_fingerprint(source)
     if tokens & TECHNICAL:
-        _, technical = rename_tags.tag(source, before[2], probe or ffprobe(), options["technical"])
-        values = {**values, **technical}
+        # FFprobe runs only for templates that use technical fields.
+        values = {**values, **rename_tags.read(source, before[2], probe or ffprobe())}
     if any(not values.get(field) for field in tokens):
         raise ValueError("A metadata field required by this format could not be verified.")
     if before != naming.file_fingerprint(source):
@@ -183,7 +191,7 @@ def group(source, root, kind, template, values, ownership=None, probe=None, opti
     def clean(text):
         return rename_chars.clean(text, options["characters"])
 
-    name = clean(template.format_map(values))
+    name = clean(rename_tags.render(template, values))
     if not name or name.startswith("."):
         raise ValueError("The format produced an empty or hidden filename.")
     folder = rename_folders.target_folder(source, root, kind, values, options["folders"], clean)
@@ -255,11 +263,12 @@ def scan(request):
         wanted = {source for _, _, videos, _ in inventories for source in videos}
         emit({"progress": "Loading matching titles and episode details from Emby…"})
         mappings = [(Path(local), Path(remote)) for remote, local in naming.PATH_MAP]
+        tv_end = technical_end(templates["tvshows"])
         try:
             names = naming.emby_names(list(naming.emby_items(config["embyUrl"], token)), wanted, mappings,
                                       clean=emby_clean,
                                       is_tag=lambda tail: bool(naming.DEFAULT_TAG.fullmatch(tail)
-                                                               or rename_tags.matches(tail, options["technical"])))
+                                                               or (tv_end and re.fullmatch(tv_end, " - " + tail))))
         except (OSError, RuntimeError, ValueError):
             raise ValueError("Could not read Emby metadata. Check the Emby connection in Settings.") from None
     # Look FFprobe up once, and stop with a clear message rather than skipping every video.
@@ -273,7 +282,7 @@ def scan(request):
             if checked == 1 or checked % 10 == 0:
                 emit({"progress": f"Checking {checked:,} of {total:,} videos · {len(candidates):,} proposed changes"})
             try:
-                values = metadata(source, kind, names.get(source), options)
+                values = metadata(source, kind, names.get(source), templates[kind])
                 moves = group(source, root, kind, templates[kind], values, ownership, probe, options)
                 if moves:
                     candidates.append({"source": str(source), "root": str(root), "kind": kind,
@@ -541,7 +550,8 @@ def main(request):
             options = rename_options.validate(saved.get("options"))
         except ValueError:
             options = rename_options.defaults()
-        return {"formats": saved.get("formats", DEFAULTS), "options": options, "emby": bool(saved.get("embyKey")),
+        return {"formats": rename_options.templates(saved.get("formats"), saved.get("options")), "options": options,
+                "emby": bool(saved.get("embyKey")),
                 "libraries": [{"path": str(folder), "kind": kind, "name": name, "available": site_config.available(folder)}
                               for folder, kind, name in site_config.LIBRARIES]}
     if action in {"emby-settings", "emby-test", "emby-save", "emby-libraries"}:

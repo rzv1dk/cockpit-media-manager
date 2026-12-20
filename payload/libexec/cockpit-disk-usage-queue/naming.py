@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+from string import Formatter
 import subprocess
 import sys
 
@@ -64,10 +65,21 @@ def plan(source, title):
     if source in ambiguous:
         raise ValueError("A sidecar may belong to more than one video version.")
     before = naming.file_fingerprint(source)
-    tag, _ = rename_tags.tag(source, before[2], ffprobe(), options["technical"])
+    # The technical part the Rename page's template puts after the title (for example
+    # " - [{resolution}-{videoCodec:hdr}-{audioCodec}-{bitrate}]"); FFprobe runs only if it has one.
+    templates = rename_options.templates()
+    technical = (rename_tags.tail(templates["tvshows"], {"episodeTitle"}) if episode
+                 else rename_tags.tail(templates["movies"], {"title", "year"}))
+    stem = clean
+    if technical:
+        fields = rename_tags.read(source, before[2], ffprobe())
+        if any(not fields.get(f"{field}:{style}" if style else field)
+               for _, field, style, _ in Formatter().parse(technical) if field):
+            raise ValueError("A technical detail in the format could not be read from this file.")
+        stem = rename_chars.clean(clean + rename_tags.render(technical, fields), options["characters"])
     if before != naming.file_fingerprint(source):
         raise ValueError("File changed while reading media metadata.")
-    stem = rename_chars.fit(f"{clean} - {tag}", source.suffix, os.pathconf(directory, "PC_NAME_MAX"),
+    stem = rename_chars.fit(stem, source.suffix, os.pathconf(directory, "PC_NAME_MAX"),
                             options["characters"])
     target = directory / f"{stem}{source.suffix}"
     moves = [naming.Move(source, target, before)] if source != target else []
