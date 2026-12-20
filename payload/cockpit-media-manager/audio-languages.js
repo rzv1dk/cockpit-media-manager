@@ -202,10 +202,7 @@ audioFolderPicker.ready.then(() => { audioPickerReady = true; updateAudioControl
 
 // Earlier versions saved the search folders with the language. Folders that are folders in Settings are
 // ticked in the picker once; after that the picker's own memory is used and the saved list is cleared.
-const audioPickerMemory = "media-manager.folders.audio-languages";
-function audioPickerRemembers() {
-    try { return window.localStorage.getItem(audioPickerMemory) !== null } catch { return true }
-}
+const audioPickerRemembers = () => audioFolderPicker.remembers();
 
 async function adoptSavedFolders(saved) {
     if (!saved.length) return;
@@ -215,9 +212,7 @@ async function adoptSavedFolders(saved) {
         const offered = new Set(audioFolderPicker.folders().filter(folder => folder.available).map(folder => folder.path));
         const matching = saved.filter(path => offered.has(path));
         if (matching.length) {
-            audioFolderPicker.select(matching);
-            // Kept (and ticked again next time) until the picker remembers a choice of its own.
-            keepSaved = !audioPickerRemembers();
+            audioFolderPicker.select(matching, { remember: true });
         }
     }
     if (!keepSaved) await saveAudioSettings();

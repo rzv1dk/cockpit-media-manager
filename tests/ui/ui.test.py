@@ -548,7 +548,7 @@ with tempfile.TemporaryDirectory() as folder:
         if os.environ.get("UI_SHOTS"):
             page.locator("#libraries-panel").screenshot(path=f"{os.environ['UI_SHOTS']}/media-settings-emby.png")
         # A page's picker shows the same folders, Emby's marked, and keeps them in step with Emby.
-        FakeEmby.libraries[2:3] = []
+        FakeEmby.libraries[1:2] = []  # Home is gone from Emby; Kids now uses its folder
         FakeEmby.libraries.append({"Name": "Kids", "CollectionType": "movies", "ItemId": "kids1",
                                    "Locations": [str(media / "Home Videos")]})
         page.evaluate("sessionStorage.removeItem('media-manager.emby-sync')")

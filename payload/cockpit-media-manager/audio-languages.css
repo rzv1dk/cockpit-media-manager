@@ -20,8 +20,6 @@
 #audio-folders { margin-bottom: 14px; }
 /* The shared picker inside .audio-panel: keep its checkboxes in line with their names and its
    "Limit to a folder" box as wide as its row (the panel's input width is meant for the form below). */
-#audio-folders .mf-item { align-items: center; }
-#audio-folders .mf-item input { min-height: auto; }
 #audio-folders .mf-scope input { width: 100%; }
 #audio-job-progress { width: min(100%, 24rem); }
 #audio-job-results, #audio-history-list { overflow-wrap: anywhere; }

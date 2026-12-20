@@ -17,7 +17,7 @@
    picker.paths()    -> chosen folder paths, in list order
    picker.chosen()   -> [{ name, type: "movies" | "tvshows" | "downloads", path, source }]
    picker.scope()    -> the folder to limit to, or ""
-   picker.setScope(path), picker.select(paths), picker.disable(true | false)
+   picker.setScope(path), picker.select(paths, { remember }), picker.remembers(), picker.disable(true | false)
 */
 window.MediaFolders = (() => {
     const TOOL = ["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager"];
@@ -284,7 +284,9 @@ window.MediaFolders = (() => {
             folders: () => offered(),
             scope: () => scope,
             setScope(path) { scope = path || ""; scopeInput.value = scope; },
-            select(paths) { chosen = new Set(paths); fresh = false; redraw(); },
+            // remember: true keeps the choice for next time; a deep link's one-visit choice doesn't.
+            select(paths, { remember: keep = false } = {}) { chosen = new Set(paths); fresh = false; if (keep) remember(); redraw(); },
+            remembers() { try { return window.localStorage.getItem(storage) !== null } catch { return true } },
             disable(value) { disabled = Boolean(value); redraw(false); },
         };
         pickers.add(api);

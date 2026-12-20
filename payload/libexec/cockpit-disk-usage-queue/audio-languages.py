@@ -60,7 +60,8 @@ def configuration():
         libraries.append({"name": "Downloads" if len(site_config.DOWNLOADS) == 1 else f"Downloads {index}",
                           "path": str(folder)})
     return {"libraries": [row for row in libraries if site_config.available(row["path"])],
-            "excluded": [str(p) for p in site_config.EXCLUDED],
+            # Re-encoded copies are never changed here either, even when that folder is inside a library.
+            "excluded": [str(p) for p in site_config.EXCLUDED] + ([str(site_config.ENCODED)] if site_config.ENCODED else []),
             "torrent": [str(p) for p in site_config.DOWNLOADS]}
 
 

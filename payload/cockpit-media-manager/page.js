@@ -5,7 +5,6 @@ const form = document.getElementById("scan-form");
 const paths = document.getElementById("paths");
 const encodeFolders = document.getElementById("encode-folders");
 const folderPicker = encodeFolders ? MediaFolders.picker(encodeFolders, { key: "encode", downloads: true, scope: true }) : null;
-const PICKER_CHOICE = "media-manager.folders.encode";  // where the picker keeps this browser's choice
 let pickerReady = false;
 let savedPaths = null;
 const limit = document.getElementById("limit");
@@ -278,7 +277,7 @@ function pickedFolders(currentView) {
             if (!available.length) {
                 return { problem: "No downloads folder is set up or available. Add one in Settings." };
             }
-            folderPicker.select([...folderPicker.paths(), ...available.map(folder => folder.path)]);
+            folderPicker.select([...folderPicker.paths(), ...available.map(folder => folder.path)], { remember: true });
             return { folders: available.map(folder => folder.path) };
         }
         return { folders: ticked.map(folder => folder.path) };
@@ -297,9 +296,7 @@ function containingFolder(path) {
 // the picker, the saved paths that are configured folders are ticked; any others are ignored.
 function useSavedFolders(saved) {
     savedPaths = Array.isArray(saved) ? saved : null;
-    let remembered = true;
-    try { remembered = window.localStorage.getItem(PICKER_CHOICE) !== null } catch { /* storage unavailable */ }
-    if (!savedPaths || remembered) {
+    if (!savedPaths || folderPicker.remembers()) {
         return;
     }
     const trim = path => String(path).length > 1 ? String(path).replace(/\/+$/, "") : String(path);
@@ -307,7 +304,7 @@ function useSavedFolders(saved) {
     const matching = folderPicker.folders().filter(folder => folder.available && wanted.has(trim(folder.path)))
         .map(folder => folder.path);
     if (matching.length) {
-        folderPicker.select(matching);
+        folderPicker.select(matching, { remember: true });
     }
 }
 
