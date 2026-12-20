@@ -373,14 +373,18 @@ except ValueError as error:
     LOAD_ERROR = str(error)
 
 
+def _require_root(message):
+    if os.geteuid() != 0:
+        raise ValueError(message)
+
+
 def cli(args, stdin):
     """One command (see the module note); returns its result or raises ValueError."""
     if args == ["--show"]:
         result = describe(CONFIG_DATA)
         result["error"] = LOAD_ERROR
     elif args == ["--write"]:
-        if os.geteuid() != 0:
-            raise ValueError("Saving library settings requires administrative access.")
+        _require_root("Saving library settings requires administrative access.")
         result = describe(write(json.loads(stdin.readline(1024 * 1024)), CONFIG))
     elif len(args) == 2 and args[0] == "--list":
         result = list_folders(args[1])
@@ -406,8 +410,7 @@ def cli(args, stdin):
                 merged, report = emby_merge(CONFIG_DATA, request.get("libraries"))
                 changed = merged != CONFIG_DATA
                 if changed:
-                    if os.geteuid() != 0:
-                        raise ValueError("Updating libraries from Emby requires administrative access.")
+                    _require_root("Updating libraries from Emby requires administrative access.")
                     merged = write(merged, CONFIG)
                 result = {**describe(merged), "changed": changed, "report": report}
     elif args == ["--exists"]:
