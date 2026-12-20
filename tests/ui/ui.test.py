@@ -239,6 +239,19 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.locator("#movie-example").inner_text().endswith("5.1.mkv"), page.locator("#movie-example").inner_text()
         page.fill("#tv-format", "{show} {nope}")
         assert "Not a TV field: {nope}" in page.locator("#tv-example").inner_text()
+        # Added: the same five choices on every scan page, Everything first; Rename keeps the choice.
+        added_options = ["Everything", "Last 7 days", "Last 30 days", "Last 90 days", "Last year"]
+        assert page.locator("#rename-added option").all_inner_texts() == added_options
+        page.select_option("#rename-added", "30")
+        page.reload()
+        page.wait_for_function("document.querySelector('#movie-example').textContent.startsWith('Example: ')", timeout=10000)
+        assert page.input_value("#rename-added") == "30"
+        page.select_option("#rename-added", "")
+        for name, select in (("encode", "#added"), ("tree-size", "#ts-added"),
+                             ("audio-languages", "select[name=added]"), ("deduplication", "#dedup-added")):
+            page.goto(f"{url}/{name}.html")
+            page.wait_for_selector(select, state="attached", timeout=10000)
+            assert page.locator(f"{select} option").all_inner_texts() == added_options, name
         # Keep logs and Clear logs: the shared control, answered by the real entry point.
         page.goto(f"{url}/logs.html")
         page.wait_for_selector(".ck-logs >> text=records kept", timeout=10000)
@@ -327,6 +340,12 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_selector("#ts-crumbs button[aria-current][title$='/Movies']", timeout=10000)
         page.locator("#ts-chart circle.centre").click()  # the top folder has no parent: stays put
         assert page.locator("#ts-crumbs button").count() == 1
+        page.select_option("#ts-added", "7")
+        page.wait_for_function("!document.querySelector('#ts-added').disabled", timeout=15000)
+        page.reload()
+        page.wait_for_function("!document.querySelector('#ts-scan').disabled", timeout=10000)
+        assert page.input_value("#ts-added") == "7"
+        page.select_option("#ts-added", "")
         # TV Shows: a watched show is listed; without saved connections the page says so and
         # Episodes reports it instead of failing.
         tv_state = home / ".local/state/cockpit-media-tvshows"
