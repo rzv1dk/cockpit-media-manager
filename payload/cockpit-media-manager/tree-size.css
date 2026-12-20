@@ -52,3 +52,8 @@
 .ts-added { display: inline-flex; gap: 6px; align-items: center; color: var(--storage-muted); }
 .ts-toolbar .ts-added select { min-width: 0; }
 .ts-summary { margin: 0 0 12px; font-size: 14px; }
+/* The shared folder picker sits in the toolbar row: its select joins the row, its notes go on a line below. */
+.ts-folders, .ts-folders .mf-picker { display: contents; }
+.ts-toolbar .ts-folders .mf-select { width: auto; min-width: 260px; max-width: 100%; }
+.ts-folders p { flex-basis: 100%; order: 10; margin: 0; }
+.ts-folders p.mm-banner { order: -1; }

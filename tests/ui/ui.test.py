@@ -294,6 +294,9 @@ with tempfile.TemporaryDirectory() as folder:
             page.locator("#queue").screenshot(path=f"{os.environ['UI_SHOTS']}/media-qb-queue.png")
         page.goto(f"{url}/tree-size.html")
         page.wait_for_function("document.querySelector('#ts-scan') && !document.querySelector('#ts-scan').disabled", timeout=10000)
+        # The shared picker, choosing one folder: libraries and downloads, the first library by default.
+        assert page.input_value("#ts-folders select") == str(media / "Movies")
+        assert page.locator("#ts-folders optgroup").evaluate_all("gs => gs.map(g => g.label)") == ["Movies", "TV shows", "Downloads"]
         page.click("#ts-scan")
         page.wait_for_selector("#ts-chart path", timeout=15000)
         assert page.locator("#ts-rows tr.folder").count() == 1, "Movies holds one film folder"
@@ -312,7 +315,9 @@ with tempfile.TemporaryDirectory() as folder:
         # The pages open with that folder: Deduplication scans it, Encode scans it once without saving.
         page.goto(f"{url}/deduplication.html#/?folder={quote(arrival, safe="()!*'")}")
         page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
-        assert page.locator("input[name=root]:checked").evaluate_all("els => els.map(e => e.value)") == [arrival]
+        # Limited to that folder for this visit: its library is ticked and the folder is the limit.
+        assert page.locator("#dedup-folders .mf-item:has(input:checked) .mf-path").all_inner_texts() == [str(media / "Movies")]
+        assert page.input_value("#dedup-folders .mf-scope-input") == arrival
         page.goto(f"{url}/encode.html#/?folder={quote(arrival, safe="()!*'")}")
         page.wait_for_selector("#scan-note:not([hidden])", timeout=10000)
         assert page.input_value("#paths") == arrival
@@ -500,6 +505,12 @@ with tempfile.TemporaryDirectory() as folder:
         (rename_state / "formats.json").unlink()
         page.goto(f"{url}/deduplication.html")
         page.wait_for_load_state("networkidle")
+        # The shared picker: libraries ticked, downloads offered unticked, and no folder limit without Tree Size.
+        page.wait_for_selector("#dedup-folders .mf-item", timeout=10000)
+        assert page.locator("#dedup-folders .mf-item:has(input:checked) .mf-path").all_inner_texts() == [
+            str(media / "Movies"), str(media / "TV Shows")]
+        assert page.locator("#dedup-folders .mf-item:has-text('Downloads') input").is_checked() is False
+        assert page.locator("#dedup-folders .mf-scope-input").count() == 0
         page.select_option("#min-size", "1")  # the sample files are tiny
         page.click("#start")
         page.wait_for_selector("text=Arrival (2016) copy.mkv", timeout=15000)
