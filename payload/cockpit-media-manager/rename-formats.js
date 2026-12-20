@@ -244,11 +244,101 @@ field("format-settings").addEventListener("submit", async event => {
         controls();
     }
 });
-for (const input of [movieFormat, tvFormat]) input.addEventListener("input", () => {
-    invalidate();
-    field("format-status").textContent = "Format edited. Save to keep it for next time.";
-    scanStatus.textContent = "";
-});
+// Template fields: chips insert a field at the cursor, and each format shows an example name.
+// The technical fields mirror rename_tags.py: a style after the colon changes how one shows.
+const FIELD_GROUPS = [
+    { label: "Movies", kinds: ["movies"], fields: [["title", "Example Film"], ["year", "2001"]] },
+    { label: "TV shows", kinds: ["tvshows"], fields: [["show", "Example Show"], ["year", "2020"], ["episodeCode", "S01E02"],
+        ["episodeTitle", "Pilot"], ["season", "01"], ["episode", "02"]] },
+    { label: "Technical details", kinds: ["movies", "tvshows"], fields: [
+        ["resolution", "2160p"], ["resolution:4K", "4K"], ["hdr", "HDR10", "HDR10, HDR10+, DV, HLG or SDR"],
+        ["videoCodec", "HEVC"], ["videoCodec:hdr", "HEVC HDR", "adds HDR or HLG for HDR files"],
+        ["audioCodec", "EAC3"], ["audioCodec:detail", "EAC3 Atmos", "also DTS-HD MA, DTS-X, TrueHD Atmos"],
+        ["audioChannels", "5.1"], ["bitrate", "18.2Mbps"], ["bitrate:kbps", "18200kbps"]] },
+];
+const SAMPLE = {
+    movies: Object.fromEntries([...FIELD_GROUPS[0].fields, ...FIELD_GROUPS[2].fields]),
+    tvshows: Object.fromEntries([...FIELD_GROUPS[1].fields, ...FIELD_GROUPS[2].fields]),
+};
+let lastFormat = movieFormat;
+
+// The example name for a format, or a note naming a field it doesn't know.
+function exampleName(template, kind) {
+    let out = "";
+    const unknown = [];
+    const pattern = /\{\{|\}\}|\{([^{}]*)\}|[{}]/g;
+    let at = 0;
+    for (const match of template.matchAll(pattern)) {
+        out += template.slice(at, match.index);
+        at = match.index + match[0].length;
+        if (match[0] === "{{") out += "{";
+        else if (match[0] === "}}") out += "}";
+        else if (match[1] !== undefined && SAMPLE[kind][match[1]] !== undefined) out += SAMPLE[kind][match[1]];
+        else unknown.push(match[0]);
+    }
+    out += template.slice(at);
+    return unknown.length ? `Not a ${kind === "movies" ? "movie" : "TV"} field: ${unknown.join(", ")}` : `Example: ${out}.mkv`;
+}
+
+function showExamples() {
+    field("movie-example").textContent = exampleName(movieFormat.value, "movies");
+    field("tv-example").textContent = exampleName(tvFormat.value, "tvshows");
+}
+
+function insertField(name) {
+    const input = lastFormat;
+    const text = `{${name}}`;
+    const start = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? start;
+    input.setRangeText(text, start, end, "end");
+    input.focus();
+    input.dispatchEvent(new Event("input"));
+}
+
+(() => {
+    const box = field("format-fields");
+    for (const group of FIELD_GROUPS) {
+        const row = document.createElement("div");
+        row.className = "format-field-group";
+        const label = document.createElement("span");
+        label.className = "format-field-label";
+        label.textContent = group.label;
+        const chips = document.createElement("div");
+        chips.className = "format-field-chips";
+        row.append(label, chips);
+        for (const [name, sample, hint] of group.fields) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "field-chip";
+            chip.textContent = `{${name}}`;
+            chip.title = `${sample}${hint ? ` (${hint})` : ""}`;
+            chip.setAttribute("aria-label", `Insert {${name}}, for example ${sample}`);
+            chip.dataset.kinds = group.kinds.join(" ");
+            chip.addEventListener("mousedown", event => event.preventDefault());
+            chip.addEventListener("click", () => insertField(name));
+            chips.append(chip);
+        }
+        box.append(row);
+    }
+})();
+
+// Fields that don't belong to the format being edited are greyed out.
+function markFields() {
+    const kind = lastFormat === movieFormat ? "movies" : "tvshows";
+    for (const chip of field("format-fields").querySelectorAll(".field-chip")) {
+        chip.disabled = !chip.dataset.kinds.split(" ").includes(kind);
+    }
+}
+
+for (const input of [movieFormat, tvFormat]) {
+    input.addEventListener("focus", () => { lastFormat = input; markFields(); });
+    input.addEventListener("input", () => {
+        invalidate();
+        showExamples();
+        field("format-status").textContent = "Format edited. Save to keep it for next time.";
+        scanStatus.textContent = "";
+    });
+}
+markFields();
 
 field("format-scan").addEventListener("submit", async event => {
     event.preventDefault();
@@ -347,6 +437,7 @@ function renderLibraries(libraries) {
         const saved = await call({ action: "settings" });
         movieFormat.value = saved.formats.movies;
         tvFormat.value = saved.formats.tvshows;
+        showExamples();
         RenameOptions.render(saved.options, () => {
             invalidate();
             field("format-status").textContent = "Naming options edited. Save to keep them for next time.";

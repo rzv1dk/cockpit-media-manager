@@ -224,6 +224,21 @@ with tempfile.TemporaryDirectory() as folder:
                     """want => document.body.innerText.includes(want) ||
                         [...document.querySelectorAll("input")].some(i => i.value === want)""",
                     arg=str(media / "Movies"), timeout=10000)
+        # Rename formats: field chips insert at the cursor, chips for the other kind are greyed out,
+        # and each format shows an example name; the Technical tag box is gone.
+        page.goto(f"{url}/rename.html")
+        page.wait_for_function("document.querySelector('#movie-example').textContent.startsWith('Example: ')", timeout=10000)
+        assert page.locator("#opt-technical").count() == 0
+        page.focus("#movie-format")
+        page.evaluate("() => { const i = document.querySelector('#movie-format'); i.setSelectionRange(i.value.length, i.value.length); }")
+        assert page.locator(".field-chip:text-is('{show}')").is_disabled()
+        assert page.locator(".field-chip:text-is('{title}')").is_enabled()
+        assert page.evaluate("getComputedStyle(document.querySelector('.field-chip:disabled')).opacity") == "0.4"
+        page.click(".field-chip:text-is('{audioChannels}')")
+        assert page.input_value("#movie-format").endswith("{audioChannels}")
+        assert page.locator("#movie-example").inner_text().endswith("5.1.mkv"), page.locator("#movie-example").inner_text()
+        page.fill("#tv-format", "{show} {nope}")
+        assert "Not a TV field: {nope}" in page.locator("#tv-example").inner_text()
         # Keep logs and Clear logs: the shared control, answered by the real entry point.
         page.goto(f"{url}/logs.html")
         page.wait_for_selector(".ck-logs >> text=records kept", timeout=10000)

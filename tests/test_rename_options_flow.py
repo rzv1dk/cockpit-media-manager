@@ -3,6 +3,7 @@
 the character rules clean the finished name, and a custom technical tag at the end of an earlier
 name is recognised, so it isn't read back as part of an episode title."""
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -18,12 +19,13 @@ rf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rf)
 
 options = rename_options.defaults()
-custom = rename_options.validate({"technical": {"parts": ["resolution", "videoCodec"], "brackets": "()", "separator": " "}})
+default = rename_options.TEMPLATES["tvshows"]
+custom = "{show} ({year}) - {episodeCode} - {episodeTitle} - ({resolution} {videoCodec})"
 
-# A tag in the default shape, and in the custom shape, is taken off the end of an episode title.
-assert rf.strip_tag("Pilot - [1080p-AVC-AAC-1.4Mbps]", options) == "Pilot"
+# Technical details in the default shape, and in the template's own shape, are taken off the end of an episode title.
+assert rf.strip_tag("Pilot - [1080p-AVC-AAC-1.4Mbps]", default) == "Pilot"
 assert rf.strip_tag("Pilot - (1080p HEVC)", custom) == "Pilot"
-assert rf.strip_tag("Pilot - (1080p HEVC)", options) == "Pilot - (1080p HEVC)", "the default options don't know the custom shape"
+assert rf.strip_tag("Pilot - (1080p HEVC)", default) == "Pilot - (1080p HEVC)", "the default template doesn't make that shape"
 assert rf.strip_tag("Part One - Part Two", custom) == "Part One - Part Two"
 
 # Emby titles: the default keeps today's cleaning; the Rename page keeps characters for the character rules.
@@ -38,7 +40,8 @@ assert naming.identity(episode, shows, rf.emby_clean) == "Show: The Return (2020
 # Emby sometimes names an episode after its file: the tag is recognised in either shape.
 named = {**episode, "Name": "Show - The Return (2020) - S01E02 - Pilot - (1080p HEVC)"}
 assert naming.identity(named, shows) is None, "the default tag shape doesn't match a custom tag"
-matcher = lambda tail: bool(naming.DEFAULT_TAG.fullmatch(tail) or rf.rename_tags.matches(tail, custom["technical"]))  # noqa: E731
+end = rf.technical_end(custom)
+matcher = lambda tail: bool(naming.DEFAULT_TAG.fullmatch(tail) or re.fullmatch(end, " - " + tail))  # noqa: E731
 assert naming.identity(named, shows, None, matcher) == "Show - The Return (2020) - S01E02 - Pilot"
 
 # The character rules then decide what a colon becomes in the finished name.

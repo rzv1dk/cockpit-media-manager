@@ -39,6 +39,7 @@ jobs:
           python3 tests/test_library_rules.py
           python3 tests/test_rename_undo.py
           python3 tests/test_rename_tags.py
+          python3 tests/test_rename_fields_flow.py
           python3 tests/test_rename_chars.py
           python3 tests/test_rename_subtitles.py
           python3 tests/test_rename_folders.py

@@ -226,7 +226,7 @@
 }
 .media-service section :is(button, .button):not(.sort) { border-color: var(--storage-line); }
 /* Buttons as in the shared kit: outlined; primary filled blue; Remove and Delete red text; hover outlines in colour. */
-.media-manager main :is(button, .button):not(.sort, .ck-tile) { font-weight: 400; background: var(--storage-panel); color: var(--storage-text); border: 1px solid var(--storage-line); padding: 0 12px; }
+.media-manager main :is(button, .button):not(.sort, .ck-tile, .field-chip) { font-weight: 400; background: var(--storage-panel); color: var(--storage-text); border: 1px solid var(--storage-line); padding: 0 12px; }
 .media-manager main :is(button, .button):disabled { opacity: .5; }
 .media-manager main :is(button.remove-torrent, button.danger, .button.danger) { color: var(--storage-remove); }
 .media-manager :is(button.primary, #search-button, #save-settings, #save-connection, #add-button) {
@@ -280,7 +280,20 @@
 #connection-result:empty { display: none; }
 #format-settings label { margin-top: 8px; }
 #format-settings input { width: min(100%, 50rem); }
+#format-settings :is(#movie-format, #tv-format) { width: 100%; }
 #format-settings input[type=checkbox], #format-settings input[type=radio] { width: auto; min-height: auto; }
+#format-settings .format-example { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.format-fields { display: grid; gap: 8px; margin: 12px 0 4px; }
+.format-field-group { display: grid; grid-template-columns: 13rem 1fr; align-items: start; gap: 6px 10px; }
+.format-field-label { padding-top: 6px; font-size: 12px; color: var(--storage-muted, #6a6e73); }
+.format-field-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 720px) { .format-field-group { grid-template-columns: 1fr; } }
+.media-manager main button.field-chip {
+    font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 5px 8px; min-height: 0; border-radius: 999px;
+    border: 1px solid var(--storage-line); background: var(--storage-panel); color: var(--storage-text); cursor: pointer;
+}
+.media-manager main button.field-chip:enabled:hover { border-color: var(--storage-button); color: var(--storage-button-hi); }
+.media-manager main button.field-chip:disabled { opacity: .4; cursor: default; }
 #naming-options select { width: auto; }
 #format-settings details, #format-scan fieldset, #format-results .actions { margin-bottom: 12px; }
 #format-scan label { display: flex; align-items: center; }
