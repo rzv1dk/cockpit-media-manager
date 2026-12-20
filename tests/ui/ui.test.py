@@ -458,6 +458,44 @@ with tempfile.TemporaryDirectory() as folder:
         page.locator("#tv-shows button", has_text="Episodes").click()
         page.wait_for_selector(".tv-episodes-table", timeout=10000)
         page.locator("#tv-episodes").screenshot(path="/tmp/tvshows.png")
+        # Settings: following Emby's libraries. The TV library becomes Emby's (it is at the same
+        # folder), a mixed library needs a type, music isn't offered; custom folders stay.
+        (media / "Home Videos").mkdir()
+        (media / "Home Videos/clip.mkv").write_bytes(b"h")
+        FakeEmby.libraries[0]["Locations"] = [str(media / "TV Shows")]
+        FakeEmby.libraries += [{"Name": "Home", "ItemId": "home1", "Locations": [str(media / "Home Videos")]},
+                               {"Name": "Music", "CollectionType": "music", "ItemId": "mus1", "Locations": ["/music"]}]
+        page.goto(f"{url}/settings.html")
+        page.wait_for_selector("#library-rows tr:has-text('Movies')", timeout=10000)
+        page.check("#emby-follow")
+        page.wait_for_selector("#library-rows tr:has-text('TV Shows') .mm-badge:text-is('Emby')", timeout=10000)
+        assert page.locator("#library-rows tr", has_text="Movies").locator("input").count() == 1, "custom folders stay editable"
+        page.wait_for_selector("#emby-unused-rows tr:has-text('Home')", timeout=10000)
+        assert "Not a movie or TV library" in page.inner_text("#emby-unused-rows tr:has-text('Music')")
+        page.select_option("#emby-unused-rows tr:has-text('Home') select", "movies")
+        page.wait_for_selector("#library-rows tr:has-text('Home') .mm-badge:text-is('Emby')", timeout=10000)
+        page.click("#save-library")
+        page.wait_for_selector("#library-status:has-text('Saved')", timeout=10000)
+        saved = json.loads(config.read_text())
+        assert saved["embyLibraries"] == {"follow": True, "types": {"home1": "movies"}}, saved["embyLibraries"]
+        assert {(item["name"], item.get("source")) for item in saved["libraries"]} == {
+            ("Movies", None), ("TV Shows", "emby"), ("Home", "emby")}, saved["libraries"]
+        if os.environ.get("UI_SHOTS"):
+            page.locator("#libraries-panel").screenshot(path=f"{os.environ['UI_SHOTS']}/media-settings-emby.png")
+        # A page's picker shows the same folders, Emby's marked, and keeps them in step with Emby.
+        FakeEmby.libraries[2:3] = []
+        FakeEmby.libraries.append({"Name": "Kids", "CollectionType": "movies", "ItemId": "kids1",
+                                   "Locations": [str(media / "Home Videos")]})
+        page.evaluate("sessionStorage.removeItem('media-manager.emby-sync')")
+        page.goto(f"{url}/deduplication.html")
+        page.wait_for_selector(".mf-picker .mf-name:text-is('Kids')", timeout=15000)
+        assert page.locator(".mf-picker .mf-item", has_text="Kids").locator(".mm-badge:text-is('Emby')").count() == 1
+        assert "updated from Emby" in page.inner_text(".mf-foot")
+        assert {item["name"] for item in json.loads(config.read_text())["libraries"]} == {"Movies", "TV Shows", "Kids"}
+        # Back to custom folders only, for the rest of the test.
+        config.write_text(json.dumps({**json.loads(config.read_text()), "embyLibraries": {"follow": False, "types": {}},
+                                      "libraries": [{"name": "Movies", "type": "movies", "path": str(media / "Movies")},
+                                                    {"name": "TV Shows", "type": "tvshows", "path": str(media / "TV Shows")}]}))
         emby.shutdown()
         (rename_state / "formats.json").unlink()
         page.goto(f"{url}/deduplication.html")

@@ -60,6 +60,13 @@ with tempfile.TemporaryDirectory() as folder:
     assert [item["name"] for item in again["libraries"]] == ["4K Movies", "Movies 1", "Movies 2"]
     assert site_config.emby_merge(again, emby[:1])[0] == again, "merging is stable"
 
+    # A custom library at exactly an Emby folder (imported earlier) becomes Emby's.
+    imported = {**config, "libraries": [{"name": "Films", "type": "movies", "path": str(base / "media/movies")}]}
+    adopted = site_config.emby_merge(imported, emby[:1])[0]["libraries"]
+    assert [(item["name"], item.get("source")) for item in adopted] == [("Movies 1", "emby"), ("Movies 2", "emby")], adopted
+    skipped = {**imported, "embyLibraries": {"follow": True, "types": {"mov1": "skip"}}}
+    assert site_config.emby_merge(skipped, emby[:1])[0]["libraries"] == imported["libraries"], "left out: the custom one stays"
+
     # A name taken by a custom library gets a number.
     taken = {**config, "libraries": [{"name": "TV Shows", "type": "tvshows", "path": str(base / "custom/4k")}]}
     named = site_config.emby_merge(taken, emby[1:2])[0]["libraries"]

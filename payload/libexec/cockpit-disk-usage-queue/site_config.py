@@ -211,15 +211,24 @@ def _emby_list(value):
 
 def emby_merge(config, emby):
     """config with its Emby libraries replaced by emby (Emby's library list, see _emby_list).
-    Custom libraries are kept, and win over an Emby folder that overlaps them. Returns the
+    Custom libraries are kept, and win over an Emby folder inside or around them; one at exactly
+    an Emby folder becomes Emby's. Returns the
     configuration and a report: one row per Emby folder with its local path and what happened."""
     config = parse(config)
     types = config["embyLibraries"]["types"]
-    custom = [item for item in config["libraries"] if item.get("source") != "emby"]
+    emby = _emby_list(emby)
+    # A custom library at exactly an Emby folder (added by hand or imported earlier) becomes
+    # Emby's, so following Emby doesn't leave every library reported as overlapping.
+    wanted = {to_local(location, config["pathMap"]) for library in emby
+              if types.get(library["id"]) != "skip"
+              and (types.get(library["id"]) in TYPES or library["type"] in TYPES)
+              for location in library["locations"]}
+    custom = [item for item in config["libraries"] if item.get("source") != "emby"
+              and not (item["path"] in wanted and Path(item["path"]).is_dir())]
     taken = [Path(item["path"]) for item in custom] + [Path(p) for p in config["downloads"]]
     names = {item["name"].casefold() for item in custom}
     added, report = [], []
-    for library in _emby_list(emby):
+    for library in emby:
         chosen = types.get(library["id"])
         kind = chosen or (library["type"] if library["type"] in TYPES else None)
         for index, location in enumerate(library["locations"]):

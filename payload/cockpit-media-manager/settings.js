@@ -118,7 +118,7 @@ function renderLibraries() {
             el("option", { value: "movies", text: "Movies" }), el("option", { value: "tvshows", text: "TV shows" }));
         type.value = item.type;
         const name = fromEmby
-            ? el("span", {}, item.name, " ", el("span", { class: "mm-badge", text: "Emby", title: report ? `In Emby as ${report.emby}` : "From Emby" }))
+            ? el("div", { class: "mf-emby-name" }, item.name, el("span", { class: "mm-badge", text: "Emby", title: report ? `In Emby as ${report.emby}` : "From Emby" }))
             : el("input", { value: item.name, maxLength: 60, "aria-label": "Library name", "data-needs-admin": "",
                 oninput: e => { item.name = e.target.value; dirty() } });
         body.append(el("tr", {},
