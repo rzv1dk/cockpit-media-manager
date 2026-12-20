@@ -10,6 +10,7 @@
   <script defer src="cockpit-kit.js"></script>
   <script defer src="plugin-update.js"></script>
   <script defer src="media-nav.js"></script>
+  <script defer src="media-folders.js"></script>
   <script defer src="deduplication.js"></script>
     <link rel="stylesheet" href="cockpit-kit.css">
 </head>
@@ -31,7 +32,7 @@
           <label class="check"><input type="radio" name="mode" value="title"> Same title <span class="help">the same movie or episode in more than one file, for example two qualities</span></label>
         </div>
         <label>Folders</label>
-        <div class="ctl" id="roots"><span class="help">Loading libraries…</span></div>
+        <div class="ctl" id="dedup-folders"></div>
         <label for="min-size">Ignore files under</label>
         <div class="ctl">
           <select id="min-size">
