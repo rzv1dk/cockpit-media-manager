@@ -62,7 +62,17 @@
         <label>Audio language to keep
           <select name="keep"><option value="English" selected>English</option></select>
         </label>
+        <label>Added
+          <select name="added">
+            <option value="all" selected>Everything</option>
+            <option value="7">Last 7 days</option>
+            <option value="30">Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="365">Last year</option>
+          </select>
+        </label>
         <p class="note">A video must have a track tagged with the selected language. The scan does not change files.</p>
+        <p class="note">Added uses the date a video was created on disk, which stays the same when it is renamed or moved; where the disk does not record it, the date it was last modified.</p>
         <p class="note">Scans MKV, MP4, M4V and MOV. Excluded folders, hidden folders and folders marked with .ignore are skipped.</p>
         <div class="actions">
           <button class="primary" type="submit" disabled>Scan selected folders</button>

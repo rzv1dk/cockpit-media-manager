@@ -21,6 +21,7 @@ let currentAudioJob;
 let jobPolling = false;
 const audioJobActive = () => ["queued", "running"].includes(currentAudioJob?.status);
 const audioReady = entry => (entry.torrent ?? "clear") === "clear";
+const audioAddedLabels = { 7: "the last 7 days", 30: "the last 30 days", 90: "the last 90 days", 365: "the last year" };
 
 function audioSize(bytes) {
     const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -118,7 +119,8 @@ function renderAudioPreview() {
         const slash = entry.path.lastIndexOf("/");
         const name = row.insertCell();
         name.textContent = entry.path.slice(slash + 1);
-        addLines(name, [entry.path.slice(0, slash)], "small");
+        addLines(name, [entry.path.slice(0, slash),
+            ...(entry.added ? [`Added ${new Date(entry.added * 1000).toLocaleDateString()}`] : [])], "small");
         addLines(row.insertCell(), entry.removed.map(describeTrack));
         addLines(row.insertCell(), entry.retained.map(track =>
             describeTrack(track) + (track.index === entry.default ? " (new default)" : "")));
@@ -316,7 +318,8 @@ audioPicker.addEventListener("close", () => {
 
 function audioSearchSettings() {
     const values = new FormData(audioForm);
-    return { keep: values.get("keep"), folders: selectedAudioFolders() };
+    const added = values.get("added");
+    return { keep: values.get("keep"), folders: selectedAudioFolders(), added: added === "all" ? "all" : Number(added) };
 }
 
 function renderLibraryConfig(config) {
@@ -373,6 +376,9 @@ async function loadAudioSettings() {
         if (!settings.keepCode) language.add(new Option(settings.keep, settings.keep));
         language.value = settings.keepCode ?? settings.keep;
         audioFolders.value = (settings.folders.length ? settings.folders : settings.roots).join("\n");
+        const added = audioForm.elements.added;
+        added.value = String(settings.added ?? "all");
+        if (!added.value) added.value = "all";
         renderAudioFolders();
     } catch (error) {
         audioStatus.textContent = `Could not load saved search settings: ${error.message}`;
@@ -388,7 +394,7 @@ async function saveAudioFolders() {
     renderAudioPreview();
     try {
         await audioRequest({ action: "save", ...settings });
-        audioStatus.textContent = "Search folders saved.";
+        audioStatus.textContent = "Search settings saved.";
     } catch (error) {
         audioStatus.textContent = error.message;
     } finally {
@@ -428,7 +434,10 @@ audioForm.addEventListener("submit", async event => {
         updateAudioControls();
         audioPreview = await request;
         const tracks = audioPreview.entries.reduce((total, entry) => total + entry.removed.length, 0);
-        audioStatus.textContent = `Scanned ${audioPreview.checked.toLocaleString()} videos. ` +
+        const range = audioAddedLabels[audioPreview.added];
+        const older = audioPreview.older ?? 0;
+        audioStatus.textContent = `Scanned ${audioPreview.checked.toLocaleString()} videos` +
+            (range ? ` added in ${range}, ${older.toLocaleString()} older ${older === 1 ? "file" : "files"} not checked. ` : ". ") +
             `Found ${tracks.toLocaleString()} removable tracks in ${audioPreview.entries.length.toLocaleString()} videos. ` +
             `${audioPreview.errors.toLocaleString()} scan issues.`;
         const skips = audioField("skips");
@@ -446,6 +455,7 @@ audioForm.addEventListener("submit", async event => {
             `${counts.protected} with protected or untagged audio and no safe removal`,
             `${counts.clean} already match`,
             `${audioPreview.errors} scan issues`,
+            ...(range ? [`${older} older ${older === 1 ? "file" : "files"} not checked`] : []),
         ], "li");
         summary.hidden = false;
     } catch (error) {
