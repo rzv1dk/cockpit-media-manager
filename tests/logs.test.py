@@ -102,11 +102,11 @@ with tempfile.TemporaryDirectory() as folder:
     assert listed["recordsHidden"] is False and any(e.get("ref") == ident for e in listed["entries"]), listed
 
     # Background runs come from systemd's own messages (PID 1, with UNIT=). A service's output, which can hold a
-    # YouTube title or a release name, and messages any account writes to the journal, never make an entry.
+    # video title or a release name, and messages any account writes to the journal, never make an entry.
     at = str(int(datetime.datetime.now().timestamp() * 1e6))
     journal = [
-        {"__REALTIME_TIMESTAMP": at, "_PID": "1", "UNIT": "cockpit-media-youtube@pat.service", "JOB_RESULT": "done",
-         "MESSAGE": "Finished cockpit-media-youtube@pat.service - Media Manager YouTube shortcuts for pat."},
+        {"__REALTIME_TIMESTAMP": at, "_PID": "1", "UNIT": "cockpit-media-audio@pat.service", "JOB_RESULT": "done",
+         "MESSAGE": "Finished cockpit-media-audio@pat.service - Media Manager audio language jobs for pat."},
         {"__REALTIME_TIMESTAMP": at, "_PID": "1", "UNIT": "cockpit-media-tvshows@pat.service",
          "MESSAGE": "cockpit-media-tvshows@pat.service: Failed with result 'exit-code'."},
         {"__REALTIME_TIMESTAMP": at, "_PID": "4242", "MESSAGE": "Video title: Failed with result 'everything'"},
@@ -120,5 +120,5 @@ with tempfile.TemporaryDirectory() as folder:
         runs = m.journal_runs(0)
     finally:
         m.subprocess.run = real_run
-    assert [(r["title"], r["level"]) for r in runs] == [("youtube · pat finished", "info"), ("tvshows · pat failed", "error")], runs
+    assert [(r["title"], r["level"]) for r in runs] == [("audio · pat finished", "info"), ("tvshows · pat failed", "error")], runs
 print("Log retention (automatic deletion, Keep logs, Clear logs), change-record user and background run tests passed.")

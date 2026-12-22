@@ -22,8 +22,8 @@ BASE = Path("/opt/cockpit-media-manager")
 ARCHIVE = "cockpit-media-manager.tar.gz"
 LIMIT = 8 * 1024 * 1024
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
-# The exact libexec layout every release has, which installed helpers check. cockpit-disk-usage and
-# cockpit-disk-usage-encoder.py are retired stubs that stay only so this layout holds.
+# The exact libexec layout every release has, which installed helpers check. cockpit-disk-usage,
+# cockpit-disk-usage-encoder.py and cockpit-youtube are retired stubs that stay only so this layout holds.
 HELPERS = {"cockpit-media-manager", "cockpit-disk-usage", "cockpit-disk-usage-actions", "cockpit-disk-usage-encoder.py",
            "cockpit-disk-usage-queue", "cockpit-youtube", "prowlarr-cockpit-reader",
            "qbittorrent-cockpit"}

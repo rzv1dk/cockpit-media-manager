@@ -11,13 +11,12 @@
 # --no-deps     do not install packages with apt
 # --no-services do not install or start the background workers
 # --uninstall   stop the workers and remove the links; releases, settings and media stay
-# --status      show the installed release and the state of the four background units
+# --status      show the installed release and the state of the three background units
 #               for --user (default: the sudo user, else you); needs no sudo
 #
 # The background units, one set per --user:
 #   cockpit-media-encode@NAME.service   encode queue worker
 #   cockpit-media-audio@NAME.service    audio language jobs worker
-#   cockpit-media-youtube@NAME.timer    hourly YouTube shortcuts check
 #   cockpit-media-tvshows@NAME.timer    hourly TV Shows check
 #
 # Each release's files are checked against its SHA256SUMS before anything is installed.
@@ -41,10 +40,27 @@ HELPER="${MM_TEST_HELPER:-$SBIN/$UPDATER}"
 user="${SUDO_USER:-}" version="" from="" deps=1 services=1 uninstall=0 status=0
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
-# The four background units of one user, in the order they are started.
+# The three background units of one user, in the order they are started.
 units_for() {
     printf '%s\n' "cockpit-media-encode@$1.service" "cockpit-media-audio@$1.service" \
-        "cockpit-media-youtube@$1.timer" "cockpit-media-tvshows@$1.timer"
+        "cockpit-media-tvshows@$1.timer"
+}
+# YouTube shortcuts were removed in 2.15.0: stop the timers an older install enabled, for every user, and
+# remove their unit files. The .strm files and each user's saved channel list stay.
+retire_youtube() {
+    set --
+    for path in "$UNITS"/*.wants/cockpit-media-youtube@*.timer; do
+        [ -L "$path" ] || continue
+        name=$(basename "$path")
+        instance=${name#*@}; instance=${instance%.timer}
+        case "$instance" in ""|*[!a-z0-9_-]*) continue ;; esac
+        set -- "$@" "$name"
+    done
+    if [ $# -gt 0 ]; then
+        systemctl_ disable --now "$@" || true
+        say "Stopped the YouTube shortcuts timer, which this release no longer has: $*"
+    fi
+    rm -f "$UNITS/cockpit-media-youtube@.service" "$UNITS/cockpit-media-youtube@.timer"
 }
 
 while [ $# -gt 0 ]; do
@@ -123,10 +139,10 @@ if [ "$status" = 1 ]; then
         printf '  %-40s %-14s %-10s%s\n' "$name" "${enabled:-unknown}" "${active:-unknown}" "$extra"
     done
     if [ "$problems" = 0 ]; then
-        say "All four are enabled and active."
+        say "All three are enabled and active."
         exit 0
     fi
-    say "$problems of the four are not enabled and active. Rerun: sudo sh install.sh --user $user --from FOLDER (or without --from)."
+    say "$problems of the three are not enabled and active. Rerun: sudo sh install.sh --user $user --from FOLDER (or without --from)."
     exit 3
 fi
 
@@ -160,7 +176,7 @@ if [ "$uninstall" = 1 ]; then
         case "$(readlink "$path" 2>/dev/null || true)" in "$BASE"/*) rm -f "$path" ;; esac
     done
     rm -f "$SBIN/$UPDATER"
-    say "Removed the Media Manager links and the encode, audio, YouTube and TV Shows units. Releases in $BASE, settings in $CONFIG and"
+    say "Removed the Media Manager links and the encode, audio and TV Shows units. Releases in $BASE, settings in $CONFIG and"
     say "each user's saved state were kept; delete them yourself if you no longer need them."
     exit 0
 fi
@@ -261,23 +277,6 @@ NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target"
-    unit cockpit-media-youtube@.service "[Unit]
-Description=Media Manager YouTube shortcuts for %i
-
-[Service]
-Type=oneshot
-User=%i
-ExecStart=/usr/bin/python3 $LIBEXEC/cockpit-youtube/youtube.py scheduled
-NoNewPrivileges=yes"
-    unit cockpit-media-youtube@.timer "[Unit]
-Description=Hourly check for Media Manager YouTube shortcuts for %i
-
-[Timer]
-OnCalendar=hourly
-Persistent=true
-
-[Install]
-WantedBy=timers.target"
     unit cockpit-media-tvshows@.service "[Unit]
 Description=Media Manager TV Shows check for %i
 After=network-online.target
@@ -297,16 +296,17 @@ Persistent=true
 
 [Install]
 WantedBy=timers.target"
+    retire_youtube
     systemctl_ daemon-reload
-    # shellcheck disable=SC2046  # four checked unit names, no spaces
+    # shellcheck disable=SC2046  # three checked unit names, no spaces
     systemctl_ enable --now $(units_for "$user")
     systemctl_ restart "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service"
     say "Background units for $user are enabled and running:"
     say "  cockpit-media-encode@$user.service (encode queue), cockpit-media-audio@$user.service (audio languages),"
-    say "  cockpit-media-youtube@$user.timer (YouTube shortcuts, hourly), cockpit-media-tvshows@$user.timer (TV Shows, hourly)."
+    say "  cockpit-media-tvshows@$user.timer (TV Shows, hourly)."
     say "Check them any time with: sh install.sh --status --user $user"
 else
-    say "The background units (encode, audio, YouTube and TV Shows) were not installed or changed (--no-services)."
+    say "The background units (encode, audio and TV Shows) were not installed or changed (--no-services)."
 fi
 
 installed=$("$HELPER" status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("installed") or "")' || true)

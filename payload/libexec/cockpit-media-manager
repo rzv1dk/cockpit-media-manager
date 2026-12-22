@@ -30,7 +30,6 @@ TOOLS = {
     "tree-size": ("cockpit-disk-usage-queue/tree_size.py", ["-I"]),
     "tvshows": ("cockpit-disk-usage-queue/tvshows.py", []),
     "actions": ("cockpit-disk-usage-actions", []),
-    "youtube": ("cockpit-youtube/youtube.py", []),
     "qbittorrent": ("qbittorrent-cockpit", ["-I"]),
     "prowlarr": ("prowlarr-cockpit-reader", ["-I"]),
 }
@@ -49,7 +48,7 @@ def fail(message):
 
 
 def journal_runs(since):
-    """Media Manager's background jobs (encode, audio, YouTube, TV Shows) finishing or failing."""
+    """Media Manager's background jobs (encode, audio, TV Shows) finishing or failing."""
     try:
         out = subprocess.run(["journalctl", "--no-pager", "-o", "json", "-n", "1500", f"--since=@{since}", "-u", "cockpit-media-*",
                               "--output-fields=MESSAGE,UNIT,_PID,JOB_RESULT"], capture_output=True, text=True, timeout=60).stdout
@@ -62,7 +61,7 @@ def journal_runs(since):
         except ValueError:
             continue
         # Only systemd's own job messages: sent by PID 1 (a trusted field the sender can't set) about a unit (UNIT=).
-        # A service's output can hold text from outside (a YouTube title, a release name), and any account can
+        # A service's output can hold text from outside (a video title, a release name), and any account can
         # write to the journal, so nothing else counts as a run finishing or failing.
         unit, message = e.get("UNIT"), e.get("MESSAGE") if isinstance(e.get("MESSAGE"), str) else ""
         if e.get("_PID") != "1" or not isinstance(unit, str) or not re.fullmatch(r"cockpit-media-[A-Za-z0-9@_.:\\-]{1,200}", unit):

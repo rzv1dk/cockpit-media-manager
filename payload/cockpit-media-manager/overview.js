@@ -57,7 +57,7 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 /* The status tiles (the same as every plugin's Overview), filled in as each part loads. */
 const stat = {};
 const sink = () => ({ textContent: "" });  // the summaries the earlier link tiles showed; the status tiles replace them
-const [tvshows, encode, rename, audio, dedupe, treeSize, prowlarr, qbittorrent, youtube, settings] = Array.from({ length: 10 }, sink);
+const [tvshows, encode, rename, audio, dedupe, treeSize, prowlarr, qbittorrent, settings] = Array.from({ length: 9 }, sink);
 const go = route => () => cockpit.jump(route);
 function drawTiles() {
     const lib = stat.libraries, q = stat.queue, tv = stat.tv;
@@ -164,7 +164,6 @@ async function loadConnections() {
     prowlarr.textContent = pr.status === "fulfilled"
         ? (pr.value.server ? `Server: ${host(pr.value.server)}` : "Not set up")
         : "Connection unavailable";
-    youtube.textContent = "Shortcuts for an Emby library";
     stat.qb = qb.status === "fulfilled" ? { configured: !!qb.value.configured, host: qb.value.configured ? host(qb.value.server) : "" } : { error: true };
     stat.pr = pr.status === "fulfilled" ? { configured: !!pr.value.server, host: pr.value.server ? host(pr.value.server) : "" } : { error: true };
     drawTiles();
