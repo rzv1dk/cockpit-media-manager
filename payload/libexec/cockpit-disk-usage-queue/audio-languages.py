@@ -782,7 +782,10 @@ def enqueue(request):
 def run_job(job, codes):
     path = STATE / "job.json"
     cancel = STATE / f"cancel-{job['id']}"
+    done = {outcome["id"] for outcome in job["outcomes"]}  # a batch that is carrying on after an interruption
     for item in job["items"]:
+        if item["id"] in done:
+            continue
         if cancel.exists():
             job["status"] = "cancelled"
             break
@@ -811,10 +814,14 @@ def worker():
             if job and job["status"] in ("queued", "running"):
                 with (STATE / "lock").open("a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
-                    if job["status"] == "running":
+                    if job["status"] == "running" and job.get("resumed", 0) >= 2:
                         job.update(status="interrupted", current="")
                         write_json(STATE / "job.json", job)
                     else:
+                        # Cut short by an update or a restart: carry on with the videos not done yet. Each is checked
+                        # against the scan again before it is touched, so one already replaced is skipped with a reason.
+                        if job["status"] == "running":
+                            job["resumed"] = job.get("resumed", 0) + 1
                         run_job(job, languages())
             time.sleep(2)
 

@@ -36,6 +36,13 @@ class Held(Exception):
     """Quiet hours began, or the library went away, while a file was being checked: nothing is recorded for it."""
 
 
+class Slow(Exception):
+    """A file took too long to read. That says more about the disk than the file, so it isn't called damaged."""
+
+
+SLOW_TRIES = 3  # slow reads in a row before a file is listed, as having errors
+
+
 # ---------- settings and records ----------
 
 def settings():
@@ -59,6 +66,7 @@ def connect():
     db.row_factory = sqlite3.Row
     db.execute("""CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, depth TEXT NOT NULL,
         status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', checked INTEGER NOT NULL, ignored INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE TABLE IF NOT EXISTS slow (path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, tries INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK (id = 1), total INTEGER, left INTEGER, "
                "at INTEGER, note TEXT)")
     return db
@@ -95,7 +103,7 @@ def run(argv, cwd, limit, may_go_on):
                 if time.monotonic() > until:
                     child.kill()
                     child.communicate()
-                    return 1, "", "It took too long to read."
+                    raise Slow() from None
 
 
 def messages(text, path):
@@ -187,6 +195,10 @@ def wanted(db, current, now):
                                                                or site_config.library_of(path) is None)]
     with db:
         db.executemany("DELETE FROM files WHERE path = ?", gone)
+    with db:
+        db.executemany("DELETE FROM slow WHERE path = ?", [(path,) for (path,) in db.execute("SELECT path FROM slow") if path not in seen])
+    slow = {path for (path,) in db.execute("SELECT path FROM slow")}  # these wait until the others are done
+    first.sort(key=lambda video: str(video) in slow)
     return first + [video for _, video in sorted(later, key=lambda item: item[0])], len(seen)
 
 
@@ -216,6 +228,17 @@ def scan(db, current, seconds=RUN_FOR):
             status, detail = examine(video, current["depth"], tools, lambda: not watch.hold(running=False))
             if print_of(video) != mark:
                 continue  # changed meanwhile, so it's checked next time
+        except Slow:
+            # Tried again on later runs. Only a file that is slow every time is listed, and never as damaged.
+            row = db.execute("SELECT fingerprint, tries FROM slow WHERE path = ?", (str(video),)).fetchone()
+            tries = row["tries"] + 1 if row and row["fingerprint"] == mark else 1
+            with db:
+                db.execute("INSERT INTO slow VALUES (?, ?, ?) ON CONFLICT (path) DO UPDATE SET fingerprint = excluded.fingerprint, "
+                           "tries = excluded.tries", (str(video), mark, tries))
+            if tries < SLOW_TRIES:
+                continue
+            status, detail = "errors", (f"It took too long to read, {SLOW_TRIES} times in a row. The disk may be slow or asleep, "
+                                        "or the file may be damaged.")
         except (Held, OSError, ValueError):
             continue
         if status != "ok" and not (library and site_config.available(library[0])):
@@ -225,6 +248,7 @@ def scan(db, current, seconds=RUN_FOR):
                        "DO UPDATE SET ignored = CASE WHEN fingerprint = excluded.fingerprint THEN ignored ELSE 0 END, "
                        "fingerprint = excluded.fingerprint, depth = excluded.depth, status = excluded.status, detail = excluded.detail, "
                        "checked = excluded.checked", (str(video), mark, current["depth"], status, detail, int(time.time())))
+            db.execute("DELETE FROM slow WHERE path = ?", (str(video),))
         done += 1
     left = len(todo) - done
     note(db, "Up to date." if not left else "Continues within the hour.", total, left)
@@ -237,9 +261,13 @@ def scheduled():
         return
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (STATE / "lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        for attempt in range(10):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.3)  # the page looks at this lock for an instant; a run holds it for minutes
+        else:
             return  # the last run is still going
         asked.unlink(missing_ok=True)
         with contextlib.closing(connect()) as db:

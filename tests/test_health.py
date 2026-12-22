@@ -169,6 +169,35 @@ with tempfile.TemporaryDirectory() as folder:
     looked.clear()
     health.scheduled()
     assert looked == [good.name]
+    # A read that takes too long (a sleeping disk) isn't damage: the file is tried again, last, and only listed after
+    # three slow tries, as having errors. One good read clears it.
+    def slow(*args):
+        raise health.Slow()
+    call({"action": "again", "path": str(good)})
+    run, health.run = health.run, slow
+    for tries in (1, 2):
+        health.scheduled()
+        state = call({"action": "status"})
+        assert good.name not in {Path(row["path"]).name for row in state["problems"]}, tries
+    health.scheduled()
+    listed = {Path(row["path"]).name: row for row in call({"action": "status"})["problems"]}
+    assert listed[good.name]["status"] == "errors" and "too long to read, 3 times" in listed[good.name]["detail"], listed[good.name]
+    health.run = run
+    call({"action": "again", "path": str(good)})
+    health.scheduled()
+    assert good.name not in {Path(row["path"]).name for row in call({"action": "status"})["problems"]}
+    with health.connect() as db:
+        assert db.execute("SELECT count(*) FROM slow").fetchone()[0] == 0
+    # The page looks at the run's lock for an instant; a run starting just then waits for it.
+    import fcntl
+    import threading
+    with (health.STATE / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        threading.Timer(0.5, lambda: fcntl.flock(lock, fcntl.LOCK_UN)).start()
+        call({"action": "again", "path": str(good)})
+        looked.clear()
+        health.scheduled()
+    assert looked == [good.name], "the run went ahead once the lock was free"
     # A library that isn't mounted (an empty folder) keeps its records.
     kept = call({"action": "status"})["counts"]
     movies.rename(base / "away")

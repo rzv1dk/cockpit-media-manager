@@ -94,7 +94,7 @@ made["s1:S01E02"], torrents["b"] = {"hash": "b"}, {"progress": 0.5}
 assert alerts.arrived(told, False) == ([], told), "still downloading"
 torrents["b"]["progress"] = 1
 found, more = alerts.arrived(told, False)
-assert found == [{"title": "New: Severance S01E02", "message": "Downloaded:\nSeverance: S01E02"}], found
+assert found == [{"keys": ["s1:S01E02:b"], "title": "New: Severance S01E02", "message": "Downloaded:\nSeverance: S01E02"}], found
 made["s2:S01"], torrents["c"] = {"hash": "c"}, {"progress": 1}
 found, _ = alerts.arrived(told, False)
 assert found[0]["title"] == "2 new downloads for Andor, Severance" and "Andor: S01\nSeverance: S01E02" in found[0]["message"], found
@@ -130,6 +130,21 @@ later = time.time() + 3 * 86400
 torrents["f"], made["s2:S02E02"] = {"progress": 1}, {"hash": "f"}
 assert alerts.collect(now=later) == [], "nor after days without checks"
 
+# More than fit in one run, or a delivery that stops part way: only what was sent is remembered.
+alerts.handle({"action": "save", **alerts.DEFAULTS, "space": False, "episodes": False, "damaged": False})
+answers["indexer"] = [{"id": n, "name": f"Indexer {n}", "enable": True} for n in range(1, 11)]
+answers["indexerstatus"] = [{"indexerId": n, "initialFailure": stamp(-9), "disabledTill": stamp(2)} for n in range(1, 11)]
+prowlarr.load_connection, prowlarr.api_request = lambda path: ("https://x", "k"), lambda server, key, name: answers[name]
+assert len(alerts.collect()) == 10
+alerts.delivered(8)
+assert [a["title"] for a in alerts.collect()] == ["Indexer failing: Indexer 9", "Indexer failing: Indexer 10"]
+alerts.delivered(0)
+assert len(alerts.collect()) == 2, "none sent, so both are still to tell"
+alerts.delivered(2)
+assert alerts.collect() == []
+alerts.delivered()
+alerts.handle({"action": "save", **alerts.DEFAULTS})
+
 # Sending, as root does it: only when notifications are on, cleaned up, and remembered only when delivered.
 sent = base / "sent"
 notify = base / "cockpit-notify"
@@ -150,8 +165,8 @@ alerts.NOTIFY = str(notify)
 steps = []
 
 
-def as_user(user, action):
-    steps.append(action)
+def as_user(user, *action):
+    steps.append(" ".join(action))
     out = [{"title": "--token\x1b[31m odd\nname", "message": "line 1\n\x00line 2"}] + [{"title": f"n{n}", "message": "m"} for n in range(20)]
     return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr="")
 
@@ -167,10 +182,10 @@ try:
     alerts.send("pat")
     raise AssertionError("a failed delivery passed")
 except ValueError:
-    assert steps == ["collect"]
+    assert steps == ["collect", "delivered 0"], "nothing was sent, so nothing is remembered as told"
 state.write_text(json.dumps({"enabled": True, "events": {"media": True}}))
 steps.clear()
-assert alerts.send("pat") == f"{alerts.MAX_ALERTS} sent." and steps == ["collect", "delivered"]
+assert alerts.send("pat") == f"{alerts.MAX_ALERTS} sent. 13 more next time." and steps == ["collect", f"delivered {alerts.MAX_ALERTS}"]
 lines = [json.loads(line) for line in sent.read_text().splitlines()]
 assert len(lines) == alerts.MAX_ALERTS and lines[0][:2] == ["send", "media"] and lines[0][2].startswith("token [31m odd name on "), lines[0]
 assert lines[0][3] == "line 1\n line 2"
