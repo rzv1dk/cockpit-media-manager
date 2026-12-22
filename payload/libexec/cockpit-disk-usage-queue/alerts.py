@@ -97,7 +97,7 @@ def low_space(limit_gb, told):
         if free < limit_gb:
             still.append(key)
             if key not in told:
-                alerts.append({"title": f"Little space left for {few(names, 3)}", "message":
+                alerts.append({"keys": [key], "title": f"Little space left for {few(names, 3)}", "message":
                                f"{free:.1f} GB is free where {few(names)} {'is' if len(names) == 1 else 'are'} kept (alert below {limit_gb} GB)."})
         elif key in told and free < limit_gb * 1.1:
             still.append(key)
@@ -137,7 +137,7 @@ def failing_indexers(hours, told, now):
             continue
         still.append(number)
         if number not in told:
-            alerts.append({"title": f"Indexer failing: {names[number]}", "message":
+            alerts.append({"keys": [number], "title": f"Indexer failing: {names[number]}", "message":
                            f"Prowlarr has not been able to use {names[number]} for {int((now - since) // 3600)} hours and is skipping it in searches."})
     return alerts, still
 
@@ -150,7 +150,7 @@ def arrived(told, first):
         return [], []
     shows = {show["id"]: show["name"] for show in tvshows.watchlist()}
     torrents = tvshows.Services().torrents()
-    new, still = {}, []
+    new, still, fresh = {}, [], []
     for key, entry in made.items():
         mark = f"{key}:{entry.get('hash')}"
         row = torrents.get(entry.get("hash") or "")
@@ -159,12 +159,13 @@ def arrived(told, first):
             if mark not in told and not first:
                 show, _, code = key.partition(":")
                 new.setdefault(shows.get(show, "A show no longer watched"), []).append(code)
+                fresh.append(mark)
     if not new:
         return [], still
     total = sum(map(len, new.values()))
     lines = [f"{name}: {few(sorted(codes), 12)}" for name, codes in sorted(new.items())]
     title = f"New: {next(iter(new))} {next(iter(new.values()))[0]}" if total == 1 else f"{total} new downloads for {few(sorted(new), 3)}"
-    return [{"title": title, "message": "Downloaded:\n" + "\n".join(lines[:20])}], still
+    return [{"keys": fresh, "title": title, "message": "Downloaded:\n" + "\n".join(lines[:20])}], still
 
 
 def damaged(told):
@@ -175,11 +176,12 @@ def damaged(told):
     with contextlib.closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=10)) as db:
         rows = db.execute("SELECT path, fingerprint, detail FROM files WHERE status = 'damaged' AND ignored = 0 ORDER BY path").fetchall()
     marks = {f"{path}|{mark}": (path, detail) for path, mark, detail in rows if mark}
-    new = [value for key, value in marks.items() if key not in told]
+    fresh = [key for key in marks if key not in told]
+    new = [marks[key] for key in fresh]
     if not new:
         return [], sorted(marks)
     message = "\n".join(f"{Path(path).name}: {detail}" for path, detail in new[:8]) + (f"\nand {len(new) - 8} more" if len(new) > 8 else "")
-    return [{"title": f"{len(new)} damaged {'file' if len(new) == 1 else 'files'} found", "message": message + "\nSee File Health in Media Manager."}], sorted(marks)
+    return [{"keys": fresh, "title": f"{len(new)} damaged {'file' if len(new) == 1 else 'files'} found", "message": message + "\nSee File Health in Media Manager."}], sorted(marks)
 
 
 def collect(now=None):
@@ -197,31 +199,36 @@ def collect(now=None):
         known = told.get(name) if isinstance(told.get(name), list) else []
         try:
             found, memory[name] = work(known)
-            alerts += found
+            alerts += [{**alert, "kind": name} for alert in found]
         except Exception as error:  # one check failing (a service's own error type) must not stop the others
             print(f"{name}: {error}", file=sys.stderr)
             memory[name] = known
-    write("sending", memory)
+    write("sending", {"memory": memory, "alerts": [{"kind": alert["kind"], "keys": alert["keys"]} for alert in alerts]})
     return alerts
 
 
-def delivered():
-    memory = read("sending", {})
-    if memory:
-        write("told", memory)
-        (STATE / "sending.json").unlink(missing_ok=True)
+def delivered(count=None):
+    """Remember what the first `count` alerts told (all of them by default). The rest are found again next time."""
+    sending = read("sending", {})
+    memory = sending.get("memory")
+    if not isinstance(memory, dict):
+        return
+    for alert in sending.get("alerts", [])[count:] if count is not None else []:
+        memory[alert["kind"]] = [key for key in memory.get(alert["kind"], []) if key not in alert["keys"]]
+    write("told", memory)
+    (STATE / "sending.json").unlink(missing_ok=True)
 
 
 # ---------- sending (run as root) ----------
 
-def as_user(user, action):
+def as_user(user, *action):
     """Run this file as the user, with that user's groups and home and none of root's environment."""
     account = pwd.getpwnam(user)
     if account.pw_uid == 0:
         raise ValueError("Choose the Cockpit account, not root.")
     switch = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": os.getgrouplist(user, account.pw_gid)} if os.geteuid() == 0 else {}
     env = {"HOME": account.pw_dir if switch else os.environ["HOME"], "USER": user, "LOGNAME": user, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
-    return subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), action], cwd="/", env=env, capture_output=True, text=True,
+    return subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), *action], cwd="/", env=env, capture_output=True, text=True,
                           timeout=300, **switch)
 
 
@@ -246,12 +253,16 @@ def send(user):
         raise ValueError(done.stderr.strip()[-300:] or "The checks did not finish.")
     alerts = json.loads(done.stdout)
     host = os.uname().nodename
-    for alert in alerts[:MAX_ALERTS]:
-        title = plain(alert["title"], 150).replace("\n", " ")
-        # A title never starts with a dash, which cockpit-notify could take for an option.
-        notify("send", "media", f"{title.lstrip('- ') or 'Media Manager'} on {host}", plain(alert["message"], 3000))
-    as_user(user, "delivered")
-    return f"{len(alerts[:MAX_ALERTS])} sent."
+    sent = 0
+    try:
+        for alert in alerts[:MAX_ALERTS]:  # any more wait for the next run, in 15 minutes
+            title = plain(alert["title"], 150).replace("\n", " ")
+            # A title never starts with a dash, which cockpit-notify could take for an option.
+            notify("send", "media", f"{title.lstrip('- ') or 'Media Manager'} on {host}", plain(alert["message"], 3000))
+            sent += 1
+    finally:
+        as_user(user, "delivered", str(sent))  # only what was sent is remembered, so nothing is lost or told twice
+    return f"{sent} sent." + (f" {len(alerts) - sent} more next time." if len(alerts) > sent else "")
 
 
 def handle(request):
@@ -265,8 +276,8 @@ def handle(request):
 def main(args):
     if args == ["collect"]:
         print(json.dumps(collect()))
-    elif args == ["delivered"]:
-        delivered()
+    elif len(args) == 2 and args[0] == "delivered" and args[1].isdigit():
+        delivered(int(args[1]))
     elif len(args) == 2 and args[0] == "send" and re.fullmatch(r"[a-z0-9_-]{1,32}", args[1]):
         try:
             print(send(args[1]))
@@ -279,7 +290,7 @@ def main(args):
         except (OSError, ValueError) as error:
             print(json.dumps({"error": str(error)}))
     else:
-        sys.exit("Usage: alerts.py send USER | collect | delivered, or one JSON request on standard input")
+        sys.exit("Usage: alerts.py send USER | collect | delivered COUNT, or one JSON request on standard input")
 
 
 if __name__ == "__main__":

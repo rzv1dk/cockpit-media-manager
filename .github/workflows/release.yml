@@ -15,7 +15,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false
       - name: Shared kit
@@ -63,6 +63,7 @@ jobs:
           python3 tests/test_added_tree.py
           python3 tests/test_added_dedup.py
           python3 tests/test_quiet_hours.py
+          python3 tests/test_restarts.py
           python3 tests/test_health.py
           python3 tests/test_alerts.py
           python3 tests/test_install.py
@@ -92,7 +93,7 @@ jobs:
       id-token: write      # signs the attestation (Sigstore)
       attestations: write  # stores it with the repository
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false
       - name: Build release files
@@ -110,7 +111,7 @@ jobs:
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
       - name: Sign release files (GitHub artifact attestation)
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4
         with:
           subject-path: |
             dist/*

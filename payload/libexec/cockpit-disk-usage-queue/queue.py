@@ -23,6 +23,7 @@ STATE = Path.home() / ".local/state/cockpit-disk-usage"
 PRESETS = ("fast", "medium", "slow")
 ACTIVE = ("queued", "running", "cancelling")
 ROLLBACK = site_config.ROLLBACK_NAME
+RESTARTS = 2    # times an interrupted encode is started again by itself
 HOLD_FRESH = 60  # seconds a worker's reason for waiting counts for; it repeats it while it waits
 
 
@@ -57,6 +58,7 @@ def connect():
     # Space freed by deleting rollback copies. A table of its own, not a new column in outputs, so an
     # older release (after a rollback) can still write outputs rows the way it always has.
     db.execute("CREATE TABLE IF NOT EXISTS purged (job_id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0)")
+    db.execute("CREATE TABLE IF NOT EXISTS restarts (job_id INTEGER PRIMARY KEY, count INTEGER NOT NULL)")
     # Why the worker is waiting (quiet hours, or someone watching), for the page.
     db.execute("CREATE TABLE IF NOT EXISTS hold (id INTEGER PRIMARY KEY CHECK (id = 1), reason TEXT NOT NULL, at INTEGER NOT NULL)")
     return db
@@ -258,9 +260,27 @@ def encode_job(db, job, staging):
 
 
 def run_worker(db):
+    # An encode cut short by an update, a restart or a power cut starts again from the beginning: its source is
+    # checked against its fingerprint first, as always, so a file already replaced is refused, not encoded twice.
     with db:
-        db.execute("UPDATE jobs SET status = 'failed', message = 'Interrupted; check the output before retrying.' WHERE status = 'running'")
         db.execute("UPDATE jobs SET status = 'cancelled', message = 'Cancelled.' WHERE status = 'cancelling'")
+        for (job_id,) in db.execute("SELECT id FROM jobs WHERE status = 'running'").fetchall():
+            count = (db.execute("SELECT count FROM restarts WHERE job_id = ?", (job_id,)).fetchone() or [0])[0]
+            if count < RESTARTS:
+                db.execute("INSERT INTO restarts VALUES (?, 1) ON CONFLICT (job_id) DO UPDATE SET count = count + 1", (job_id,))
+                db.execute("UPDATE jobs SET status = 'queued', percent = 0, message = 'Started again after an interruption.' WHERE id = ?",
+                           (job_id,))
+            else:
+                db.execute("UPDATE jobs SET status = 'failed', message = ? WHERE id = ?",
+                           (f"Interrupted {count + 1} times; check the output before retrying.", job_id))
+    # Asked to stop (an update restarts the worker): end the encode and leave no half-made file in the library.
+    current = []
+
+    def stopping(*_):
+        for child in current:
+            stop(child)
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stopping)
     watch = quiet_hours.Watch()
     set_hold(db, "")
     while True:
@@ -292,6 +312,7 @@ def run_worker(db):
                     with subprocess.Popen([sys.executable, __file__, "job", str(job["id"]), staging],
                                           start_new_session=True, stderr=log) as child:
                         pause = Pause(db, watch)
+                        current[:] = [child]
                         while child.poll() is None:
                             state = db.execute("SELECT status FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0]
                             if state == "cancelling":
@@ -299,6 +320,7 @@ def run_worker(db):
                                 break
                             pause.look(child)
                             time.sleep(0.5)
+                    current.clear()
                     log.seek(0)
                     message = log.read()[-2400:].strip() or "Encoding process ended without publishing an output."
         except (OSError, ValueError) as error:
