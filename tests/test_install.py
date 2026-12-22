@@ -187,14 +187,14 @@ except ValueError as error:
     encode = (units / "cockpit-media-encode@.service").read_text()
     assert "User=%i" in encode and "queue.py worker" in encode and "NoNewPrivileges=yes" in encode
     assert "audio-languages.py --worker" in (units / "cockpit-media-audio@.service").read_text()
-    assert "OnCalendar=hourly" in (units / "cockpit-media-youtube@.timer").read_text()
+    assert not list(units.glob("cockpit-media-youtube@*")), "YouTube shortcuts were removed in 2.15.0"
     assert "tvshows.py scheduled" in (units / "cockpit-media-tvshows@.service").read_text()
     assert "OnCalendar=hourly" in (units / "cockpit-media-tvshows@.timer").read_text()
     log = (test_root / "systemctl.log").read_text()
-    assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-youtube@alice.timer cockpit-media-tvshows@alice.timer" in log
+    assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-tvshows@alice.timer" in log
     assert "is installed" in result.stdout
     for unit in ("cockpit-media-encode@alice.service", "cockpit-media-audio@alice.service",
-                 "cockpit-media-youtube@alice.timer", "cockpit-media-tvshows@alice.timer"):
+                 "cockpit-media-tvshows@alice.timer"):
         assert unit in result.stdout, f"the install message names {unit}"
 
     # The retired helpers stay in the layout as stubs that say where their work went.
@@ -223,13 +223,30 @@ esac
     lines = {line.split()[0]: line.split()[1:] for line in result.stdout.splitlines() if line.startswith("  cockpit-media-")}
     assert lines["cockpit-media-encode@alice.service"] == ["enabled", "active"], lines
     assert lines["cockpit-media-audio@alice.service"] == ["disabled", "inactive"], lines
-    assert lines["cockpit-media-youtube@alice.timer"] == ["enabled", "active", "last", "run:", "success"], lines
-    assert lines["cockpit-media-tvshows@alice.timer"][:2] == ["enabled", "active"] and "1 of the four" in result.stdout, lines
+    assert lines["cockpit-media-tvshows@alice.timer"] == ["enabled", "active", "last", "run:", "success"] and "1 of the three" in result.stdout, lines
     result = status("--user", "bob")
-    assert result.returncode == 0 and "All four are enabled and active" in result.stdout, result.stdout
+    assert result.returncode == 0 and "All three are enabled and active" in result.stdout, result.stdout
     assert status("--user", "root").returncode != 0 and status("--user", "../x").returncode != 0
     assert run("--status", "--uninstall", "--user", "alice").returncode != 0
     assert "systemctl is-" not in (test_root / "systemctl.log").read_text(), "--status changes nothing"
+
+    # YouTube shortcuts are gone: the retired helper does nothing for a leftover timer and refuses anything else.
+    stub = [sys.executable, str(libexec / "cockpit-youtube/youtube.py")]
+    assert subprocess.run([*stub, "scheduled"], capture_output=True).returncode == 0
+    assert subprocess.run([*stub, "list"], capture_output=True, text=True).returncode == 2
+    # Updating from a release that had it stops every user's timer and removes the unit files.
+    wants = units / "timers.target.wants"
+    wants.mkdir()
+    for suffix in ("service", "timer"):
+        (units / f"cockpit-media-youtube@.{suffix}").write_text("[Unit]\n")
+    for name in ("alice", "bob"):
+        (wants / f"cockpit-media-youtube@{name}.timer").symlink_to(units / "cockpit-media-youtube@.timer")
+    result = run("--user", "alice", "--from", str(dist), "--no-deps")
+    assert result.returncode == 0 and "Stopped the YouTube shortcuts timer" in result.stdout, result.stdout + result.stderr
+    assert "systemctl disable --now cockpit-media-youtube@alice.timer cockpit-media-youtube@bob.timer" in (test_root / "systemctl.log").read_text()
+    assert not list(units.glob("cockpit-media-youtube@*"))
+    for path in wants.iterdir():  # systemctl, a stand-in here, removes these
+        path.unlink()
 
     # Running it again is safe, and a tampered helper is refused before anything changes.
     result = run("--user", "alice", "--from", str(dist), "--no-deps")
@@ -248,8 +265,6 @@ esac
 
     # Uninstall removes links and workers but keeps releases, settings and hand-installed files. Units another
     # install enabled for a different user are stopped too.
-    wants = units / "timers.target.wants"
-    wants.mkdir()
     (wants / "cockpit-media-tvshows@bob.timer").symlink_to(units / "cockpit-media-tvshows@.timer")
     (wants / "cockpit-media-other@bob.timer").symlink_to(units / "cockpit-media-tvshows@.timer")
     result = run("--uninstall", "--user", "alice")
@@ -260,7 +275,7 @@ esac
     assert (base / "current/VERSION").exists()
     disabled = (test_root / "systemctl.log").read_text().splitlines()
     assert ("systemctl disable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service "
-            "cockpit-media-youtube@alice.timer cockpit-media-tvshows@alice.timer cockpit-media-tvshows@bob.timer") in disabled, disabled
-    assert "cockpit-media-other@bob.timer" not in "\n".join(disabled), "only the four units are touched"
+            "cockpit-media-tvshows@alice.timer cockpit-media-tvshows@bob.timer") in disabled, disabled
+    assert "cockpit-media-other@bob.timer" not in "\n".join(disabled), "only Media Manager's units are touched"
     assert "Stopped and disabled:" in result.stdout and "TV Shows units" in result.stdout, result.stdout
 print("Offline install, checksum refusal, list and rollback, retired stubs, installer links, worker units, --status, rerun and uninstall tests passed.")

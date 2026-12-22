@@ -45,7 +45,7 @@ repo = Path(__file__).resolve().parents[2]
 BROWSER = os.environ.get("UI_BROWSER", "chrome")
 PAGES = {"index": "Overview", "encode": "Encode", "rename": "Rename", "audio-languages": "Audio Languages",
          "deduplication": "Deduplication", "tree-size": "Tree Size", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent",
-         "youtube": "YouTube", "tvshows": "TV Shows", "logs": "Logs", "settings": "Settings"}
+         "tvshows": "TV Shows", "logs": "Logs", "settings": "Settings"}
 REAL_CONFIG = 'Path("/etc/cockpit-media-manager/config.json")'
 
 with tempfile.TemporaryDirectory() as folder:

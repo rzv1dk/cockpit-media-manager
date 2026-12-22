@@ -172,7 +172,7 @@
 .media-service main > #status:empty { display: none; }
 .media-manager main h2 { font-size: 13px; font-weight: 600; line-height: 1.3; }
 .media-manager main > section, .media-manager .overview-grid > section,
-.media-manager .youtube-layout section, .media-manager main > #scan-form {
+.media-manager main > #scan-form {
     min-width: 0;
     padding: 14px 16px;
     margin-bottom: var(--media-panel-gap);
@@ -182,7 +182,6 @@
     box-shadow: var(--storage-shadow);
 }
 .media-manager main > section > h2:first-child,
-.media-manager .youtube-layout section > h2:first-child,
 .media-manager .overview-grid > section > h2:first-child,
 .media-manager main > section > header:first-child:not(.mm-page-head),
 .media-manager #queue-panel > .section-heading {
