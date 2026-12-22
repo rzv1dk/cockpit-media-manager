@@ -136,6 +136,8 @@ with tempfile.TemporaryDirectory() as folder:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8",
            "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}", "COCKPIT_MEDIA_MANAGER_LOGS": str(base / "logs")}
     failures, ran, updates = [], [], []
+    prowlarr = {}  # canned Prowlarr answers by action, for the version panel (test_prowlarr.py covers the helper itself)
+    asked = []
 
     def run(argv, data):
         argv = [sys.executable if a == "/usr/bin/python3" else
@@ -148,6 +150,10 @@ with tempfile.TemporaryDirectory() as folder:
         if argv[0] == "/usr/local/sbin/cockpit-plugins-update":
             updates.append(argv)
             return {"status": 0, "out": "== media-manager\n  installing 9.9.9\n", "err": ""}
+        if prowlarr and argv[-1] == "prowlarr":
+            asked.append(json.loads(data))
+            reply = prowlarr[asked[-1]["action"]]
+            return {"status": 0, "out": json.dumps(reply() if callable(reply) else reply), "err": ""}
         script = next((a for a in argv if a.startswith(str(root))), None)
         if not script:  # only Media Manager's own helpers are run
             failures.append(f"unexpected command {argv}")
@@ -381,6 +387,53 @@ with tempfile.TemporaryDirectory() as folder:
         assert older.is_checked(f".mf-item:has(.mf-path:text-is('{media / 'TV Shows'}')) input")
         assert not older.is_checked(movies_box) and not older.is_checked(downloads_box)
         older.close()
+        # Prowlarr's own update: asked first, followed over the restart, recorded; no button for a Docker image.
+        empty = {"data": []}
+        installed = {"version": "2.0.5.5160", "method": "self", "script": False, "container": False, "note": "", "available": "2.1.0.5200", "major": False}
+        prowlarr.update({"settings": {"server": "https://prowlarr.example.test"}, "update-status": lambda: dict(installed),
+                         "overview": lambda: {"system": {"data": {"version": installed["version"]}}, "health": empty, "indexers": empty,
+                                              "indexerStatus": empty, "apps": empty, "activity": empty},
+                         "update": {"id": 77, "from": "2.0.5.5160", "to": "2.1.0.5200"}})
+        steps = [{"version": "2.0.5.5160", "status": "started", "failed": ""}, {"version": None, "waiting": "refused"}]
+
+        def progress():
+            if steps:
+                return steps.pop(0)
+            installed.update(version="2.1.0.5200", available=None)
+            return {"version": "2.1.0.5200", "status": "", "failed": ""}
+        prowlarr["update-progress"] = progress
+        page.goto(f"{url}/prowlarr.html")
+        page.wait_for_selector("#version-status:text-is('Update available: 2.1.0.5200')", timeout=10000)
+        page.evaluate("window.prowlarrTestPoll = 50")
+        assert page.is_visible("#update-shortcut:text-is('Update to 2.1.0.5200')")
+        page.wait_for_selector("#version-update:enabled")
+        shots(page, "prowlarr-update")
+        page.evaluate("window.prowlarrTestPoll = 50")
+        page.wait_for_selector("#version-update:enabled")
+        page.click("#version-update")
+        page.wait_for_selector(".ck-dialog >> text=then restart")
+        page.click(".ck-dialog .ck-cancel")
+        assert not any(a["action"] == "update" for a in asked), "nothing is asked of Prowlarr until it's confirmed"
+        page.click("#version-update")
+        page.click(".ck-dialog .ck-ok")
+        page.wait_for_selector("#version-status:text-is('Up to date')", timeout=10000)
+        assert [a for a in asked if a["action"] == "update"] == [{"action": "update", "version": "2.1.0.5200"}]
+        assert page.inner_text("#version-installed") == "2.1.0.5200" and not page.is_visible("#version-update") and not page.is_visible("#update-shortcut")
+        assert any("updated Prowlarr" in f.read_text() for f in (base / "logs").glob("*.json")), "the update is in the change records"
+        installed.update(version="2.0.5.5160", available="2.1.0.5200")
+        prowlarr["update-progress"] = {"version": "2.0.5.5160", "status": "failed", "failed": "Startup folder not writable by user 'prowlarr'"}
+        page.click("#version-check")
+        page.click("#version-update")
+        page.click(".ck-dialog .ck-ok")
+        page.wait_for_selector("#version-status.bad:has-text('Startup folder not writable')", timeout=10000)
+        assert page.is_visible("#version-update"), "it can be tried again"
+        installed.update(method="docker", container=True)
+        page.click("#version-check")
+        page.wait_for_selector("#version-help:has-text('docker compose pull prowlarr')", timeout=10000)
+        assert not page.is_visible("#version-update") and not page.is_visible("#update-shortcut")
+        assert page.inner_text("#version-method") == "Docker image"
+        shots(page, "prowlarr-docker")
+        prowlarr.clear()
         # Settings: the three connection cards line up, whatever their help text's length.
         page.goto(f"{url}/settings.html")
         page.wait_for_selector("#prowlarr-form button[data-action=test]", timeout=10000)

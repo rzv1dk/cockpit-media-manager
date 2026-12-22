@@ -10,6 +10,9 @@ let refreshing = false;
 let searching = false;
 let saving = false;
 let downloading = 0;
+let updating = false;
+let checkingVersion = false;
+let update = null;
 let releases = [];
 let releaseTotal = null;
 let searchNote = "";
@@ -65,6 +68,9 @@ async function request(payload) {
     } catch (error) {
         if (payload.action === "download") {
             throw new Error("Cockpit could not confirm the download. Check your download client.");
+        }
+        if (payload.action === "update") {
+            throw new Error("Cockpit could not confirm that the update started. Check System, Updates in Prowlarr before trying again.");
         }
         throw new Error(error.exit_status === 124
             ? "The request timed out."
@@ -183,11 +189,13 @@ function renderHealth(section) {
 }
 
 function updateControls() {
-    searchButton.disabled = refreshing || searching || saving || downloading > 0 || !searchable.length
+    searchButton.disabled = refreshing || searching || saving || updating || downloading > 0 || !searchable.length
         || (!allIndexers.checked && !selected.size);
-    get("refresh").disabled = refreshing || saving;
-    get("save-settings").disabled = refreshing || searching || saving || downloading > 0;
+    get("refresh").disabled = refreshing || saving || updating;
+    get("save-settings").disabled = refreshing || searching || saving || updating || downloading > 0;
     get("test-settings").disabled = get("save-settings").disabled;
+    get("version-check").disabled = checkingVersion || saving || updating;
+    for (const id of ["version-update", "update-shortcut"]) get(id).disabled = checkingVersion || searching || saving || updating || downloading > 0;
 }
 
 function updateIndexerOptions(indexers) {
@@ -523,7 +531,112 @@ async function changeConnection(action) {
         saving = false;
         updateControls();
     }
-    if (changed) await refresh();
+    if (changed) await Promise.all([refresh(), checkVersion()]);
+}
+
+/* Prowlarr's own version. Prowlarr installs updates itself unless it came as a Docker image or a package, which it
+   reports; then the panel says how to update it and there is no button. */
+const methods = { self: "Prowlarr itself", docker: "Docker image", package: "Package manager" };
+
+function versionStatus(text, kind = "") {
+    const badge = get("version-status");
+    badge.textContent = text;
+    badge.className = `pu-badge ${kind}`.trim();
+}
+
+function renderVersion() {
+    const canUpdate = update?.method === "self" && Boolean(update.available);
+    get("version-installed").textContent = update?.version ?? "—";
+    get("version-newest").textContent = update ? update.available ?? update.version : "—";
+    get("version-method").textContent = update ? update.script ? "Your update script" : methods[update.method] : "—";
+    for (const id of ["version-update", "update-shortcut"]) get(id).hidden = !canUpdate;
+    if (canUpdate) get("update-shortcut").textContent = `Update to ${update.available}`;
+    const help = get("version-help");
+    help.textContent = !update?.available || update.method === "self" ? ""
+        : update.method === "docker"
+            ? "This Prowlarr is a Docker image, so it can’t update itself. Pull the newer image and recreate the container, for example: docker compose pull prowlarr && docker compose up -d prowlarr"
+            : `This Prowlarr is updated from outside Prowlarr. ${update.note || "Use the package manager it was installed with."}`;
+    help.hidden = !help.textContent;
+    updateControls();
+}
+
+async function checkVersion() {
+    checkingVersion = true;
+    versionStatus("Checking…");
+    updateControls();
+    try {
+        update = await request({ action: "update-status" });
+        versionStatus(update.available ? `Update available: ${update.available}` : "Up to date", update.available ? "info" : "ok");
+    } catch (error) {
+        update = null;
+        versionStatus(error.message, "warn");
+    } finally {
+        checkingVersion = false;
+        renderVersion();
+    }
+}
+
+function confirmUpdate() {
+    const message = [
+        `Prowlarr ${update.version} will download and install ${update.available}, then restart. Searches, including those from TV Shows, Sonarr and Radarr, fail for a minute or two.`,
+        update.major ? "This is a new major version. Read its release notes and back up Prowlarr first." : "",
+        update.container ? "Prowlarr says it runs in a container. If that is a Docker image, update the image instead: this update would be lost when the container is recreated." : "",
+    ].filter(Boolean).join("\n\n");
+    const title = `Update Prowlarr to ${update.available}?`;
+    if (typeof Kit !== "undefined" && Kit.confirm) return Kit.confirm({ title, message, confirmLabel: "Update" });
+    return Promise.resolve(window.confirm(`${title}\n\n${message}`));
+}
+
+/* A change record for the Logs page. The update has already happened, so a failure here is only noted in the console. */
+async function recordUpdate(from, to) {
+    try {
+        const user = (await cockpit.user())?.name ?? "";
+        const process = cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "record"],
+            { superuser: "require", err: "message", environ: [`COCKPIT_MEDIA_MANAGER_USER=${user}`] });
+        process.input(JSON.stringify({ action: "updated Prowlarr", details: `From ${from} to ${to}` }));
+        await process;
+    } catch (error) {
+        console.warn("The Prowlarr update could not be recorded", error);
+    }
+}
+
+const updatePoll = 3000;
+const updateLimit = 5 * 60 * 1000;
+
+async function updateProwlarr() {
+    if (updating || !update?.available || !await confirmUpdate()) return;
+    updating = true;
+    updateControls();
+    versionStatus("Starting the update…", "info");
+    let failure = "";
+    try {
+        const started = await request({ action: "update", version: update.available });
+        const until = Date.now() + updateLimit;
+        let done = false;
+        while (!done && !failure && Date.now() < until) {
+            await new Promise(resolve => window.setTimeout(resolve, window.prowlarrTestPoll ?? updatePoll));
+            let progress;
+            try {
+                progress = await request({ action: "update-progress", id: started.id });
+            } catch {
+                continue;  // one missed answer while Prowlarr restarts
+            }
+            if (progress.version === started.to) done = true;
+            else if (progress.failed) failure = `Update failed: ${progress.failed}`;
+            else versionStatus(progress.version ? `Installing ${started.to}…` : "Prowlarr is restarting…", "info");
+        }
+        if (done) {
+            await recordUpdate(started.from, started.to);
+        } else if (!failure) {
+            failure = "Not confirmed after 5 minutes. Check System, Updates and the log files in Prowlarr.";
+        }
+    } catch (error) {
+        failure = error.message;
+    } finally {
+        updating = false;
+    }
+    await Promise.all([refresh(), checkVersion()]);
+    if (failure) versionStatus(failure, "bad");
 }
 
 allIndexers.addEventListener("change", () => updateIndexerOptions(searchable));
@@ -539,6 +652,8 @@ get("settings").addEventListener("submit", event => {
     if (!get("save-settings").disabled) void changeConnection("save");
 });
 get("test-settings").addEventListener("click", () => void changeConnection("test"));
+get("version-check").addEventListener("click", () => void checkVersion());
+for (const id of ["version-update", "update-shortcut"]) get(id).addEventListener("click", () => void updateProwlarr());
 
 async function init() {
     refreshing = true;
@@ -549,7 +664,7 @@ async function init() {
         get("connection-settings").open = true;
         message(get("settings-status"), error.message, true);
     }
-    await refresh();
+    await Promise.all([refresh(), checkVersion()]);
 }
 
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");

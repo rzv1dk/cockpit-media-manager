@@ -25,7 +25,8 @@ INDEXERS = [{"id": 1, "name": "Alpha", "enable": True, "protocol": "torrent", "s
             {"id": 3, "name": "Gamma", "enable": True, "protocol": "torrent", "supportsSearch": True}]
 status = {3: {"indexerId": 3, "mostRecentFailure": "2026-01-01T00:00:00Z", "initialFailure": "2026-01-01T00:00:00Z"}}
 grabs = []
-fake = {"grab": 200, "redirect": False, "searches": 0, "backoff": None}
+fake = {"grab": 200, "redirect": False, "searches": 0, "backoff": None,
+        "version": "1.30.2", "system": {}, "host": "builtIn", "updates": ["1.30.2"], "command": {}, "commands": []}
 
 
 def release(guid, title, indexer, **extra):
@@ -57,7 +58,15 @@ class Prowlarr(http.server.BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         path = url.path
         if path == "/api/v1/system/status":
-            return self.reply(200, {"appName": "Prowlarr", "version": "1.30.2", "instanceName": "Prowlarr"})
+            return self.reply(200, {"appName": "Prowlarr", "version": fake["version"], "instanceName": "Prowlarr", **fake["system"]})
+        if path == "/api/v1/config/host":
+            if fake["host"] is None:
+                return self.reply(500)
+            return self.reply(200, {"updateMechanism": fake["host"], "apiKey": KEY, "password": "host-secret"})
+        if path == "/api/v1/update":
+            return self.reply(200, [{"version": v, "changes": {"new": ["x"]}} for v in fake["updates"]])
+        if path == "/api/v1/command/77" and fake["command"]:
+            return self.reply(200, fake["command"])
         if path == "/api/v1/health":
             return self.reply(200, [{"type": "warning", "message": "Indexers unavailable due to failures: Gamma"}])
         if path == "/api/v1/indexer":
@@ -86,6 +95,9 @@ class Prowlarr(http.server.BaseHTTPRequestHandler):
         if self.headers.get("X-Api-Key") != KEY:
             return self.reply(401)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/v1/command":
+            fake["commands"].append(body)
+            return self.reply(201, {"id": 77, "name": body["name"], "status": "queued"})
         grabs.append(body)
         self.reply(fake["grab"], {} if fake["grab"] == 200 else {"message": "Rejected"})
 
@@ -193,6 +205,48 @@ with tempfile.TemporaryDirectory() as folder:
     assert "Invalid release" in call(action="download", token="../x")["error"]
     assert "expired" in call(action="download", token="A" * 32)["error"]
 
+    # Prowlarr's own version: what installs updates is Prowlarr's answer, and only a self-updating one is asked to.
+    state = call(action="update-status")
+    assert state == {"version": "1.30.2", "method": "self", "script": False, "container": False, "note": "",
+                     "available": None, "major": False}, state
+    assert "already the newest" in call(action="update", version="1.30.2")["error"]
+    fake["updates"] = ["1.9.9", "1.30.10", "1.30.2"]
+    state = call(action="update-status")
+    assert state["available"] == "1.30.10" and not state["major"], "versions compare as numbers, whatever their order"
+    assert "host-secret" not in json.dumps(state) and KEY not in json.dumps(state)
+    for system, host, method in (({"packageUpdateMechanism": "docker", "isDocker": True}, "docker", "docker"),
+                                 ({"packageUpdateMechanism": "docker", "isDocker": True}, "builtIn", "docker"),
+                                 ({"packageUpdateMechanism": "apt", "packageUpdateMechanismMessage": "Use apt"}, "apt", "package"),
+                                 ({"packageUpdateMechanism": "external"}, None, "package"),
+                                 ({"packageUpdateMechanism": "docker", "isDocker": True}, "script", "self"),
+                                 ({"packageUpdateMechanism": "builtIn", "isContainerized": True}, "builtIn", "self")):
+        fake["system"], fake["host"] = system, host
+        state = call(action="update-status")
+        assert state["method"] == method and state["script"] == (host == "script"), (system, host, state)
+        assert state["container"] == bool(system.get("isDocker") or system.get("isContainerized")), state
+        if method != "self":
+            assert "updated from outside" in call(action="update", version="1.30.10")["error"], system
+    assert fake["commands"] == [], "nothing was asked of a Prowlarr that can't update itself"
+    fake["system"], fake["host"] = {}, "builtIn"
+    assert "newest version is now 1.30.10" in call(action="update", version="1.30.9")["error"] and not fake["commands"]
+    assert call(action="update", version="1.30.10") == {"id": 77, "from": "1.30.2", "to": "1.30.10"}
+    assert fake["commands"] == [{"name": "ApplicationUpdate", "installMajorUpdate": False}]
+    fake["updates"] = ["2.0.0.1"]
+    assert call(action="update-status")["major"] is True
+    assert call(action="update", version="2.0.0.1")["to"] == "2.0.0.1" and fake["commands"][-1]["installMajorUpdate"] is True
+    fake["command"] = {"id": 77, "status": "started"}
+    assert call(action="update-progress", id=77) == {"version": "1.30.2", "status": "started", "failed": ""}
+    fake["command"] = {"id": 77, "status": "failed", "message": "Failed", "exception":
+                       "NzbDrone.Core.Exceptions.CommandFailedException: Startup folder not writable by user 'prowlarr'\n   at X.Y()"}
+    assert call(action="update-progress", id=77)["failed"] == "Startup folder not writable by user 'prowlarr'"
+    fake["command"], fake["version"] = {}, "2.0.0.1"
+    assert call(action="update-progress", id=77) == {"version": "2.0.0.1", "status": "", "failed": ""}, "restarted"
+    fake["redirect"] = True  # stands for a proxy answering while Prowlarr is down
+    assert call(action="update-progress", id=77)["version"] is None
+    fake["redirect"] = False
+    assert "Invalid update" in call(action="update-progress", id="../x")["error"]
+    fake["version"] = "1.30.2"
+
     # Clear errors: a redirect, a wrong base path, nothing listening.
     fake["redirect"] = True
     assert "redirected" in call(action="test", server=url, key=KEY)["error"]
@@ -224,4 +278,4 @@ with tempfile.TemporaryDirectory() as folder:
     except pr.ApiError as error:
         assert "invalid" in str(error)
 server.shutdown()
-print("Prowlarr no built-in connection, saved connection, indexer failures, search, grab state, error and module tests passed.")
+print("Prowlarr no built-in connection, saved connection, indexer failures, search, grab state, version and update, error and module tests passed.")
