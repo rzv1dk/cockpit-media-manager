@@ -44,7 +44,7 @@ def shots(page, name, ready="h1"):
 repo = Path(__file__).resolve().parents[2]
 BROWSER = os.environ.get("UI_BROWSER", "chrome")
 PAGES = {"index": "Overview", "encode": "Encode", "rename": "Rename", "audio-languages": "Audio Languages",
-         "deduplication": "Deduplication", "tree-size": "Tree Size", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent",
+         "deduplication": "Deduplication", "tree-size": "Tree Size", "health": "File Health", "prowlarr": "Prowlarr", "qbittorrent": "qBittorrent",
          "tvshows": "TV Shows", "logs": "Logs", "settings": "Settings"}
 REAL_CONFIG = 'Path("/etc/cockpit-media-manager/config.json")'
 
@@ -140,7 +140,7 @@ with tempfile.TemporaryDirectory() as folder:
            "QBITTORRENT_TAGS_URL": f"http://127.0.0.1:{tvmaze.server_port}/tags/", "QBITTORRENT_PROC": str(base / "proc"), "COCKPIT_MEDIA_MANAGER_LOGS": str(base / "logs")}
     failures, ran, updates = [], [], []
     prowlarr = {}  # canned Prowlarr answers by action, for the version panel (test_prowlarr.py covers the helper itself)
-    asked = []
+    asked, started = [], []
 
     def run(argv, data):
         argv = [sys.executable if a == "/usr/bin/python3" else
@@ -157,6 +157,12 @@ with tempfile.TemporaryDirectory() as folder:
             asked.append(json.loads(data))
             reply = prowlarr[asked[-1]["action"]]
             return {"status": 0, "out": json.dumps(reply() if callable(reply) else reply), "err": ""}
+        if argv == ["/usr/local/sbin/cockpit-notify", "status"]:
+            return {"status": 0, "err": "", "out": json.dumps({"enabled": False, "events": {"media": True}})}
+        if argv[:3] == ["systemctl", "start", "--no-block"]:  # File Health's Check now: what the service would run
+            started.append(argv[3])
+            subprocess.run([sys.executable, str(root / "libexec/cockpit-disk-usage-queue/health.py"), "scheduled"], env=env, timeout=120)
+            return {"status": 0, "out": "", "err": ""}
         script = next((a for a in argv if a.startswith(str(root))), None)
         if not script:  # only Media Manager's own helpers are run
             failures.append(f"unexpected command {argv}")
@@ -442,6 +448,54 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.inner_text("#version-method") == "Docker image"
         shots(page, "prowlarr-docker")
         prowlarr.clear()
+        # File Health: check now, the problems found (the sample library's files aren't real videos), ignore, and saving.
+        page.goto(f"{url}/health.html")
+        page.wait_for_selector("#health-note:has-text('background check is off')", timeout=10000)
+        assert not page.is_checked("#health-on") and page.input_value("#health-depth") == "quick"
+        page.click("#health-now")
+        page.wait_for_selector("#health-rows tr:has-text('Arrival (2016).mkv') .mm-badge.bad", timeout=60000)
+        assert started and started[0].startswith("cockpit-media-health@") and started[0].endswith(".service"), started
+        assert page.locator("#health-rows tr").count() == 3, page.inner_text("#health-rows")
+        shots(page, "health-problems")
+        page.click("#health-rows tr:has-text('Severance') button:text-is('Ignore')")
+        page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 2")
+        page.click("#health-ignored")
+        page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 3")
+        page.check("#health-on")
+        page.select_option("#health-depth", "full")
+        page.click("#health-save")
+        page.wait_for_selector("#health-saved.ok", timeout=5000)
+        page.reload()
+        page.wait_for_function("document.querySelector('#health-on').checked && document.querySelector('#health-depth').value === 'full'", timeout=5000)
+        # Quiet hours on Encode: saved, read back, and refused when the times make no sense.
+        page.goto(f"{url}/encode.html")
+        page.wait_for_function("document.querySelector('#quiet-start').value === '23:00'", timeout=10000)
+        assert page.is_disabled("#quiet-start") and page.is_disabled("#quiet-emby") and page.is_visible("#quiet-no-emby")
+        page.check("#quiet-hours")
+        page.fill("#quiet-start", "22:15")
+        page.fill("#quiet-end", "22:15")
+        page.click("#quiet-save")
+        page.wait_for_selector("#quiet-status.error:has-text('must differ')", timeout=5000)
+        page.fill("#quiet-end", "06:45")
+        page.click("#quiet-save")
+        page.wait_for_selector("#quiet-status.ok", timeout=5000)
+        shots(page, "encode-quiet", "#quiet-heading")
+        page.reload()
+        page.wait_for_function("document.querySelector('#quiet-start').value === '22:15' && document.querySelector('#quiet-hours').checked", timeout=5000)
+        page.uncheck("#quiet-hours")
+        page.click("#quiet-save")
+        page.wait_for_selector("#quiet-status.ok", timeout=5000)
+        # Alerts in Settings: the choices, the limits, and a plain word when notifications are off.
+        page.goto(f"{url}/settings.html")
+        page.wait_for_selector("#alerts-off:has-text('Notifications are off')", timeout=10000)
+        page.wait_for_function("document.querySelector('[data-alert=freeGB]').value === '50'", timeout=5000)
+        page.fill("[data-alert=freeGB]", "120")
+        page.uncheck("[data-alert=episodes]")
+        page.click("#alerts-save")
+        page.wait_for_selector("#alerts-status.ok", timeout=5000)
+        shots(page, "settings-alerts")
+        page.reload()
+        page.wait_for_function("document.querySelector('[data-alert=freeGB]').value === '120' && !document.querySelector('[data-alert=episodes]').checked", timeout=5000)
         # Settings: the three connection cards line up, whatever their help text's length.
         page.goto(f"{url}/settings.html")
         page.wait_for_selector("#prowlarr-form button[data-action=test]", timeout=10000)

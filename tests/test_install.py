@@ -191,10 +191,13 @@ except ValueError as error:
     assert "tvshows.py scheduled" in (units / "cockpit-media-tvshows@.service").read_text()
     assert "OnCalendar=hourly" in (units / "cockpit-media-tvshows@.timer").read_text()
     log = (test_root / "systemctl.log").read_text()
-    assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-tvshows@alice.timer" in log
+    assert "enable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service cockpit-media-tvshows@alice.timer cockpit-media-health@alice.timer cockpit-media-alerts@alice.timer" in log
+    health, alerts = ((units / f"cockpit-media-{name}@.service").read_text() for name in ("health", "alerts"))
+    assert "User=%i" in health and "health.py scheduled" in health and "IOSchedulingClass=idle" in health
+    assert "User=" not in alerts and "python3 -I " in alerts and "alerts.py send %i" in alerts, "only its sending half runs as root"
     assert "is installed" in result.stdout
     for unit in ("cockpit-media-encode@alice.service", "cockpit-media-audio@alice.service",
-                 "cockpit-media-tvshows@alice.timer"):
+                 "cockpit-media-tvshows@alice.timer", "cockpit-media-health@alice.timer", "cockpit-media-alerts@alice.timer"):
         assert unit in result.stdout, f"the install message names {unit}"
 
     # The retired helpers stay in the layout as stubs that say where their work went.
@@ -223,9 +226,9 @@ esac
     lines = {line.split()[0]: line.split()[1:] for line in result.stdout.splitlines() if line.startswith("  cockpit-media-")}
     assert lines["cockpit-media-encode@alice.service"] == ["enabled", "active"], lines
     assert lines["cockpit-media-audio@alice.service"] == ["disabled", "inactive"], lines
-    assert lines["cockpit-media-tvshows@alice.timer"] == ["enabled", "active", "last", "run:", "success"] and "1 of the three" in result.stdout, lines
+    assert lines["cockpit-media-tvshows@alice.timer"] == ["enabled", "active", "last", "run:", "success"] and "1 of the five" in result.stdout, lines
     result = status("--user", "bob")
-    assert result.returncode == 0 and "All three are enabled and active" in result.stdout, result.stdout
+    assert result.returncode == 0 and "All five are enabled and active" in result.stdout, result.stdout
     assert status("--user", "root").returncode != 0 and status("--user", "../x").returncode != 0
     assert run("--status", "--uninstall", "--user", "alice").returncode != 0
     assert "systemctl is-" not in (test_root / "systemctl.log").read_text(), "--status changes nothing"
@@ -275,7 +278,7 @@ esac
     assert (base / "current/VERSION").exists()
     disabled = (test_root / "systemctl.log").read_text().splitlines()
     assert ("systemctl disable --now cockpit-media-encode@alice.service cockpit-media-audio@alice.service "
-            "cockpit-media-tvshows@alice.timer cockpit-media-tvshows@bob.timer") in disabled, disabled
+            "cockpit-media-tvshows@alice.timer cockpit-media-health@alice.timer cockpit-media-alerts@alice.timer cockpit-media-tvshows@bob.timer") in disabled, disabled
     assert "cockpit-media-other@bob.timer" not in "\n".join(disabled), "only Media Manager's units are touched"
-    assert "Stopped and disabled:" in result.stdout and "TV Shows units" in result.stdout, result.stdout
+    assert "Stopped and disabled:" in result.stdout and "File Health and alerts units" in result.stdout, result.stdout
 print("Offline install, checksum refusal, list and rollback, retired stubs, installer links, worker units, --status, rerun and uninstall tests passed.")

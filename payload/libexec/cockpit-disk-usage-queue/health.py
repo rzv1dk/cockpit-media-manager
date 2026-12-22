@@ -1,0 +1,310 @@
+"""File Health for Media Manager: a slow background check for videos that are damaged or cut off.
+
+Files are only read, never changed. `health.py scheduled` is run hourly by cockpit-media-health@USER.timer: while the
+check is on, and quiet hours allow it, it works through the libraries for part of each hour, new and changed files
+first. A quick check reads each file's details, decodes its first half minute and looks for its end; a full check
+decodes all of it. Other requests are one JSON line on standard input, answered with {"result"} or {"error"}."""
+
+import contextlib
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+
+import encoder
+import library_naming as naming
+import quiet_hours
+import site_config
+
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "cockpit-media-health"
+DEFAULTS = {"on": False, "depth": "quick", "again": 180}
+DEPTHS = ("quick", "full")
+AGAIN = (0, 90, 180, 365)  # days before a sound file is checked again; 0: only when it changes
+RUN_FOR = 45 * 60          # seconds of each hour's run
+START = 30                 # seconds decoded at the start by a quick check
+LIST_LIMIT = 500
+ENDS = re.compile(r"partial file|ended prematurely|truncated|end of file|moov atom not found", re.I)
+
+
+class Held(Exception):
+    """Quiet hours began, or the library went away, while a file was being checked: nothing is recorded for it."""
+
+
+# ---------- settings and records ----------
+
+def settings():
+    try:
+        saved = json.loads((STATE / "settings.json").read_text())
+        return check_settings({**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}})
+    except (OSError, ValueError, AttributeError):
+        return dict(DEFAULTS)
+
+
+def check_settings(value):
+    if type(value.get("on")) is not bool or value.get("depth") not in DEPTHS or type(value.get("again")) is not int \
+            or value["again"] not in AGAIN:
+        raise ValueError("Choose whether to check files, how thoroughly and how often.")
+    return {name: value[name] for name in DEFAULTS}
+
+
+def connect():
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(STATE / "health.sqlite3", timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("""CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, depth TEXT NOT NULL,
+        status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', checked INTEGER NOT NULL, ignored INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK (id = 1), total INTEGER, left INTEGER, "
+               "at INTEGER, note TEXT)")
+    return db
+
+
+def note(db, text, total=None, left=None):
+    with db:
+        db.execute("INSERT INTO progress VALUES (1, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET total = coalesce(excluded.total, total), "
+                   "left = coalesce(excluded.left, left), at = excluded.at, note = excluded.note", (total, left, int(time.time()), text))
+
+
+def print_of(path):
+    """What tells that a file changed. Not its name or folder, so a renamed library file is a new path only."""
+    info = path.stat()
+    return f"{info.st_size}:{info.st_mtime_ns}"
+
+
+# ---------- checking one file ----------
+
+def run(argv, cwd, limit, may_go_on):
+    """(exit status, output, errors) of an FFmpeg tool, stopped when it takes too long or work must wait."""
+    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, errors="replace") as child:
+        until = time.monotonic() + limit
+        while True:
+            try:
+                out, err = child.communicate(timeout=20)
+                return child.returncode, out, err
+            except subprocess.TimeoutExpired:
+                if not may_go_on():
+                    child.kill()
+                    child.communicate()
+                    raise Held() from None
+                if time.monotonic() > until:
+                    child.kill()
+                    child.communicate()
+                    return 1, "", "It took too long to read."
+
+
+def messages(text, path):
+    """FFmpeg's errors without its component names, addresses and the file's own path, each once."""
+    found = []
+    for line in text.splitlines():
+        line = re.sub(r"\[[^\]]* @ 0x[0-9a-f]+\]\s*", "", line).replace(f"{path}: ", "").strip()
+        line = re.sub(r"^Last message repeated.*", "", line)
+        if line and line not in found:
+            found.append(line)
+    return found
+
+
+def clock(seconds):
+    seconds = int(seconds)
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+
+
+def examine(path, depth, tools, may_go_on=lambda: True):
+    """("ok" | "damaged" | "errors", a plain reason). Damaged: unreadable or cut off. Errors: it plays, with faults."""
+    ffmpeg, ffprobe, cwd = tools
+    code, out, err = run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type:stream_disposition=attached_pic",
+                          "-of", "json", str(path)], cwd, 120, may_go_on)
+    said = messages(err, path)
+    if code:
+        cut = any(ENDS.search(line) for line in said)
+        return "damaged", "The file is cut off or incomplete, so it can't be opened." if cut else \
+            f"The file can't be opened: {said[0][:200] if said else 'FFprobe failed'}"
+    data = json.loads(out or "{}")
+    if not any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic") for s in data.get("streams", [])):
+        return "damaged", "There is no video in the file."
+    try:
+        length = float(data["format"]["duration"])
+    except (KeyError, TypeError, ValueError):
+        length = 0.0  # some transport streams don't record one, so a missing end can't be told
+    if length > 60:
+        # The last packets there are, whichever track they belong to, against the length the file claims.
+        slack = max(15.0, length * 0.02)
+        code, out, err = run([ffprobe, "-v", "error", "-read_intervals", f"{length - slack * 2:.0f}%", "-show_entries", "packet=pts_time",
+                              "-of", "csv=p=0", str(path)], cwd, 600, may_go_on)
+        times = [float(value) for value in re.findall(r"^\d+(?:\.\d+)?", out, re.M)]
+        if not times or max(times) < length - slack or any(ENDS.search(line) for line in messages(err, path)):
+            reached = f" It stops at about {clock(max(times))} of {clock(length)}." if times and max(times) < length - slack else ""
+            return "damaged", f"The end of the file is missing.{reached}"
+    part = ["-t", str(START)] if depth == "quick" else []
+    code, out, err = run([ffmpeg, "-nostdin", "-v", "error", "-threads", "2", "-i", str(path), *part, "-map", "0:V:0", "-map", "0:a?",
+                          "-f", "null", "-progress", "pipe:1", "-"], cwd, 300 if depth == "quick" else 6 * 3600, may_go_on)
+    said = messages(err, path)
+    frames = [int(value) for value in re.findall(r"^frame=\s*(\d+)", out, re.M)]
+    if code or not frames or not frames[-1]:
+        return "damaged", f"The video can't be decoded{f': {said[0][:200]}' if said else '.'}"
+    if said:
+        where = "in its first half minute" if depth == "quick" else "while decoding it"
+        return "errors", f"{len(said)} {'kind' if len(said) == 1 else 'kinds'} of error {where}: {said[0][:200]}"
+    return "ok", ""
+
+
+# ---------- the hourly run ----------
+
+def wanted(db, current, now):
+    """Every library video that needs a check, never checked or changed files first, and how many videos there are."""
+    known = {row["path"]: row for row in db.execute("SELECT * FROM files")}
+    first, later, seen, read = [], [], set(), []
+    for folder, _, _ in site_config.LIBRARIES:
+        if not site_config.available(folder):
+            continue
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):  # inventory names the folders it leaves out
+                videos = [video for group, _ in naming.inventory(folder) for video in group]
+        except OSError:
+            continue
+        read.append(folder)
+        for video in videos:
+            path = str(video)
+            seen.add(path)
+            try:
+                mark = print_of(video)
+            except OSError:
+                continue
+            row = known.get(path)
+            if row is None or row["fingerprint"] != mark:
+                first.append(video)
+            elif row["depth"] == "quick" and current["depth"] == "full":
+                later.append((row["checked"], video))
+            elif current["again"] and row["status"] == "ok" and now - row["checked"] > current["again"] * 86400:
+                later.append((row["checked"], video))
+    # Files gone from a library that could be read are forgotten; one that isn't mounted keeps its records.
+    gone = [(path,) for path in known if path not in seen and (any(Path(path).is_relative_to(folder) for folder in read)
+                                                               or site_config.library_of(path) is None)]
+    with db:
+        db.executemany("DELETE FROM files WHERE path = ?", gone)
+    return first + [video for _, video in sorted(later, key=lambda item: item[0])], len(seen)
+
+
+def scan(db, current, seconds=RUN_FOR):
+    watch = quiet_hours.Watch()
+    try:
+        tools = encoder.ffmpeg_tools()
+    except ValueError:
+        note(db, "FFmpeg was not found. Install FFmpeg, or add an Emby install folder in Settings.")
+        return 0
+    if reason := watch.hold():
+        note(db, reason)
+        return 0
+    note(db, "Listing the libraries…")
+    todo, total = wanted(db, current, time.time())
+    until, done = time.monotonic() + seconds, 0
+    for number, video in enumerate(todo):
+        if reason := watch.hold():
+            note(db, reason, total, len(todo) - number)
+            return done
+        if time.monotonic() > until:
+            break
+        note(db, f"Checking {video.name}", total, len(todo) - number)
+        library = site_config.library_of(video)
+        try:
+            mark = print_of(video)
+            status, detail = examine(video, current["depth"], tools, lambda: not watch.hold(running=False))
+            if print_of(video) != mark:
+                continue  # changed meanwhile, so it's checked next time
+        except (Held, OSError, ValueError):
+            continue
+        if status != "ok" and not (library and site_config.available(library[0])):
+            continue  # the disk went away: that says nothing about the file
+        with db:
+            db.execute("INSERT INTO files (path, fingerprint, depth, status, detail, checked) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (path) "
+                       "DO UPDATE SET ignored = CASE WHEN fingerprint = excluded.fingerprint THEN ignored ELSE 0 END, "
+                       "fingerprint = excluded.fingerprint, depth = excluded.depth, status = excluded.status, detail = excluded.detail, "
+                       "checked = excluded.checked", (str(video), mark, current["depth"], status, detail, int(time.time())))
+        done += 1
+    left = len(todo) - done
+    note(db, "Up to date." if not left else "Continues within the hour.", total, left)
+    return done
+
+
+def scheduled():
+    current, asked = settings(), STATE / "check-now"
+    if not current["on"] and not asked.exists():
+        return
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return  # the last run is still going
+        asked.unlink(missing_ok=True)
+        with contextlib.closing(connect()) as db:
+            scan(db, current)
+
+
+# ---------- requests from the page ----------
+
+def problems(db):
+    return [dict(row) for row in db.execute("SELECT path, status, detail, checked, depth FROM files WHERE status != 'ok' AND ignored = 0 "
+                                            "ORDER BY status, path LIMIT ?", (LIST_LIMIT,))]
+
+
+def running():
+    try:
+        with (STATE / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+    except BlockingIOError:
+        return True
+
+
+def overview(db):
+    row = db.execute("SELECT * FROM progress").fetchone()
+    count = lambda where: db.execute(f"SELECT count(*) FROM files WHERE {where}").fetchone()[0]  # noqa: E731
+    return {"settings": settings(), "running": running(), "libraries": len(site_config.LIBRARIES),
+            "progress": dict(row) if row else None, "problems": problems(db),
+            "counts": {"checked": count("1"), "ok": count("status = 'ok'"), "ignored": count("ignored = 1 AND status != 'ok'"),
+                       "problems": count("status != 'ok' AND ignored = 0")}}
+
+
+def handle(request):
+    action = request.get("action")
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.closing(connect()) as db:
+        if action == "save":
+            value = check_settings(request)
+            temporary = STATE / "settings.json.new"
+            temporary.write_text(json.dumps(value))
+            os.replace(temporary, STATE / "settings.json")
+        elif action == "check-now":
+            (STATE / "check-now").touch()
+        elif action in ("ignore", "again"):
+            path = request.get("path")
+            if not isinstance(path, str) or not db.execute("SELECT 1 FROM files WHERE path = ?", (path,)).fetchone():
+                raise ValueError("That file is no longer listed. Reload the page.")
+            with db:
+                if action == "ignore":  # until the file changes
+                    db.execute("UPDATE files SET ignored = 1 WHERE path = ?", (path,))
+                else:
+                    db.execute("UPDATE files SET fingerprint = '' WHERE path = ?", (path,))
+                    (STATE / "check-now").touch()
+        elif action == "show-ignored":
+            with db:
+                db.execute("UPDATE files SET ignored = 0")
+        elif action != "status":
+            raise ValueError("Invalid File Health request.")
+        return overview(db)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["scheduled"]:
+        scheduled()
+        sys.exit(0)
+    try:
+        print(json.dumps({"result": handle(json.loads(sys.stdin.buffer.readline(65536)))}))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(json.dumps({"error": str(error) or "File Health could not finish the request."}))

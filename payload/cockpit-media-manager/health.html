@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>File Health · Media Manager</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="media-nav.css">
+  <link rel="stylesheet" href="cockpit-kit.css">
+  <script defer src="../base1/cockpit.js"></script>
+  <script defer src="cockpit-kit.js"></script>
+  <script defer src="plugin-update.js"></script>
+  <script defer src="media-nav.js"></script>
+  <script defer src="health.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>File Health</h1>
+        <p>Finds videos in your libraries that are damaged or cut off, before you sit down to watch them. Files are only read, never changed.</p>
+      </div>
+    </header>
+
+    <section aria-labelledby="progress-heading">
+      <header class="mm-panel-head"><h2 id="progress-heading">Progress</h2><span class="mm-spacer"></span>
+        <button type="button" id="health-now">Check now</button></header>
+      <div id="health-tiles"></div>
+      <p id="health-note" class="note" role="status">Loading…</p>
+      <p id="health-status" class="mm-status" role="status"></p>
+    </section>
+
+    <section aria-labelledby="problems-heading">
+      <header class="mm-panel-head"><h2 id="problems-heading">Problems found</h2><span class="mm-spacer"></span>
+        <button type="button" id="health-ignored" hidden>Show ignored files</button></header>
+      <p class="note">Damaged files can't be opened, or part of them is missing. Files with errors usually play, perhaps with a glitch. To fix one, get it again or restore it from a backup; it is checked again once it changes.</p>
+      <table class="mm-grid">
+        <thead><tr><th>File</th><th>Problem</th><th class="col-status">Result</th><th class="col-act"></th></tr></thead>
+        <tbody id="health-rows"></tbody>
+      </table>
+    </section>
+
+    <section aria-labelledby="options-heading">
+      <h2 id="options-heading">Checking</h2>
+      <form id="health-form" class="mm-stack">
+        <label class="checkbox"><input id="health-on" type="checkbox"> Check the libraries in the background</label>
+        <label for="health-depth">How thoroughly</label>
+        <select id="health-depth">
+          <option value="quick">Quick: opens each file, plays the first half minute and looks for its end</option>
+          <option value="full">Thorough: decodes every file from start to end (slow)</option>
+        </select>
+        <label for="health-again">Check healthy files again</label>
+        <select id="health-again">
+          <option value="0">Only when they change</option>
+          <option value="90">After 3 months</option>
+          <option value="180">After 6 months</option>
+          <option value="365">After a year</option>
+        </select>
+        <span class="help">It works for up to 45 minutes of each hour at the lowest priority, new and changed files first, and follows Encode's quiet hours.</span>
+        <div class="actions">
+          <button type="submit" class="primary" id="health-save">Save</button>
+          <span id="health-saved" class="mm-status" role="status"></span>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

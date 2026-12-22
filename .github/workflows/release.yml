@@ -62,6 +62,9 @@ jobs:
           python3 tests/test_added_encode.py
           python3 tests/test_added_tree.py
           python3 tests/test_added_dedup.py
+          python3 tests/test_quiet_hours.py
+          python3 tests/test_health.py
+          python3 tests/test_alerts.py
           python3 tests/test_install.py
           cmp VERSION payload/VERSION  # the version, in one place for the Overview's check and in the release archive
           shellcheck install.sh package-release
