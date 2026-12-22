@@ -29,6 +29,7 @@
                     <p class="muted" id="refreshed"></p>
                 </div>
             </details>
+            <button type="button" id="update-shortcut" hidden>Update</button>
             <button type="button" id="refresh">Refresh</button>
             <a id="open-server" class="button" target="_blank" rel="noopener noreferrer" hidden>Open Prowlarr ↗</a>
         </div>
@@ -139,6 +140,22 @@
         <h2 id="activity-heading">Recent activity</h2>
         <p class="muted">The latest 30 recorded searches, grabs and failures.</p>
         <div id="activity">Loading…</div>
+    </section>
+
+    <section aria-labelledby="version-heading">
+        <h2 id="version-heading">Prowlarr version</h2>
+        <div class="pu-row">
+            <div class="pu-facts">
+                <div><div class="pu-sub">Installed</div><div class="pu-v" id="version-installed">—</div></div>
+                <div><div class="pu-sub">Newest</div><div class="pu-v" id="version-newest">—</div></div>
+                <div><div class="pu-sub">Updated by</div><div class="pu-v" id="version-method">—</div></div>
+                <div><div class="pu-sub">Status</div><span class="pu-badge" id="version-status" role="status">Checking…</span></div>
+            </div>
+            <span class="pu-spacer"></span>
+            <button type="button" id="version-check">Check again</button>
+            <button type="button" id="version-update" hidden>Update Prowlarr</button>
+        </div>
+        <p class="muted" id="version-help" hidden></p>
     </section>
 </main>
 </body>

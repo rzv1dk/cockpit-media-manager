@@ -38,14 +38,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def api_request(server, key, endpoint, params=(), timeout=8, *, grab=None):
+def api_request(server, key, endpoint, params=(), timeout=8, *, grab=None, post=None):
     url = server + "/api/v1/" + endpoint
     if params:
         url += "?" + urlencode(params, doseq=True)
     headers = {"X-Api-Key": key, "Accept": "application/json"}
     body = None
     if grab is not None:
-        body = json.dumps(grab).encode()
+        post = grab
+    if post is not None:
+        body = json.dumps(post).encode()
         headers["Content-Type"] = "application/json"
     request = Request(url, data=body, headers=headers)
     try:
@@ -302,13 +304,90 @@ def download(server, key, cache, request):
     return {"sent": True}
 
 
+def version_parts(value):
+    """A Prowlarr version (four numbers, like 2.0.5.5160) as numbers to compare, or None."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{1,9}(\.\d{1,9}){1,3}", value):
+        return None
+    return tuple(int(part) for part in value.split("."))
+
+
+def update_status(get):
+    """The installed and newest versions, and who installs updates: Prowlarr itself ("self"), a new Docker image
+    ("docker") or something else outside Prowlarr, such as a package manager ("package"). The rule is Prowlarr's own:
+    the way its package says it's updated decides, unless the administrator set an update script."""
+    system = select(get("system/status"), "version isDocker isContainerized packageUpdateMechanism packageUpdateMechanismMessage packageAuthor")
+    installed = version_parts(system.get("version"))
+    if installed is None:
+        raise ApiError("Prowlarr did not report its version.")
+    package = str(system.get("packageUpdateMechanism") or "builtIn").lower()
+    try:  # only this one field is kept: the same reply holds the API key and other secrets
+        script = str(select(get("config/host"), "updateMechanism").get("updateMechanism")).lower() == "script"
+    except ApiError:
+        script = False
+    method = "self" if script or package in ("builtin", "script") else "docker" if package == "docker" else "package"
+    result = {"version": system["version"], "method": method, "script": script,
+              "container": system.get("isContainerized") is True or system.get("isDocker") is True,
+              "note": str(system.get("packageUpdateMechanismMessage") or "")[:300], "available": None, "major": False}
+    listed = get("update", timeout=30)
+    if not isinstance(listed, list):
+        raise ApiError("Prowlarr returned an unexpected list of updates.")
+    versions = [row["version"] for row in listed if isinstance(row, dict) and version_parts(row.get("version"))]
+    newest = max(versions, key=version_parts, default=None)
+    if newest and version_parts(newest) > installed:
+        result["available"], result["major"] = newest, version_parts(newest)[0] > installed[0]
+    return result
+
+
+def start_update(server, key, get, request):
+    """Ask Prowlarr to install the version that was confirmed on the page, and nothing else."""
+    current = update_status(get)
+    if current["method"] != "self":
+        raise ApiError("This Prowlarr is updated from outside: " + (
+            "update its Docker image." if current["method"] == "docker" else "use its package manager."))
+    if not current["available"]:
+        raise ApiError(f"Prowlarr {current['version']} is already the newest version.")
+    if request.get("version") != current["available"]:
+        raise ApiError(f"The newest version is now {current['available']}. Check again, then confirm that one.")
+    reply = api_request(server, key, "command", timeout=30,
+                        post={"name": "ApplicationUpdate", "installMajorUpdate": current["major"]})
+    if not isinstance(reply, dict) or type(reply.get("id")) is not int:
+        raise ApiError("Prowlarr did not confirm the update. Check System, Updates in Prowlarr before trying again.")
+    return {"id": reply["id"], "from": current["version"], "to": current["available"]}
+
+
+def update_progress(get, request):
+    """The running version and how the update command is going. Prowlarr doesn't answer while it restarts."""
+    number = request.get("id")
+    if type(number) is not int or not 0 < number <= 2147483647:
+        raise ApiError("Invalid update.")
+    try:
+        version = select(get("system/status"), "version").get("version")
+    except ApiError as error:
+        return {"version": None, "waiting": str(error)}
+    try:
+        command = get(f"command/{number}")
+    except ApiError:
+        command = {}  # not kept over the restart
+    state = str(command.get("status", "")).lower() if isinstance(command, dict) else ""
+    reason = ""
+    if state in ("failed", "aborted", "cancelled"):
+        # The first line of the exception, without its type; the rest is a stack trace.
+        first = str(command.get("exception") or command.get("message") or "").strip().splitlines()[:1]
+        reason = re.sub(r"^[\w.]*Exception: ", "", first[0])[:300] if first else ""
+        reason = reason or f"The update {state}."
+    return {"version": version, "status": state, "failed": reason}
+
+
 def run_api(server, key, request, cache):
     def get(endpoint, params=(), timeout=8):
         return api_request(server, key, endpoint, params, timeout)
 
     if request["action"] == "download":
         return download(server, key, cache, request)
-    data = overview(get) if request["action"] == "overview" else search(get, request, server, cache)
+    actions = {"overview": lambda: overview(get), "search": lambda: search(get, request, server, cache),
+               "update-status": lambda: update_status(get), "update": lambda: start_update(server, key, get, request),
+               "update-progress": lambda: update_progress(get, request)}
+    data = actions[request["action"]]()
     return json.loads(json.dumps(data).replace(key, "[redacted]"))
 
 
@@ -381,7 +460,7 @@ def cockpit(request):
     if action == "test":
         _, _, version = test_connection(config, request)
         return {"version": version}
-    if action not in ("settings", "overview", "search", "download"):
+    if action not in ("settings", "overview", "search", "download", "update-status", "update", "update-progress"):
         raise ApiError("Unsupported Cockpit request.")
     connection = load_connection(config)
     if action == "settings":
