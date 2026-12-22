@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 # Tests run with a read-only token: they install packages from PyPI and browsers from the
 # internet, so nothing they run can push to the repository or sign a release. Only the
-# release job, for a version tag and after the tests pass, can write; it builds the release
+# release job, for a version tag or a push to main and after the tests pass, can write; it builds the release
 # from the tagged commit itself and installs nothing.
 permissions:
   contents: read
@@ -86,19 +86,51 @@ jobs:
           PY
   release:
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write      # signs the attestation (Sigstore)
       attestations: write  # stores it with the repository
+    concurrency:
+      group: release
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - name: Decide whether to publish
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A version tag always publishes. A push to main publishes when VERSION names a version
+          # that has no tag yet, so merging a version bump is all a release takes.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"; publish=true
+          else
+            version=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$GITHUB_SHA" | tr -d '[:space:]')
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            tag="v$version"
+            if answer=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" 2>&1); then
+              publish=false; echo "$tag is already released: nothing to publish."
+            elif grep -q "HTTP 404" <<<"$answer"; then
+              publish=true; echo "$tag has no tag yet: publishing it from $GITHUB_SHA."
+            else
+              echo "$answer"; exit 1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.publish == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false
       - name: Build release files
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          test "v$(cat payload/VERSION)" = "$GITHUB_REF_NAME"
+          test "v$(cat payload/VERSION)" = "$TAG"
           cmp VERSION payload/VERSION
           sh package-release dist
           test "$(wc -l < dist/SHA256SUMS)" = 1  # installed v1.0.0 helpers accept exactly one line
@@ -111,11 +143,14 @@ jobs:
                                  Path(root), Path("payload/VERSION").read_text().strip())
           PY
       - name: Sign release files (GitHub artifact attestation)
+        if: steps.plan.outputs.publish == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4
         with:
           subject-path: |
             dist/*
       - name: Publish stable release
+        if: steps.plan.outputs.publish == 'true'
         env:
+          TAG: ${{ steps.plan.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+        run: gh release create "$TAG" --target "$GITHUB_SHA" dist/* --generate-notes --repo "$GITHUB_REPOSITORY"
