@@ -11,13 +11,15 @@
 # --no-deps     do not install packages with apt
 # --no-services do not install or start the background workers
 # --uninstall   stop the workers and remove the links; releases, settings and media stay
-# --status      show the installed release and the state of the three background units
+# --status      show the installed release and the state of the five background units
 #               for --user (default: the sudo user, else you); needs no sudo
 #
 # The background units, one set per --user:
 #   cockpit-media-encode@NAME.service   encode queue worker
 #   cockpit-media-audio@NAME.service    audio language jobs worker
 #   cockpit-media-tvshows@NAME.timer    hourly TV Shows check
+#   cockpit-media-health@NAME.timer     hourly File Health check (when turned on)
+#   cockpit-media-alerts@NAME.timer     alerts, every 15 minutes, through Updates' notifications
 #
 # Each release's files are checked against its SHA256SUMS before anything is installed.
 # Settings, credentials, queues and media are never changed by this script.
@@ -40,10 +42,10 @@ HELPER="${MM_TEST_HELPER:-$SBIN/$UPDATER}"
 user="${SUDO_USER:-}" version="" from="" deps=1 services=1 uninstall=0 status=0
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
-# The three background units of one user, in the order they are started.
+# The five background units of one user, in the order they are started.
 units_for() {
     printf '%s\n' "cockpit-media-encode@$1.service" "cockpit-media-audio@$1.service" \
-        "cockpit-media-tvshows@$1.timer"
+        "cockpit-media-tvshows@$1.timer" "cockpit-media-health@$1.timer" "cockpit-media-alerts@$1.timer"
 }
 # YouTube shortcuts were removed in 2.15.0: stop the timers an older install enabled, for every user, and
 # remove their unit files. The .strm files and each user's saved channel list stay.
@@ -139,10 +141,10 @@ if [ "$status" = 1 ]; then
         printf '  %-40s %-14s %-10s%s\n' "$name" "${enabled:-unknown}" "${active:-unknown}" "$extra"
     done
     if [ "$problems" = 0 ]; then
-        say "All three are enabled and active."
+        say "All five are enabled and active."
         exit 0
     fi
-    say "$problems of the three are not enabled and active. Rerun: sudo sh install.sh --user $user --from FOLDER (or without --from)."
+    say "$problems of the five are not enabled and active. Rerun: sudo sh install.sh --user $user --from FOLDER (or without --from)."
     exit 3
 fi
 
@@ -152,7 +154,7 @@ if [ "$uninstall" = 1 ]; then
     seen=" "
     for name in $( [ -z "$user" ] || units_for "$user"; for path in "$UNITS"/*.wants/cockpit-media-*@*; do [ -L "$path" ] && basename "$path"; done; true ); do
         case "$name" in
-            cockpit-media-encode@*.service|cockpit-media-audio@*.service|cockpit-media-youtube@*.timer|cockpit-media-tvshows@*.timer) ;;
+            cockpit-media-encode@*.service|cockpit-media-audio@*.service|cockpit-media-youtube@*.timer|cockpit-media-tvshows@*.timer|cockpit-media-health@*.timer|cockpit-media-alerts@*.timer) ;;
             *) continue ;;
         esac
         instance=${name#*@}; instance=${instance%.*}
@@ -169,14 +171,16 @@ if [ "$uninstall" = 1 ]; then
     fi
     rm -f "$UNITS/cockpit-media-encode@.service" "$UNITS/cockpit-media-audio@.service" \
           "$UNITS/cockpit-media-youtube@.service" "$UNITS/cockpit-media-youtube@.timer" \
-          "$UNITS/cockpit-media-tvshows@.service" "$UNITS/cockpit-media-tvshows@.timer"
+          "$UNITS/cockpit-media-tvshows@.service" "$UNITS/cockpit-media-tvshows@.timer" \
+          "$UNITS/cockpit-media-health@.service" "$UNITS/cockpit-media-health@.timer" \
+          "$UNITS/cockpit-media-alerts@.service" "$UNITS/cockpit-media-alerts@.timer"
     systemctl_ daemon-reload || true
     for path in "$COCKPIT"/cockpit-media-manager "$COCKPIT"/disk-usage "$COCKPIT"/cockpit-plugins "$LIBEXEC"/* "$SBIN/$UPDATER"; do
         [ -L "$path" ] || [ "$path" = "$SBIN/$UPDATER" ] || continue
         case "$(readlink "$path" 2>/dev/null || true)" in "$BASE"/*) rm -f "$path" ;; esac
     done
     rm -f "$SBIN/$UPDATER"
-    say "Removed the Media Manager links and the encode, audio and TV Shows units. Releases in $BASE, settings in $CONFIG and"
+    say "Removed the Media Manager links and the encode, audio, TV Shows, File Health and alerts units. Releases in $BASE, settings in $CONFIG and"
     say "each user's saved state were kept; delete them yourself if you no longer need them."
     exit 0
 fi
@@ -296,17 +300,58 @@ Persistent=true
 
 [Install]
 WantedBy=timers.target"
+    unit cockpit-media-health@.service "[Unit]
+Description=Media Manager File Health check for %i
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=%i
+ExecStart=/usr/bin/python3 $LIBEXEC/cockpit-disk-usage-queue/health.py scheduled
+Nice=19
+IOSchedulingClass=idle
+NoNewPrivileges=yes"
+    unit cockpit-media-health@.timer "[Unit]
+Description=Hourly File Health check for %i (it acts only when turned on)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target"
+    # As root, because only root may send with Updates' notifications; it looks things up as the user.
+    unit cockpit-media-alerts@.service "[Unit]
+Description=Media Manager alerts for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I $LIBEXEC/cockpit-disk-usage-queue/alerts.py send %i
+Nice=10
+PrivateTmp=yes
+ProtectSystem=full"
+    unit cockpit-media-alerts@.timer "[Unit]
+Description=Media Manager alerts for %i, every 15 minutes
+
+[Timer]
+OnCalendar=*:7/15
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target"
     retire_youtube
     systemctl_ daemon-reload
-    # shellcheck disable=SC2046  # three checked unit names, no spaces
+    # shellcheck disable=SC2046  # five checked unit names, no spaces
     systemctl_ enable --now $(units_for "$user")
     systemctl_ restart "cockpit-media-encode@$user.service" "cockpit-media-audio@$user.service"
     say "Background units for $user are enabled and running:"
     say "  cockpit-media-encode@$user.service (encode queue), cockpit-media-audio@$user.service (audio languages),"
-    say "  cockpit-media-tvshows@$user.timer (TV Shows, hourly)."
+    say "  cockpit-media-tvshows@$user.timer (TV Shows, hourly), cockpit-media-health@$user.timer (File Health, hourly),"
+    say "  cockpit-media-alerts@$user.timer (alerts, every 15 minutes)."
     say "Check them any time with: sh install.sh --status --user $user"
 else
-    say "The background units (encode, audio and TV Shows) were not installed or changed (--no-services)."
+    say "The background units (encode, audio, TV Shows, File Health and alerts) were not installed or changed (--no-services)."
 fi
 
 installed=$("$HELPER" status 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("installed") or "")' || true)

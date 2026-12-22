@@ -14,6 +14,7 @@ const mediaSections = [
         { route: "/cockpit-media-manager/audio-languages", file: "audio-languages.html", label: "Audio Languages", icon: "audio" },
         { route: "/cockpit-media-manager/deduplication", file: "deduplication.html", label: "Deduplication", icon: "copy" },
         { route: "/cockpit-media-manager/tree-size", file: "tree-size.html", label: "Tree Size", icon: "tree" },
+        { route: "/cockpit-media-manager/health", file: "health.html", label: "File Health", icon: "pulse" },
     ]],
     ["Downloads", [
         { route: "/cockpit-media-manager/prowlarr", file: "prowlarr.html", label: "Prowlarr", icon: "search" },
@@ -37,6 +38,7 @@ const mediaIcons = {
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     tv: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M8 2l4 4 4-4M8 22h8"/>',
     tree: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M20.5 14.5l-5.2-1.4M7.5 19.5l2.6-4.4"/>',
+    pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
     lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
@@ -56,7 +58,7 @@ const mediaRoot = document.documentElement;
 const currentMediaPage = window.location.pathname.split("/").pop() || "index.html";
 const standaloneShell = document.body.dataset.mediaShell === "standalone";
 mediaRoot.classList.add("media-manager",
-    ["index.html", "tvshows.html", "encode.html", "rename.html", "audio-languages.html", "deduplication.html", "tree-size.html", "logs.html", "settings.html"]
+    ["index.html", "tvshows.html", "encode.html", "rename.html", "audio-languages.html", "deduplication.html", "tree-size.html", "health.html", "logs.html", "settings.html"]
         .includes(currentMediaPage) || standaloneShell ? "media-library" : "media-service");
 
 const mediaSystemTheme = window.matchMedia("(prefers-color-scheme: dark)");

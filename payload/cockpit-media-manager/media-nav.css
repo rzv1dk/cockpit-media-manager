@@ -570,3 +570,15 @@
 /* Page styles give every input a tall box; the picker's tick boxes stay tick-box sized and in line. */
 .media-manager main .mf-item input { width: auto; min-height: 0; height: auto; padding: 0; margin: 0; flex: none; align-self: center; }
 .mf-scope { max-width: 48rem; }
+/* Quiet hours (Encode), Alerts (Settings) and File Health's options: short controls in a readable column. */
+#quiet-form, #alerts-form, #health-form { display: flex; flex-direction: column; gap: 10px; max-width: 46rem; }
+#quiet-form .checkbox, #alerts-form .checkbox, #health-form .checkbox { color: inherit; font-weight: 400; gap: 8px; margin: 0; }
+#quiet-form input[type=checkbox], #alerts-form input[type=checkbox], #health-form input[type=checkbox] { flex: none; width: auto; margin: 0; }
+#quiet-form .mm-inline, #alerts-form .mm-sub { margin: 0 0 0 24px; max-width: none; flex-wrap: wrap; }
+#quiet-form .mm-inline label, #alerts-form .mm-sub { display: flex; align-items: center; gap: 8px; color: inherit; font-weight: 400; }
+#quiet-form input[type=time] { flex: none; width: 9.5rem; }
+#alerts-form input[type=number] { width: 7rem; }
+#quiet-form #quiet-no-emby { margin: 0 0 0 24px; }
+#health-form select { max-width: 100%; }
+#health-rows .mm-badge { white-space: nowrap; }
+#health-rows .act button + button { margin-left: 6px; }

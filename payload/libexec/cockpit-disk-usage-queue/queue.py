@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import encoder
 import media
+import quiet_hours
 import site_config
 
 
@@ -22,6 +23,7 @@ STATE = Path.home() / ".local/state/cockpit-disk-usage"
 PRESETS = ("fast", "medium", "slow")
 ACTIVE = ("queued", "running", "cancelling")
 ROLLBACK = site_config.ROLLBACK_NAME
+HOLD_FRESH = 60  # seconds a worker's reason for waiting counts for; it repeats it while it waits
 
 
 def output_folder():
@@ -55,7 +57,46 @@ def connect():
     # Space freed by deleting rollback copies. A table of its own, not a new column in outputs, so an
     # older release (after a rollback) can still write outputs rows the way it always has.
     db.execute("CREATE TABLE IF NOT EXISTS purged (job_id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0)")
+    # Why the worker is waiting (quiet hours, or someone watching), for the page.
+    db.execute("CREATE TABLE IF NOT EXISTS hold (id INTEGER PRIMARY KEY CHECK (id = 1), reason TEXT NOT NULL, at INTEGER NOT NULL)")
     return db
+
+
+def set_hold(db, reason):
+    with db:
+        db.execute("INSERT INTO hold VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET reason = excluded.reason, at = excluded.at",
+                   (reason, int(time.time())))
+
+
+def current_hold(db):
+    row = db.execute("SELECT * FROM hold").fetchone()
+    return row["reason"] if row and time.time() - row["at"] < HOLD_FRESH else ""
+
+
+class Pause:
+    """Holds a running encode for quiet hours by stopping its processes, FFmpeg included, and lets them carry on later.
+    Nothing is lost: the encode continues from where it stopped."""
+
+    def __init__(self, db, watch):
+        self.db, self.watch, self.paused, self.looked = db, watch, False, 0
+
+    def look(self, child):
+        if time.monotonic() - self.looked < 5:
+            return
+        self.looked = time.monotonic()
+        reason = self.watch.hold(running=True)
+        if reason:
+            set_hold(self.db, reason)
+        if bool(reason) != self.paused:
+            self.paused = bool(reason)
+            if not reason:
+                set_hold(self.db, "")
+            signal_group(child, signal.SIGSTOP if reason else signal.SIGCONT)
+
+
+def signal_group(child, number):
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, number)
 
 
 def checked_source(path, expected):
@@ -220,7 +261,15 @@ def run_worker(db):
     with db:
         db.execute("UPDATE jobs SET status = 'failed', message = 'Interrupted; check the output before retrying.' WHERE status = 'running'")
         db.execute("UPDATE jobs SET status = 'cancelled', message = 'Cancelled.' WHERE status = 'cancelling'")
+    watch = quiet_hours.Watch()
+    set_hold(db, "")
     while True:
+        if db.execute("SELECT 1 FROM jobs WHERE status = 'queued' LIMIT 1").fetchone() and (reason := watch.hold()):
+            set_hold(db, reason)
+            time.sleep(5)
+            continue
+        if current_hold(db):
+            set_hold(db, "")
         with db:
             db.execute("BEGIN IMMEDIATE")
             job = db.execute("SELECT * FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
@@ -242,11 +291,13 @@ def run_worker(db):
                 with tempfile.TemporaryFile(mode="w+t") as log:
                     with subprocess.Popen([sys.executable, __file__, "job", str(job["id"]), staging],
                                           start_new_session=True, stderr=log) as child:
+                        pause = Pause(db, watch)
                         while child.poll() is None:
                             state = db.execute("SELECT status FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0]
                             if state == "cancelling":
                                 stop(child)
                                 break
+                            pause.look(child)
                             time.sleep(0.5)
                     log.seek(0)
                     message = log.read()[-2400:].strip() or "Encoding process ended without publishing an output."
@@ -338,6 +389,7 @@ def delete_original(db, job_id):
 def stop(child):
     try:
         os.killpg(child.pid, signal.SIGTERM)
+        os.killpg(child.pid, signal.SIGCONT)  # a paused encode ends only once it runs again
         child.wait(timeout=5)
     except (subprocess.TimeoutExpired, ProcessLookupError):
         pass
@@ -358,6 +410,8 @@ def main():
             action.add_argument("--replace", action="store_true")
     sub.add_parser("list")
     sub.add_parser("review")
+    quiet = sub.add_parser("quiet-hours")
+    quiet.add_argument("settings", nargs="?", type=json.loads)
     sub.add_parser("worker")
     sub.add_parser("cancel").add_argument("id", type=int)
     sub.add_parser("retry").add_argument("id", type=int)
@@ -383,6 +437,10 @@ def main():
             current = db.execute("SELECT * FROM jobs WHERE status IN (?, ?, ?) ORDER BY id", ACTIVE)
             history = db.execute("SELECT * FROM jobs WHERE status NOT IN (?, ?, ?) ORDER BY id DESC LIMIT 10", ACTIVE)
             return [dict(row) for row in (*current, *history)]
+        if args.command == "quiet-hours":
+            settings = quiet_hours.save(args.settings) if isinstance(args.settings, dict) else quiet_hours.read()
+            return {"settings": settings, "waiting": current_hold(db), "emby": quiet_hours.emby_connection() is not None,
+                    "clock": time.strftime("%H:%M")}
         if args.command == "review":
             return review(db)
         if args.command == "delete-original":

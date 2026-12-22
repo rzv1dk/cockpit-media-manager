@@ -18,6 +18,8 @@
                         "rename",
                         "deduplication",
                         "tree size",
+                        "file health",
+                        "damaged",
                         "movies",
                         "tv shows",
                         "tv",

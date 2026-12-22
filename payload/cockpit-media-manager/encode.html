@@ -8,6 +8,7 @@
   <script defer src="../base1/cockpit.js"></script>
   <script defer src="media-folders.js"></script>
   <script defer src="page.js"></script>
+  <script defer src="quiet-hours.js"></script>
     <link rel="stylesheet" href="media-nav.css">
     <script defer src="cockpit-kit.js"></script>
     <script defer src="plugin-update.js"></script>
@@ -98,7 +99,27 @@
     <section id="encode-queue" aria-labelledby="queue-heading">
       <h2 id="queue-heading">Encoding queue</h2>
       <p id="queue-status" role="status">Loading queue…</p>
+      <p id="quiet-waiting" class="mm-banner" role="status" hidden></p>
       <ol id="jobs" class="jobs"></ol>
+    </section>
+    <section id="quiet-panel" aria-labelledby="quiet-heading">
+      <h2 id="quiet-heading">Quiet hours</h2>
+      <p class="note">When Encode may work. A running encode is paused outside these times and carries on from where it stopped. File Health follows the same rules.</p>
+      <form id="quiet-form">
+        <label class="checkbox"><input id="quiet-hours" type="checkbox"> Encode only between</label>
+        <div class="mm-inline">
+          <label>From <input id="quiet-start" type="time" required></label>
+          <label>to <input id="quiet-end" type="time" required></label>
+          <span id="quiet-clock" class="note"></span>
+        </div>
+        <label class="checkbox"><input id="quiet-finish" type="checkbox"> Let a running encode finish when the time is up</label>
+        <label class="checkbox"><input id="quiet-emby" type="checkbox"> Pause while someone is watching in Emby</label>
+        <p id="quiet-no-emby" class="note" hidden>This needs an Emby connection, saved in Settings.</p>
+        <div class="actions">
+          <button type="submit" class="primary" id="quiet-save">Save</button>
+          <span id="quiet-status" class="mm-status" role="status"></span>
+        </div>
+      </form>
     </section>
     <section id="encode-review" aria-labelledby="review-heading">
       <h2 id="review-heading">Ready to review</h2>
