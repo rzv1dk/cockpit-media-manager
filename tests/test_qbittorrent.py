@@ -9,6 +9,7 @@ import importlib.machinery
 import json
 import os
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -132,12 +133,34 @@ class Qbit(http.server.BaseHTTPRequestHandler):
         self.reply(200, "")
 
 
+class GitHub(http.server.BaseHTTPRequestHandler):
+    """qBittorrent's release tags, as GitHub lists them: those starting with the address's last part."""
+    tags, code, asked = ["5.0.0", "5.10.1", "5.2.0", "5.3.0beta1", "5.9.4", "6.0.0rc1"], 200, 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        GitHub.asked += 1
+        if "Authorization" in self.headers or "Cookie" in self.headers:
+            GitHub.code = 500  # nothing private may go to GitHub
+        wanted = self.path.rsplit("/", 1)[-1]
+        data = json.dumps([{"ref": f"refs/tags/release-{tag}"} for tag in self.tags if f"release-{tag}".startswith(wanted)]).encode()
+        self.send_response(self.code)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+github = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
+threading.Thread(target=github.serve_forever, daemon=True).start()
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Qbit)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = f"http://127.0.0.1:{server.server_port}"
 
 with tempfile.TemporaryDirectory() as home:
-    env = {"PATH": os.environ["PATH"], "HOME": home}
+    env = {"PATH": f"{home}/bin:{os.environ['PATH']}", "HOME": home, "QBITTORRENT_PROC": f"{home}/proc",
+           "QBITTORRENT_TAGS_URL": f"http://127.0.0.1:{github.server_port}/tags/"}
 
     def call(**request):
         done = subprocess.run([sys.executable, "-I", str(helper), "--cockpit"], input=json.dumps(request) + "\n",
@@ -273,6 +296,57 @@ with tempfile.TemporaryDirectory() as home:
     assert call(action="file-priority", hash=HASHES[4], indexes=[0], priority=0, revision=revision) == {}
     assert calls[-1] == ("filePrio", {"hash": HASHES[4], "id": "0", "priority": "0"})
 
+    # The version against the newest release, and how this server's qBittorrent is installed.
+    fake["legacy"] = False
+    revision = call(action="save-connection", server=url, key=KEY)["revision"]
+    proc, tools = Path(home) / "proc", Path(home) / "bin"
+    tools.mkdir()
+
+    def processes(*groups):
+        shutil.rmtree(proc, ignore_errors=True)
+        proc.mkdir()
+        for number, (name, group) in enumerate(groups, 100):
+            (proc / str(number)).mkdir()
+            (proc / str(number) / "comm").write_text(name + "\n")
+            (proc / str(number) / "cgroup").write_text(f"0::{group}\n")
+
+    def apt(installed, candidate):
+        (tools / "apt-cache").write_text(f"#!/bin/sh\n[ \"$2\" = qbittorrent-nox ] || exit 0\necho 'qbittorrent-nox:'\n"
+                                         f"echo '  Installed: {installed}'\necho '  Candidate: {candidate}'\n")
+        (tools / "apt-cache").chmod(0o755)
+
+    apt("(none)", "4.6.3-1")
+    processes(("sshd", "/system.slice/ssh.service"))
+    state = call(action="version-status", revision=revision)
+    assert state == {"version": "5.2.0", "newest": "5.10.1", "outdated": True, "method": "unknown", "package": "", "candidate": None}, state
+    asked = GitHub.asked
+    assert call(action="version-status", revision=revision)["newest"] == "5.10.1" and GitHub.asked == asked, "kept, not asked again"
+    processes(("qbittorrent-nox", "/system.slice/docker-0123.scope"))
+    assert call(action="version-status", revision=revision)["method"] == "docker"
+    processes(("qbittorrent-nox", "/machine.slice/libpod-0123.scope"))
+    assert call(action="version-status", revision=revision)["method"] == "podman"
+    processes(("qbittorrent-nox", "/system.slice/docker-0123.scope"), ("qbittorrent-nox", "/system.slice/qbittorrent.service"))
+    assert call(action="version-status", revision=revision)["method"] == "unknown", "two of them: which one answers isn't known"
+    processes(("qbittorrent-nox", "/system.slice/qbittorrent.service"))
+    assert call(action="version-status", revision=revision)["method"] == "other", "no package is installed"
+    apt("1:5.2.0-1ubuntu2", "1:5.9.4-1")
+    state = call(action="version-status", revision=revision)
+    assert (state["method"], state["package"], state["candidate"]) == ("package", "qbittorrent-nox", "5.9.4"), state
+    apt("5.2.0-1", "5.2.0-1")
+    assert call(action="version-status", revision=revision)["candidate"] is None, "apt has nothing newer"
+    apt("4.6.3-1", "4.6.3-1")
+    assert call(action="version-status", revision=revision)["method"] == "other", "the package isn't the version that answers"
+    GitHub.tags = ["5.2.0", "6.0.0", "6.1.0beta1"]
+    assert call(action="version-status", force=True, revision=revision)["newest"] == "6.0.0", "a new major version is found"
+    GitHub.tags = ["5.2.0", "5.3.0rc1"]
+    assert call(action="version-status", force=True, revision=revision)["outdated"] is False
+    GitHub.code = 403
+    assert "limiting requests" in call(action="version-status", force=True, revision=revision)["error"]
+    assert KEY not in (config / "newest-version.json").read_text()
+    fake["legacy"] = True
+    revision = call(action="save-connection", server=url, auth="password", username=USER, password=PASSWORD)["revision"]
+    assert call(action="version-status", revision=revision)["version"] == "4.6.7", "a username and password sign-in works too"
+
     # TV Shows uses the helper as a module with the saved connection, whichever sign-in it is.
     sys.modules.pop("qbittorrent_cockpit", None)
     qb = importlib.machinery.SourceFileLoader("qbittorrent_cockpit", str(helper)).load_module()
@@ -293,4 +367,4 @@ with tempfile.TemporaryDirectory() as home:
     fake["ban"] = False
 server.shutdown()
 print("qBittorrent no built-in connection, saved connection, health facts, bulk start/stop/remove, refusal, "
-      "username and password sign-in, re-sign-in, pre-5.0 names and old saved file tests passed.")
+      "username and password sign-in, re-sign-in, pre-5.0 names, old saved file and version tests passed.")
