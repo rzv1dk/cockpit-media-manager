@@ -77,3 +77,7 @@ progress { width: 5rem; display: block; accent-color: var(--blue); }
 /* Details: the torrent's facts as a compact two-column table. */
 .table-wrap.facts { max-width: 40rem; }
 .table-wrap.facts td:first-child { min-width: 9rem; font-weight: 600; }
+/* The version panel's status: readable on the dark theme too, and long errors wrap. */
+.media-dark #version-status.info { color: #a6ccff; }
+#version-status { max-width: 36rem; overflow-wrap: anywhere; }
+#version-help { margin: 12px 0 0; }

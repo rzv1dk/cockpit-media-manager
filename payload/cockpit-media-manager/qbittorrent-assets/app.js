@@ -532,6 +532,53 @@ async function addTorrent(event) {
     });
 }
 
+/* qBittorrent's version against the newest release. qBittorrent can't update itself (its Web API has no such request),
+   so the panel says how to, for the way it's installed when that can be told. */
+const installedAs = { docker: "Docker container", podman: "Podman container", package: "Ubuntu or Debian package", other: "Installed by hand", unknown: "Not known" };
+const backup = "Stop or finish active downloads first; the queue and settings are kept.";
+
+function updateHelp(data) {
+    const compose = tool => `Pull the newer image and recreate the container, for example: ${tool} compose pull qbittorrent && ${tool} compose up -d qbittorrent. ${backup}`;
+    if (data.method === "docker" || data.method === "podman") return compose(data.method);
+    if (data.method === "package") {
+        return data.candidate
+            ? `apt offers ${data.candidate}. Install it from the Updates page, or with: sudo apt install --only-upgrade ${data.package}. ${backup}`
+            : `apt doesn’t offer a newer version yet. Refresh the package lists in Updates; Ubuntu and Debian often stay on an older qBittorrent, and its developers’ package source (ppa:qbittorrent-team/qbittorrent-stable, for Ubuntu) has newer ones.`;
+    }
+    if (data.method === "other") return `Replace the program with the newer one, the same way it was installed, then restart it. ${backup}`;
+    return `qBittorrent runs on another server, or how it’s installed can’t be seen from here. Update its Docker image, or its package, on that server. ${backup}`;
+}
+
+function versionBadge(text, kind = "") {
+    get("version-status").textContent = text;
+    get("version-status").className = `pu-badge ${kind}`.trim();
+}
+
+let versionRequest = 0;
+async function checkVersion(force = false) {
+    const sequence = ++versionRequest;
+    get("version-check").disabled = true;
+    get("version-help").hidden = true;
+    versionBadge("Checking…");
+    try {
+        const data = await request({ action: "version-status", force });
+        if (sequence !== versionRequest) return;
+        get("version-installed").textContent = data.version;
+        get("version-newest").textContent = data.newest;
+        get("version-method").textContent = installedAs[data.method] ?? installedAs.unknown;
+        versionBadge(data.outdated ? `Update available: ${data.newest}` : "Up to date", data.outdated ? "info" : "ok");
+        get("version-help").textContent = data.outdated ? updateHelp(data) : "";
+        get("version-help").hidden = !data.outdated;
+    } catch (error) {
+        if (sequence !== versionRequest) return;
+        for (const id of ["version-installed", "version-newest", "version-method"]) get(id).textContent = "…";
+        versionBadge(error.message, "warn");
+    } finally {
+        if (sequence === versionRequest) get("version-check").disabled = false;
+    }
+}
+get("version-check").addEventListener("click", () => void checkVersion(true));
+
 get("refresh").addEventListener("click", () => {
     void refresh();
     if (selectedHash) void showDetails(selectedHash);
@@ -593,6 +640,7 @@ async function connectionAction(action) {
             renderQueue();
             await refresh();
             status("connection-result", "Connection saved and working.", "ok");
+            void checkVersion();
         }
     } catch (error) {
         status("connection-result", error.message, true);
@@ -644,6 +692,7 @@ async function init() {
             get("queue").textContent = "Save a qBittorrent connection to see the queue.";
             return;
         }
+        void checkVersion();
         await refresh();
     } catch (error) {
         status("connection-status", "Disconnected", true);

@@ -82,6 +82,8 @@ with tempfile.TemporaryDirectory() as folder:
             elif path == "/search/shows":
                 body = [{"show": {"id": 7, "name": "Severance", "premiered": "2022-02-18", "status": "Running",
                                   "url": "https://www.tvmaze.com/shows/7/severance"}}]
+            elif path.startswith("/tags/release-"):  # qBittorrent's release tags on GitHub
+                body = [{"ref": f"refs/tags/release-{tag}"} for tag in ("5.2.3", "5.3.0beta1", "5.3.1")] if path.endswith("-5.") else []
             elif path == "/shows/7/episodes":
                 body = [{"season": season, "number": n, "name": f"Guide {season}x{n}", "airdate": "2022-02-18",
                          "airstamp": "2022-02-18T03:00:00+00:00"} for season, count in ((1, 4), (2, 3), (3, 2)) for n in range(1, count + 1)]
@@ -134,7 +136,8 @@ with tempfile.TemporaryDirectory() as folder:
     tvmaze = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTVmaze)
     threading.Thread(target=tvmaze.serve_forever, daemon=True).start()
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8",
-           "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}", "COCKPIT_MEDIA_MANAGER_LOGS": str(base / "logs")}
+           "TVSHOWS_TVMAZE_URL": f"http://127.0.0.1:{tvmaze.server_port}",
+           "QBITTORRENT_TAGS_URL": f"http://127.0.0.1:{tvmaze.server_port}/tags/", "QBITTORRENT_PROC": str(base / "proc"), "COCKPIT_MEDIA_MANAGER_LOGS": str(base / "logs")}
     failures, ran, updates = [], [], []
     prowlarr = {}  # canned Prowlarr answers by action, for the version panel (test_prowlarr.py covers the helper itself)
     asked = []
@@ -319,6 +322,11 @@ with tempfile.TemporaryDirectory() as folder:
         assert all(o <= 1 for o in overlaps), f"torrent names run into State: {overlaps}"
         if os.environ.get("UI_SHOTS"):
             page.locator("#queue").screenshot(path=f"{os.environ['UI_SHOTS']}/media-qb-queue.png")
+        # Its version, against the newest release, with how to update it (it can't update itself).
+        page.wait_for_selector("#version-status:text-is('Update available: 5.3.1')", timeout=10000)
+        assert page.inner_text("#version-installed") == "5.2.3" and page.inner_text("#version-newest") == "5.3.1"
+        assert "queue and settings are kept" in page.inner_text("#version-help")
+        shots(page, "qbittorrent-version")
         page.goto(f"{url}/tree-size.html")
         page.wait_for_function("document.querySelector('#ts-scan') && !document.querySelector('#ts-scan').disabled", timeout=10000)
         # The shared picker, choosing one folder: libraries and downloads, the first library by default.

@@ -12,8 +12,10 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
+import time
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -25,6 +27,10 @@ from ssl import SSLCertVerificationError
 URL = None  # set from the saved connection for each request
 MAX_TORRENT = 2 * 1024 * 1024
 MAX_SELECTION = 1000
+# qBittorrent's release tags on GitHub, one major version at a time. The tests point these two elsewhere.
+TAGS = os.environ.get("QBITTORRENT_TAGS_URL", "https://api.github.com/repos/qbittorrent/qBittorrent/git/matching-refs/tags/")
+PROC = Path(os.environ.get("QBITTORRENT_PROC", "/proc"))
+NEWEST_FOR = 6 * 3600  # seconds the newest version is kept, so GitHub's hourly limit is never near
 CHANGES = ("add", "start", "stop", "file-priority", "remove")
 TORRENT_FIELDS = ("hash", "name", "state", "progress", "size", "total_size", "dlspeed", "upspeed",
                   "eta", "ratio", "added_on", "category", "tags", "save_path", "amount_left",
@@ -333,12 +339,117 @@ def server_state(key):
     return state
 
 
+def version_parts(value):
+    """A stable version (5.2.0, v5.2.0 or 4.3.0.1) as four numbers to compare, or None (a beta or release candidate)."""
+    found = re.fullmatch(r"v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:\.(\d{1,4}))?", value) if isinstance(value, str) else None
+    return tuple(int(part or 0) for part in found.groups()) if found else None
+
+
+def newest_version(cache, force):
+    """The newest stable qBittorrent, from its release tags on GitHub. Nothing about this server is sent."""
+    if not force:
+        try:
+            kept = json.loads(cache.read_text())
+            if version_parts(kept["version"]) and 0 <= time.time() - kept["at"] < NEWEST_FOR:
+                return kept["version"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    problem = "GitHub could not be reached to look up the newest qBittorrent."
+    try:
+        names = []
+        for major in range(5, 10):  # 5.x, then each newer major version that exists
+            url = f"{TAGS}release-{major}."
+            with build_opener(NoRedirect()).open(Request(url, headers={"User-Agent": "cockpit-media-manager"}), timeout=10) as response:
+                rows = json.loads(response.read(4 * 1024 * 1024))
+            if not rows:
+                break
+            names += [str(row["ref"]).removeprefix("refs/tags/release-") for row in rows]
+    except HTTPError as error:
+        raise UserError("GitHub is limiting requests from this server. Try again in an hour."
+                        if error.code in (403, 429) else problem) from None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise UserError(problem) from None
+    version = max((name for name in names if version_parts(name)), key=version_parts, default=None)
+    if not version:
+        raise UserError("GitHub's list of qBittorrent versions could not be read.")
+    try:
+        cache.write_text(json.dumps({"version": version, "at": int(time.time())}))
+    except OSError:
+        pass  # looked up again next time
+    return version
+
+
+def on_this_server(host):
+    """Whether the saved URL's host is this server: only a local address can be bound."""
+    try:
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for family, kind, _, _, address in found:
+        try:
+            with socket.socket(family, kind) as probe:
+                probe.bind((address[0], 0, *address[2:]))
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def how_installed(running):
+    """How the qBittorrent on this server is installed: "docker", "podman", "package" (with the version apt offers)
+    or "other". "unknown" when it runs elsewhere or can't be told: qBittorrent's Web API doesn't say."""
+    unknown = {"method": "unknown", "package": "", "candidate": None}
+    if not on_this_server(urlsplit(URL).hostname):
+        return unknown
+    groups = []
+    for folder in PROC.glob("[0-9]*"):
+        try:
+            if (folder / "comm").read_text().strip() in ("qbittorrent-nox", "qbittorrent"):
+                groups.append((folder / "cgroup").read_text())
+        except OSError:
+            continue  # the process ended
+    if not groups:
+        return unknown  # for example a proxy on this server in front of a qBittorrent elsewhere
+    kinds = {"docker" if "docker" in group else "podman" if "libpod" in group else "host" for group in groups}
+    if len(kinds) > 1:
+        return unknown  # more than one qBittorrent: which one answers can't be told
+    if kinds != {"host"}:
+        return {**unknown, "method": kinds.pop()}
+    for package in ("qbittorrent-nox", "qbittorrent"):
+        try:
+            policy = subprocess.run(["apt-cache", "policy", package], capture_output=True, text=True, timeout=20,
+                                    env={**os.environ, "LC_ALL": "C"}).stdout
+        except (OSError, subprocess.SubprocessError):
+            break
+        offered = {name: re.search(rf"^\s*{name}: (?:\d+:)?(\d+(?:\.\d+)+)", policy, re.M) for name in ("Installed", "Candidate")}
+        # The package counts only when it's the version that answers, not one left beside a hand-installed copy.
+        if version_parts(running) and offered["Installed"] and version_parts(offered["Installed"][1]) == version_parts(running):
+            candidate = offered["Candidate"] and offered["Candidate"][1]
+            newer = version_parts(candidate) and version_parts(candidate) > version_parts(running)
+            return {"method": "package", "package": package, "candidate": candidate if newer else None}
+    return {**unknown, "method": "other"}
+
+
+def version_status(key, request):
+    running = api(key, "app/version").strip()
+    newest = newest_version(Path.home() / ".config/cockpit-qbittorrent/newest-version.json", request.get("force") is True)
+    number = re.match(r"v?(\d+\.\d+\.\d+(?:\.\d+)?)", running)
+    if not number:
+        raise UserError("qBittorrent did not report its version.")
+    installed, latest = version_parts(number[1]), version_parts(newest)
+    # A beta or release candidate of the newest version is older than that version.
+    outdated = latest > installed or (latest == installed and version_parts(running) is None)
+    return {"version": running.removeprefix("v"), "newest": newest, "outdated": outdated, **how_installed(running)}
+
+
 def dispatch(key, request):
     action = request.get("action")
     if action == "overview":
         return {"version": api(key, "app/version").strip(),
                 "torrents": [fields(row, TORRENT_FIELDS) for row in info(key)],
                 "server": server_state(key)}
+    if action == "version-status":
+        return version_status(key, request)
     if action == "add":
         return add(key, request)
     if action in ("start", "stop", "remove"):
