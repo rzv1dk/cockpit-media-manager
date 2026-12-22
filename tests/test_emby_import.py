@@ -101,8 +101,9 @@ with tempfile.TemporaryDirectory() as folder:
         pass
 # Every item for Rename comes in pages, each read whole only up to a limit.
 import library_naming as naming  # noqa: E402
+import naming_core  # noqa: E402
 assert len(list(naming.emby_items(url, "k" * 32))) == 20
-naming.EMBY_PAGE_LIMIT = 1000
+naming_core.EMBY_PAGE_LIMIT = 1000
 try:
     list(naming.emby_items(url, "k" * 32))
     raise AssertionError("read a page over the limit")

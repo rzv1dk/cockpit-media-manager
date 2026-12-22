@@ -16,21 +16,22 @@ sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 folder = tempfile.TemporaryDirectory()
 os.environ["XDG_STATE_HOME"] = folder.name
 import tvshows as tv  # noqa: E402
+import tvshows_releases as releases  # noqa: E402
 
 # Qualities and release names.
-assert tv.quality("Show.S01E02.2160p.WEB-DL") == "2160" and tv.quality("Show S01E02 4K HDR") == "2160"
-assert tv.quality("Show.S01E02.1080p.WEB") == "1080" and tv.quality("Show.S01E02.720p.HDTV") == "720"
-assert tv.quality("Show.S01E02.HDTV.x264") is None and tv.quality("Show.S01E02.10800p") is None
-assert tv.covers("Severance.S01E02.1080p", 1, 2) and not tv.covers("Severance.S01E12.1080p", 1, 2)
-assert tv.covers("Severance S01E01-E03 1080p", 1, 2), "a multi-episode release covers the episodes inside"
-assert not tv.covers("Severance.S02E02.1080p", 1, 2)
-assert tv.covers("Severance.S01.1080p.WEB", 1, None) and not tv.covers("Severance.S01E01.1080p", 1, None)
-assert not tv.covers("Severance.S01-S02.1080p", 1, None) and not tv.covers("Severance.S02.1080p", 1, None)
+assert releases.quality("Show.S01E02.2160p.WEB-DL") == "2160" and releases.quality("Show S01E02 4K HDR") == "2160"
+assert releases.quality("Show.S01E02.1080p.WEB") == "1080" and releases.quality("Show.S01E02.720p.HDTV") == "720"
+assert releases.quality("Show.S01E02.HDTV.x264") is None and releases.quality("Show.S01E02.10800p") is None
+assert releases.covers("Severance.S01E02.1080p", 1, 2) and not releases.covers("Severance.S01E12.1080p", 1, 2)
+assert releases.covers("Severance S01E01-E03 1080p", 1, 2), "a multi-episode release covers the episodes inside"
+assert not releases.covers("Severance.S02E02.1080p", 1, 2)
+assert releases.covers("Severance.S01.1080p.WEB", 1, None) and not releases.covers("Severance.S01E01.1080p", 1, None)
+assert not releases.covers("Severance.S01-S02.1080p", 1, None) and not releases.covers("Severance.S02.1080p", 1, None)
 assert tv.show_names("The Office (US)", 2005) == {"the office us", "the office us 2005"}
 assert tv.show_names("Severance (2022)", 2022) == {"severance", "severance 2022"}
 
 
-def release(title, seeders=10, magnet=None, size=1500 * tv.MB):
+def release(title, seeders=10, magnet=None, size=1500 * releases.MB):
     return {"title": title, "seeders": seeders, "size": size,
             "magnetUrl": magnet or f"magnet:?xt=urn:btih:{hashlib.sha1(title.encode()).hexdigest()}"}
 
@@ -51,24 +52,24 @@ assert tv.pick([release("Severanced.S01E02.1080p")], names, 1, 2, ["1080"])[0] i
 # Release sizes: none, zero or unbelievable for one episode at that quality are left out.
 skipped = {}
 assert tv.pick([release("Severance.S01E02.1080p.A", size=None), release("Severance.S01E02.1080p.B", size=0),
-                release("Severance.S01E02.1080p.C", size=150 * tv.MB), release("Severance.S01E02.1080p.D", size=11 * tv.GB),
+                release("Severance.S01E02.1080p.C", size=150 * releases.MB), release("Severance.S01E02.1080p.D", size=11 * releases.GB),
                 {"title": "Severance.S01E02.1080p.E", "seeders": 5}],
                names, 1, 2, ["1080"], skipped=skipped) == (None, None)
 assert skipped == {"size": 5}, skipped
-small = [release("Severance.S01E02.2160p.WEB", 900, size=800 * tv.MB), release("Severance.S01E02.720p.WEB", 5, size=3 * tv.GB)]
+small = [release("Severance.S01E02.2160p.WEB", 900, size=800 * releases.MB), release("Severance.S01E02.720p.WEB", 5, size=3 * releases.GB)]
 assert tv.pick(small, names, 1, 2, ["2160", "720"])[1] == "720", "a 4K episode under 1 GB is not believable"
-assert tv.pick([release("Severance.S01E02.720p.WEB", size=90 * tv.MB)], names, 1, 2, ["720"])[0] is None
-assert tv.pick([release("Severance.S01E02.2160p.WEB", size=25 * tv.GB)], names, 1, 2, ["2160"])[1] == "2160"
+assert tv.pick([release("Severance.S01E02.720p.WEB", size=90 * releases.MB)], names, 1, 2, ["720"])[0] is None
+assert tv.pick([release("Severance.S01E02.2160p.WEB", size=25 * releases.GB)], names, 1, 2, ["2160"])[1] == "2160"
 # A multi-episode release may be as large as its episodes together.
-assert tv.span("Severance S01E01-E03 1080p", 1, 2) == 3 and tv.span("Severance.S01E02.1080p", 1, 2) == 1
-assert tv.pick([release("Severance.S01E01-E03.1080p", size=25 * tv.GB)], names, 1, 2, ["1080"])[1] == "1080"
-assert tv.pick([release("Severance.S01E02.1080p", size=25 * tv.GB)], names, 1, 2, ["1080"])[0] is None
+assert releases.span("Severance S01E01-E03 1080p", 1, 2) == 3 and releases.span("Severance.S01E02.1080p", 1, 2) == 1
+assert tv.pick([release("Severance.S01E01-E03.1080p", size=25 * releases.GB)], names, 1, 2, ["1080"])[1] == "1080"
+assert tv.pick([release("Severance.S01E02.1080p", size=25 * releases.GB)], names, 1, 2, ["1080"])[0] is None
 # A season pack is measured against the season's aired episodes.
-pack = [release("Severance.S01.1080p.WEB", size=1500 * tv.MB)]
+pack = [release("Severance.S01.1080p.WEB", size=1500 * releases.MB)]
 assert tv.pick(pack, names, 1, None, ["1080"], aired=10)[0] is None, "1.5 GB is too small for ten 1080p episodes"
 assert tv.pick(pack, names, 1, None, ["1080"], aired=7)[1] == "1080", "but enough for seven"
-assert tv.pick([release("Severance.S01.1080p.WEB", size=15 * tv.GB)], names, 1, None, ["1080"], aired=10)[1] == "1080"
-assert tv.pick([release("Severance.S01.1080p.WEB", size=120 * tv.GB)], names, 1, None, ["1080"], aired=10)[0] is None
+assert tv.pick([release("Severance.S01.1080p.WEB", size=15 * releases.GB)], names, 1, None, ["1080"], aired=10)[1] == "1080"
+assert tv.pick([release("Severance.S01.1080p.WEB", size=120 * releases.GB)], names, 1, None, ["1080"], aired=10)[0] is None
 # Fakes: password-protected archives, key generators and programs.
 skipped = {}
 fakes = [release("Severance.S01E02.1080p.WEB.exe", 999), release("Severance S01E02 1080p PASSWORDED", 999),
@@ -94,8 +95,8 @@ for hostile in (b"d1:a-3:xxxe", b"d1:a+3:xxxe", b"d1:a 3:xxxe", b"d1:a1_0:xxxe",
                 b"di1e4:infoe", b"d4:info", b"d4:info" + b"9" * 5000 + b":x", b"d4:infoi" + b"9" * 5000 + b"e"):
     assert tv.info_hash("torrent", hostile) is None, hostile[:20]
 assert time.monotonic() - started < 5, "hostile .torrent files are refused quickly"
-deep = b"d4:info" + b"l" * tv.BENCODE_DEPTH + b"e" * tv.BENCODE_DEPTH + b"e"
-assert tv.info_hash("torrent", deep) == hashlib.sha1(b"l" * tv.BENCODE_DEPTH + b"e" * tv.BENCODE_DEPTH).hexdigest()
+deep = b"d4:info" + b"l" * releases.BENCODE_DEPTH + b"e" * releases.BENCODE_DEPTH + b"e"
+assert tv.info_hash("torrent", deep) == hashlib.sha1(b"l" * releases.BENCODE_DEPTH + b"e" * releases.BENCODE_DEPTH).hexdigest()
 
 
 # The .torrent link Prowlarr gives carries its API key: only the saved Prowlarr server is asked, over HTTPS.
@@ -234,7 +235,7 @@ assert fake.searches == ["severance S01E03"], fake.searches
 
 # A season pack is taken when one exists, and covers the season's episodes.
 os.unlink(Path(folder.name) / "cockpit-media-tvshows/requests.json")
-fake = Fake([release("Severance.S01.1080p.WEB.Complete", size=20 * tv.GB), release("Severance.S01E01.1080p")])
+fake = Fake([release("Severance.S01.1080p.WEB.Complete", size=20 * releases.GB), release("Severance.S01E01.1080p")])
 with redirect_stdout(io.StringIO()):
     outcome = tv.fetch(fake, show, 1)
 assert [s["code"] for s in outcome["sent"]] == ["S01"] and fake.searches == ["severance S01"], outcome

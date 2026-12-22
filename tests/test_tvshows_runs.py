@@ -16,6 +16,7 @@ sys.path.insert(0, str(root / "payload/libexec/cockpit-disk-usage-queue"))
 folder = tempfile.TemporaryDirectory()
 os.environ["XDG_STATE_HOME"] = folder.name
 import tvshows as tv  # noqa: E402
+import tvshows_releases as releases  # noqa: E402
 
 HOUR = 3600
 
@@ -60,7 +61,7 @@ class Fake:
         return {}
 
 
-def release(title, size=2 * tv.GB):
+def release(title, size=2 * releases.GB):
     return {"title": title, "seeders": 10, "size": size}
 
 
@@ -155,7 +156,7 @@ with redirect_stdout(io.StringIO()):
     tv.fetch(fake, tv.watchlist()[0], 2, 1)
 assert fake.searches == ["show 000 S02E01"] and tv.not_found()["show000:S02E01"]["tries"] == 4
 # Not found says why releases that were offered were left out.
-fake = Fake([release("Show.000.S02E01.1080p.WEB", 50 * tv.MB), release("Show.000.S02E01.1080p.WEB.exe")])
+fake = Fake([release("Show.000.S02E01.1080p.WEB", 50 * releases.MB), release("Show.000.S02E01.1080p.WEB.exe")])
 with redirect_stdout(io.StringIO()):
     outcome = tv.fetch(fake, tv.watchlist()[0], 2, 1)
 assert outcome["notFound"] == ["S02E01 (left out: 1 looked fake, 1 had an unlikely size)"], outcome
@@ -175,7 +176,7 @@ assert tv.not_found() == {}, "a failed search is not a search that found nothing
 
 # qBittorrent failing the same way twice in a row stops the run too.
 tv.write("watchlist", shows(3))
-fake = Fake([release(f"Show.{n:03d}.S01.1080p.WEB", 20 * tv.GB) for n in range(3)])
+fake = Fake([release(f"Show.{n:03d}.S01.1080p.WEB", 20 * releases.GB) for n in range(3)])
 
 
 def refuse(*args):
