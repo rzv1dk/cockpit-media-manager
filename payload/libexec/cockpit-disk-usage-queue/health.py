@@ -453,17 +453,18 @@ def identity(path):
     return ":".join(str(value) for value in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
 
 
-def being_fixed():
-    """Paths with a fix waiting or running on the Encode queue."""
+def fixes():
+    """{path: its latest fix on the Encode queue, as {"status", "percent", "message"}}."""
     queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"
     if not queue.exists():
-        return set()
+        return {}
     try:
         with contextlib.closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
-            return {path for (path,) in db.execute("SELECT path FROM jobs JOIN repairs ON repairs.job_id = jobs.id "
-                                                   "WHERE status IN ('queued', 'running', 'cancelling')")}
+            return {path: {"status": status, "percent": percent, "message": message.splitlines()[0][:300] if message else ""}
+                    for path, status, percent, message in db.execute(
+                        "SELECT path, status, percent, message FROM jobs JOIN repairs ON repairs.job_id = jobs.id ORDER BY jobs.id")}
     except sqlite3.Error:
-        return set()  # an older queue with no fixes in it
+        return {}  # an older queue with no fixes in it
 
 
 def fix(path, row):
@@ -484,9 +485,9 @@ def send_to_queue(path, mark):
 
 
 def problems(db):
-    fixing = being_fixed()
+    known = fixes()
     return [{**dict(row), "fingerprint": identity(row["path"]), "fixable": fixable(row["status"], row["detail"]),
-             "fixing": row["path"] in fixing}
+             "fix": known.get(row["path"]), "fixing": known.get(row["path"], {}).get("status") in ("queued", "running", "cancelling")}
             for row in db.execute(f"SELECT path, status, detail, checked, depth FROM files WHERE {bad()} AND ignored = 0 "
                                   "ORDER BY status, path LIMIT ?", (LIST_LIMIT,))]
 
@@ -522,6 +523,14 @@ def handle(request):
             (STATE / "check-now").touch()
         elif action in ("ignore", "again", "fix", "deleted"):
             path = request.get("path")
+            paths = request.get("paths")
+            if action == "deleted" and isinstance(paths, list) and len(paths) <= LIST_LIMIT and all(isinstance(p, str) for p in paths):
+                with db:  # several at once: each record goes once its file really is gone
+                    for gone in paths:
+                        if not os.path.lexists(gone):
+                            db.execute("DELETE FROM files WHERE path = ?", (gone,))
+                            db.execute("DELETE FROM slow WHERE path = ?", (gone,))
+                return overview(db)
             row = db.execute("SELECT status, detail FROM files WHERE path = ?", (path,)).fetchone() if isinstance(path, str) else None
             if not row:
                 raise ValueError("That file is no longer listed. Reload the page.")

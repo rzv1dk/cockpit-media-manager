@@ -5,6 +5,13 @@
                             {"keep": [{"path", "fingerprint"}...], "delete": [{"path", "fingerprint"}...]}
                             and prints {"results": [{"path", "deleted", "message"}...]}.
 
+  tidy-list                 list the folders directly in a library with no video or audio anywhere inside them, and
+                            empty folders at any depth. Prints
+                            {"folders": [{"path", "files", "bytes"}...], "more": bool}.
+  tidy-remove               remove such folders, with whatever else is in them. Reads one JSON line {"folders": [PATH...]}
+                            and prints {"results": [{"path", "removed", "message"}...]}. A folder is checked again first,
+                            and its parents go too while they are left with no video or audio, up to the library folder.
+
 A file is deleted only when it is inside a library or downloads folder set in Settings that is
 available, is not in an excluded folder, is not reached through a symbolic link, is unchanged since
 the page listed it, has no queued or running encode and, in a downloads folder, is not part of a
@@ -17,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -128,6 +136,138 @@ def delete(source, fingerprint, torrents, still_kept=None):
         os.close(parent_fd)
 
 
+# ---------- folders left with nothing to play ----------
+
+# What makes a folder worth keeping: video, sound, disc images, and downloads still on their way. Anything of 50 MB
+# or more counts too, whatever it is called, so an unfamiliar kind of media is never taken for clutter.
+MEDIA = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".mpg", ".mpeg", ".wmv", ".flv", ".webm", ".ts", ".m2ts", ".mts", ".vob", ".ogv", ".ogm",
+         ".divx", ".xvid", ".3gp", ".asf", ".rm", ".rmvb", ".f4v", ".mxf", ".dv", ".iso", ".img", ".bdmv", ".ifo",
+         ".mp3", ".flac", ".m4a", ".m4b", ".aac", ".ogg", ".opus", ".wav", ".wma", ".alac", ".aiff", ".ape", ".dsf", ".mka", ".ac3", ".dts",
+         ".part", ".!qb", ".crdownload", ".partial", ".tmp", ".rar", ".zip", ".7z", ".r00"}
+BIG = 50 * 2**20
+TIDY_LIMIT = 500
+
+
+def contents(folder, device):
+    """(holds something to keep, files, bytes) for everything under a folder. Unsure counts as something to keep:
+    a folder that can't be read, a link to elsewhere, another filesystem mounted inside, or an excluded folder."""
+    files = size = 0
+    try:
+        with os.scandir(folder) as items:
+            for item in items:
+                path = Path(item.path)
+                if item.is_symlink():
+                    files += 1  # the link itself goes with the folder; what it points at is never touched
+                    continue
+                info = item.stat(follow_symlinks=False)
+                if item.is_dir(follow_symlinks=False):
+                    if info.st_dev != device or any(path == folder_ for folder_ in site_config.EXCLUDED) or path == site_config.ENCODED:
+                        return True, files, size
+                    keep, more, bytes_ = contents(path, device)
+                    if keep:
+                        return True, files, size
+                    files, size = files + more, size + bytes_
+                elif not stat.S_ISREG(info.st_mode) or path.suffix.lower() in MEDIA or info.st_size >= BIG:
+                    return True, files, size
+                else:
+                    files, size = files + 1, size + info.st_size
+    except OSError:
+        return True, files, size
+    return False, files, size
+
+
+def tidy_reason(folder):
+    """Why this folder may not be removed, or "" when it is a library subfolder with nothing to play in it."""
+    if not folder.is_absolute() or "\x00" in str(folder):
+        return "That is not a folder in a library."
+    try:
+        if folder.resolve(strict=True) != folder or not folder.is_dir():
+            return "The folder moved or is reached through a link."
+    except OSError:
+        return "The folder is no longer there."
+    library = site_config.library_of(folder)
+    if library is None or folder == library[0] or not site_config.available(library[0]):
+        return "That is not a folder inside a library set in Settings."
+    if site_config.in_downloads(folder) or any(folder == d or d.is_relative_to(folder) for d in site_config.DOWNLOADS):
+        return "Downloads folders are left alone."
+    if any(folder == other[0] or other[0].is_relative_to(folder) for other in site_config.LIBRARIES):
+        return "Another library is inside this folder."
+    if site_config.is_excluded(folder) or (folder / ".ignore").exists():
+        return "This folder is excluded and cannot be changed here."
+    if contents(folder, folder.stat().st_dev)[0]:
+        return "There is video, sound or a large file in it, so it was kept."
+    return ""
+
+
+def tidy_list():
+    """Folders directly in a library with nothing to play anywhere inside (a film or show that is gone), and folders
+    with nothing at all in them at any depth. A folder of subtitles or artwork beside a video is not clutter, so
+    below the top only empty folders count."""
+    found = []
+
+    def look(folder, top):
+        try:
+            with os.scandir(folder) as items:
+                inside = sorted(Path(item.path) for item in items if item.is_dir(follow_symlinks=False))
+        except OSError:
+            return
+        for path in inside:
+            if len(found) > TIDY_LIMIT:
+                return
+            if site_config.is_excluded(path) or site_config.in_downloads(path) or (path / ".ignore").exists():
+                continue
+            files = size = 0
+            clutter = not tidy_reason(path)
+            if clutter:
+                _, files, size = contents(path, path.stat().st_dev)
+            if clutter and (top or not files):
+                found.append({"path": str(path), "files": files, "bytes": size})
+            elif not any(path == other[0] for other in site_config.LIBRARIES):  # a library inside a library is walked as itself
+                look(path, False)
+
+    for root, _, _ in site_config.LIBRARIES:
+        if site_config.available(root) and not root.is_symlink():
+            look(root, True)
+    return {"folders": found[:TIDY_LIMIT], "more": len(found) > TIDY_LIMIT}
+
+
+def tidy_remove(folders):
+    """Remove each folder that still has nothing to play in it, then its parents while they have nothing either."""
+    results, gone = [], set()
+    for folder in folders:
+        folder = Path(folder)
+        if str(folder) in gone:
+            continue
+        reason = tidy_reason(folder)
+        if reason:
+            results.append({"path": str(folder), "removed": False, "message": reason})
+            continue
+        try:
+            while True:
+                shutil.rmtree(folder)
+                gone.add(str(folder))
+                results.append({"path": str(folder), "removed": True, "message": f"Removed {folder}."})
+                folder = folder.parent
+                if tidy_reason(folder):
+                    break
+        except OSError as error:
+            results.append({"path": str(folder), "removed": False, "message": f"Could not remove it: {error.strerror or error}"})
+    return {"results": results}
+
+
+def parse_folders(line):
+    if len(line) > MAX_REQUEST:
+        raise ValueError("The request is too large.")
+    try:
+        request = json.loads(line)
+    except ValueError:
+        raise ValueError("The request could not be read.") from None
+    folders = request.get("folders") if isinstance(request, dict) else None
+    if not isinstance(folders, list) or not folders or len(folders) > MAX_FILES or not all(isinstance(f, str) and f for f in folders):
+        raise ValueError("Choose the folders to remove.")
+    return folders
+
+
 def parse_group(line):
     """Validate a delete-group request: lists of {path, fingerprint}, nothing listed twice."""
     if len(line) > MAX_REQUEST:
@@ -188,7 +328,13 @@ def main(args):
             keep, remove = parse_group(sys.stdin.buffer.readline(MAX_REQUEST + 1))
             print(json.dumps(delete_group(keep, remove)))
             return 0
-        raise ValueError("Usage: cockpit-disk-usage-actions delete PATH FINGERPRINT | delete-group")
+        if args == ["tidy-list"]:
+            print(json.dumps(tidy_list()))
+            return 0
+        if args == ["tidy-remove"]:
+            print(json.dumps(tidy_remove(parse_folders(sys.stdin.buffer.readline(MAX_REQUEST + 1)))))
+            return 0
+        raise ValueError("Usage: cockpit-disk-usage-actions delete PATH FINGERPRINT | delete-group | tidy-list | tidy-remove")
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

@@ -57,11 +57,24 @@
         const name = problem.path.slice(cut + 1);
         actions.append(button("Check again", () => void act({ action: "again", path: problem.path }, true), `Check ${name} again`),
             button("Ignore", () => void act({ action: "ignore", path: problem.path }), `Ignore ${name} until it changes`));
+        const problemCell = element("td", "", problem.detail);
+        const fix = problem.fix;
         if (problem.fixing) {
-            const waiting = button("Being fixed", () => {}, `${name} is on the Encode queue`);
-            waiting.disabled = true;
-            actions.append(waiting);
-        } else if (problem.fixable) {
+            // How far the fix on the Encode queue is, kept up to date while the page is open.
+            const going = fix.status === "running";
+            const box = problemCell.appendChild(element("div", "health-fix"));
+            const bar = box.appendChild(document.createElement("progress"));
+            bar.max = 100;
+            if (going) bar.value = fix.percent;
+            bar.setAttribute("aria-label", going ? `Fixing ${name}: ${fix.percent}%` : `Fix for ${name} is waiting`);
+            box.append(element("span", "sub", fix.status === "cancelling" ? "Stopping the fix…"
+                : going ? `Being fixed: ${fix.message || "Re-encoding"}, ${fix.percent}%` : "Waiting on the Encode queue to be fixed"));
+        } else if (fix && fix.status === "done") {
+            problemCell.append(element("div", "health-fix sub", "Fixed by re-encoding. It is checked again on the next run, or use Check again."));
+        } else if (fix && fix.status === "failed") {
+            problemCell.append(element("div", "health-fix sub error", `The fix did not work: ${fix.message || "see the Encode page"}`));
+        }
+        if (!problem.fixing && problem.fixable && !(fix && fix.status === "done")) {
             actions.append(button("Fix…", () => confirmFirst({
                 title: "Fix by re-encoding?", go: "Fix", path: problem.path,
                 text: "The video is re-encoded to HEVC, skipping over what can't be read, and the new copy takes this file's place as an MKV once it decodes without errors.",
@@ -70,13 +83,13 @@
         }
         if (problem.fingerprint) {
             const remove = button("Delete…", () => confirmFirst({
-                title: "Permanently delete file?", go: "Delete", danger: true, path: problem.path,
+                title: "Permanently delete file?", go: "Delete", danger: true, path: problem.path, tidy: true,
                 text: "The file is deleted from the library.", note: "It cannot be recovered from here.",
-            }, () => deleteFile(problem)), `Delete ${name}`);
+            }, tidy => deleteFiles([problem], tidy)), `Delete ${name}`);
             remove.className = "danger";
             actions.append(remove);
         }
-        line.append(file, element("td", "", problem.detail), result, cell);
+        line.append(file, problemCell, result, cell);
         return line;
     }
 
@@ -94,6 +107,7 @@
         byId("health-now").disabled = result.running || !result.libraries;
         byId("health-now").textContent = result.running ? "Checking…" : "Check now";
         byId("health-ignored").hidden = !counts.ignored;
+        byId("health-delete-damaged").hidden = !damaged().length;
         const rows = byId("health-rows");
         if (result.problems.length) {
             rows.replaceChildren(...result.problems.map(row));
@@ -141,7 +155,14 @@
         const dialog = byId("health-confirm");
         byId("health-confirm-title").textContent = words.title;
         byId("health-confirm-text").textContent = words.text;
-        byId("health-confirm-path").textContent = words.path;
+        byId("health-confirm-path").textContent = words.path ?? "";
+        byId("health-confirm-path").hidden = !words.path;
+        const names = words.list ?? [];
+        byId("health-confirm-list").replaceChildren(...names.slice(0, 30).map(text => element("li", "", text)),
+            ...(names.length > 30 ? [element("li", "", `and ${(names.length - 30).toLocaleString()} more`)] : []));
+        byId("health-confirm-list").hidden = !names.length;
+        byId("health-confirm-tidy-row").hidden = !words.tidy;
+        byId("health-confirm-tidy").checked = Boolean(words.tidy);
         byId("health-confirm-note").textContent = words.note;
         byId("health-confirm-go").textContent = words.go;
         byId("health-confirm-go").className = words.danger ? "danger" : "primary";
@@ -152,22 +173,92 @@
     byId("health-confirm").addEventListener("close", () => {
         const action = confirmed;
         confirmed = null;
-        if (action && byId("health-confirm").returnValue === "go") void action();
+        if (action && byId("health-confirm").returnValue === "go") void action(byId("health-confirm-tidy").checked);
     });
 
-    /* Deletes through the same checked helper as Encode and Deduplication, then drops the file's record. */
-    async function deleteFile(problem) {
-        const status = byId("health-status");
-        try {
-            const said = await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "actions",
-                "delete", problem.path, problem.fingerprint], { err: "message" });
-            show(await ask({ action: "deleted", path: problem.path }));
-            setStatus(status, said.trim(), "ok");
-        } catch (error) {
-            setStatus(status, `Not deleted: ${String(error.message || error).replace(/^Error: /, "")}`, "error");
-            void refresh();
-        }
+    const helper = (...args) => cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "actions", ...args], { err: "message" });
+    const plain = error => String(error.message || error).replace(/^Error: /, "");
+    const damaged = () => (state?.problems ?? []).filter(problem => problem.status === "damaged" && problem.fingerprint && !problem.fixing);
+    const many = (count, word) => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
+
+    function size(bytes) {
+        const units = ["bytes", "KB", "MB", "GB"];
+        let value = bytes, unit = 0;
+        while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1 }
+        return `${unit ? value.toFixed(1) : value} ${units[unit]}`;
     }
+
+    /* Removes folders with nothing to play in them; the helper checks each again first. Returns how many went. */
+    async function removeFolders(folders) {
+        if (!folders.length) return 0;
+        const process = helper("tidy-remove");
+        process.input(`${JSON.stringify({ folders })}\n`);
+        return JSON.parse(await process).results.filter(result => result.removed).length;
+    }
+
+    /* Deletes files one by one through the checked helper, then, if asked, the folders they leave with nothing to play. */
+    async function deleteFiles(problems, tidy) {
+        const status = byId("health-status");
+        const gone = [], failed = [];
+        for (const [index, problem] of problems.entries()) {
+            if (problems.length > 1) setStatus(status, `Deleting ${index + 1} of ${problems.length}…`);
+            try {
+                await helper("delete", problem.path, problem.fingerprint);
+                gone.push(problem.path);
+            } catch (error) {
+                failed.push(plain(error));
+            }
+        }
+        let folders = 0, trouble = "";
+        try {
+            if (tidy) folders = await removeFolders([...new Set(gone.map(path => path.slice(0, path.lastIndexOf("/"))))]);
+            if (gone.length) show(await ask({ action: "deleted", paths: gone }));
+        } catch (error) {
+            trouble = ` ${plain(error)}`;
+        }
+        const done = gone.length === 1 && problems.length === 1 ? `Deleted ${gone[0]}.` : `Deleted ${many(gone.length, "file")}.`;
+        setStatus(status, `${gone.length ? done : ""}${folders ? ` Removed ${many(folders, "folder")}.` : ""}`
+            + `${failed.length ? ` ${problems.length === 1 ? "Not deleted" : `${failed.length} not deleted`}: ${failed[0]}` : ""}${trouble}`.trim(),
+            failed.length || trouble ? "error" : "ok");
+        if (failed.length) void refresh();
+    }
+
+    byId("health-delete-damaged").addEventListener("click", () => {
+        const files = damaged();
+        confirmFirst({
+            title: `Permanently delete ${many(files.length, "damaged file")}?`, go: `Delete ${many(files.length, "file")}`, danger: true, tidy: true,
+            text: "Every file listed as Damaged is deleted from the library. Files with errors or that show green are left alone.",
+            list: files.map(problem => problem.path), note: "They cannot be recovered from here.",
+        }, tidy => deleteFiles(files, tidy));
+    });
+
+    byId("health-tidy").addEventListener("click", async () => {
+        const status = byId("health-status");
+        setStatus(status, "Looking for folders with nothing to play in them…");
+        try {
+            const found = JSON.parse(await helper("tidy-list"));
+            if (!found.folders.length) return setStatus(status, "No folders to clean up: every film and show folder has video or audio in it, and none is empty.", "ok");
+            setStatus(status, "");
+            const files = found.folders.reduce((sum, folder) => sum + folder.files, 0);
+            const bytes = found.folders.reduce((sum, folder) => sum + folder.bytes, 0);
+            confirmFirst({
+                title: `Remove ${many(found.folders.length, "folder")}${found.more ? " (the first found)" : ""}?`, go: "Remove", danger: true,
+                text: files ? `These library folders hold no video or audio, or nothing at all. They are removed with what is left in them: ${many(files, "other file")} such as artwork, subtitles and notes, ${size(bytes)} in all.`
+                    : "These library folders are empty.",
+                list: found.folders.map(folder => folder.files ? `${folder.path} (${many(folder.files, "file")})` : folder.path),
+                note: "They cannot be recovered from here.",
+            }, async () => {
+                try {
+                    const removed = await removeFolders(found.folders.map(folder => folder.path));
+                    setStatus(status, `Removed ${many(removed, "folder")}.${removed < found.folders.length ? ` ${found.folders.length - removed} changed meanwhile and were kept.` : ""}`, "ok");
+                } catch (error) {
+                    setStatus(status, plain(error), "error");
+                }
+            });
+        } catch (error) {
+            setStatus(status, plain(error), "error");
+        }
+    });
 
     async function act(payload, run = false, done = "") {
         const status = byId("health-status");

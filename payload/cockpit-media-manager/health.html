@@ -32,8 +32,10 @@
 
     <section aria-labelledby="problems-heading">
       <header class="mm-panel-head"><h2 id="problems-heading">Problems found</h2><span class="mm-spacer"></span>
-        <button type="button" id="health-ignored" hidden>Show ignored files</button></header>
-      <p class="note">Damaged files can't be opened, or part of them is missing. Files with errors usually play, perhaps with a glitch. Files that show green either have a green picture in them, or are in a format many TVs and players show as green (it says which); the second kind plays properly on a player that supports the format, so Ignore those if yours does. To put one right, get it again or restore it from a backup, and it is checked again once it changes. Fix re-encodes a file past its faults on the Encode queue and keeps the original; it is offered where that can help. Delete removes the file for good.</p>
+        <button type="button" id="health-ignored" hidden>Show ignored files</button>
+        <button type="button" id="health-tidy">Clean up empty folders…</button>
+        <button type="button" id="health-delete-damaged" class="danger" hidden>Delete damaged files…</button></header>
+      <p class="note">Damaged files can't be opened, or part of them is missing. Files with errors usually play, perhaps with a glitch. Files that show green either have a green picture in them, or are in a format many TVs and players show as green (it says which); the second kind plays properly on a player that supports the format, so Ignore those if yours does. To put one right, get it again or restore it from a backup, and it is checked again once it changes. Fix re-encodes a file past its faults on the Encode queue and keeps the original; it is offered where that can help. Delete removes the file for good, and Delete damaged files does that for every file listed as Damaged. Clean up empty folders finds the film and show folders with no video or audio left in them, and empty folders anywhere in a library.</p>
       <table class="mm-grid">
         <thead><tr><th>File</th><th>Problem</th><th class="col-status">Result</th><th class="col-act"></th></tr></thead>
         <tbody id="health-rows"></tbody>
@@ -96,6 +98,8 @@
         <h2 id="health-confirm-title"></h2>
         <p id="health-confirm-text"></p>
         <p id="health-confirm-path" class="mono"></p>
+        <ul id="health-confirm-list" class="mono"></ul>
+        <label class="checkbox" id="health-confirm-tidy-row"><input type="checkbox" id="health-confirm-tidy"> Also remove its folder when no video or audio is left in it</label>
         <p id="health-confirm-note" class="note"></p>
         <div class="actions">
           <button value="cancel" type="submit">Cancel</button>
