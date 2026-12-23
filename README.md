@@ -138,7 +138,7 @@ The tests in `tests/` run without touching real media, services or the network: 
 
 ## Build
 
-Run `sh package-release dist`. To publish from this repository, update `VERSION` and `payload/VERSION` (CI checks they match) and push the matching `vX.Y.Z` git tag. The release workflow runs the tests, creates the archive with a one-line `SHA256SUMS`, the standalone updater and `install.sh` each with their own checksum file, and publishes them as stable release assets.
+Run `sh package-release dist`. To publish from this repository, update `VERSION` and `payload/VERSION` (CI checks they match) and merge to `main`: once the tests pass, the workflow creates the matching `vX.Y.Z` tag and the release by itself (a push whose version already has a tag publishes nothing; pushing the tag by hand still works). The release workflow runs the tests, creates the archive with a one-line `SHA256SUMS`, the standalone updater and `install.sh` each with their own checksum file, and publishes them as stable release assets.
 
 ## Installation layout
 
