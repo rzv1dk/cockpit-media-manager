@@ -59,6 +59,8 @@ def connect():
     # older release (after a rollback) can still write outputs rows the way it always has.
     db.execute("CREATE TABLE IF NOT EXISTS purged (job_id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0)")
     db.execute("CREATE TABLE IF NOT EXISTS restarts (job_id INTEGER PRIMARY KEY, count INTEGER NOT NULL)")
+    # Jobs that fix a faulty file for File Health: re-encoded past its faults, and put in its place whatever its size.
+    db.execute("CREATE TABLE IF NOT EXISTS repairs (job_id INTEGER PRIMARY KEY)")
     # Why the worker is waiting (quiet hours, or someone watching), for the page.
     db.execute("CREATE TABLE IF NOT EXISTS hold (id INTEGER PRIMARY KEY CHECK (id = 1), reason TEXT NOT NULL, at INTEGER NOT NULL)")
     return db
@@ -118,6 +120,36 @@ def replacement_allowed(source):
             and not site_config.in_downloads(source)
             and not site_config.is_excluded(source)
             and os.access(source.parent, os.W_OK | os.X_OK))
+
+
+def repair_allowed(source):
+    """Whether a fixed copy may take this file's place: any video in a writable library folder, outside Downloads."""
+    library = site_config.library_of(source)
+    return (library is not None and site_config.available(library[0])
+            and not site_config.in_downloads(source)
+            and not site_config.is_excluded(source)
+            and os.access(source.parent, os.W_OK | os.X_OK))
+
+
+def is_repair(db, job_id):
+    return db.execute("SELECT 1 FROM repairs WHERE job_id = ?", (job_id,)).fetchone() is not None
+
+
+def enqueue_repair(db, args):
+    """Queue a re-encode that fixes a faulty file in place. The original is kept in the rollback folder."""
+    source = checked_source(args.path, args.fingerprint)
+    if not repair_allowed(source):
+        raise ValueError("A file can be fixed only in a writable library folder outside Downloads.")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        checked_source(args.path, args.fingerprint)
+        active = db.execute("SELECT id FROM jobs WHERE path = ? AND status IN (?, ?, ?)", (str(source), *ACTIVE)).fetchone()
+        if active:
+            raise ValueError(f"This file is already in the queue (job {active['id']}).")
+        cursor = db.execute("INSERT INTO jobs (path, fingerprint, bitrate, preset, replace_source, message) VALUES (?, ?, 0, 'medium', 1, ?)",
+                            (str(source), args.fingerprint, "Waiting to be re-encoded to fix it."))
+        db.execute("INSERT INTO repairs VALUES (?)", (cursor.lastrowid,))
+    return {"id": cursor.lastrowid}
 
 
 def estimate(source, info):
@@ -184,17 +216,22 @@ def enqueue(db, args):
     return {"id": cursor.lastrowid}
 
 
-def publish(source, candidate, job):
+def publish(source, candidate, job, repair=False):
+    """Put the finished file where it goes. A repair takes the source's place whatever its size, as an MKV of the
+    same name; any other replacement must be smaller. The source is kept in the rollback folder."""
     checked_source(source, job["fingerprint"])
     if not job["replace_source"]:
         output = output_folder() / f"{source.stem[:150]} - HEVC [{job['id']}].mkv"
         os.link(candidate, output)
         return output, None
 
-    if not replacement_allowed(source):
+    if not (repair_allowed(source) if repair else replacement_allowed(source)):
         raise ValueError("Replacement is no longer available for this file.")
-    if candidate.stat().st_size >= source.stat().st_size:
+    if not repair and candidate.stat().st_size >= source.stat().st_size:
         raise ValueError("The validated encode was not smaller; the original was kept.")
+    target = source if source.suffix.lower() == ".mkv" else source.with_suffix(".mkv")
+    if target != source and os.path.lexists(target):
+        raise ValueError(f"{target.name} is already in the folder, so the fixed copy has nowhere to go. The original was kept.")
 
     # Preserve access bits and ACL. Do not replace if access cannot be carried over.
     old = source.stat()
@@ -215,15 +252,48 @@ def publish(source, candidate, job):
         raise ValueError("The rollback folder is not owned by the encoding user.")
     backups.chmod(0o700)
     (backups / ".ignore").touch(exist_ok=True)
-    saved = backups / f"{source.stem[:150]} [{job['id']}].mkv"
+    saved = backups / f"{source.stem[:150]} [{job['id']}]{source.suffix if repair else '.mkv'}"
     checked_source(source, job["fingerprint"])
     with candidate.open("rb") as data:
         os.fsync(data.fileno())
     os.link(source, saved, follow_symlinks=False)
     if not os.path.samestat(source.lstat(), saved.lstat()):
         raise ValueError("The selected file changed during replacement.")
-    os.replace(candidate, source)
-    return source, saved
+    if target == source:
+        os.replace(candidate, source)
+    else:  # another kind of file becomes an MKV: the new one goes in beside it, then the old name goes
+        os.link(candidate, target)
+        os.unlink(source)
+    return target, saved
+
+
+def repair_job(db, job, staging):
+    """One File Health fix: re-encode past the faults, check the result, and put it in the file's place."""
+    source = checked_source(job["path"], job["fingerprint"])
+    ffmpeg, ffprobe, cwd = media_tools()
+    candidate = Path(staging) / "validated.mkv"
+
+    def progress(message, percent):
+        with db:
+            db.execute("UPDATE jobs SET percent = max(percent, ?), message = ? WHERE id = ? AND status = 'running'",
+                       (percent, message, job["id"]))
+
+    original_size = source.stat().st_size
+    length, claimed = encoder.repair(source, candidate, ffmpeg, ffprobe, cwd, progress)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT status FROM jobs WHERE id = ?", (job["id"],)).fetchone()[0] != "running":
+            return
+        size = candidate.stat().st_size
+        output, backup = publish(source, candidate, job, repair=True)
+        db.execute("INSERT INTO outputs (job_id, source_bytes, output_bytes, output_path, backup_path, "
+                   "backup_allocated, hdr, reviewed) VALUES (?, ?, ?, ?, ?, ?, 0, 0)",
+                   (job["id"], original_size, size, str(output), str(backup), backup.stat().st_blocks * 512))
+        clock = lambda seconds: f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02d}:{int(seconds) % 60:02d}"  # noqa: E731
+        short = f" It is {clock(length)} long; the original claimed {clock(claimed)}, so the rest could not be read." \
+            if claimed - length > max(15.0, claimed * 0.02) else ""
+        db.execute("UPDATE jobs SET status = 'done', percent = 100, message = ? WHERE id = ?",
+                   (f"Fixed by re-encoding: {output}{short}\nOriginal retained at {backup}", job["id"]))
 
 
 def encode_job(db, job, staging):
@@ -302,7 +372,7 @@ def run_worker(db):
             source = checked_source(job["path"], job["fingerprint"])
             output = output_folder()
             location = source.parent if job["replace_source"] else output
-            if job["replace_source"] and not replacement_allowed(source):
+            if job["replace_source"] and not (repair_allowed(source) if is_repair(db, job["id"]) else replacement_allowed(source)):
                 raise ValueError("Replacement is no longer available for this file.")
             if not job["replace_source"] and (output is None or not site_config.available(output.parent)
                                               or output.resolve(strict=True) != output):
@@ -358,7 +428,7 @@ def review(db):
             inodes.add(identity)
         originals.append({"job_id": row["job_id"], "backup_path": row["backup_path"], "path": row["output_path"],
                           "allocated": allocated, "reviewed": bool(row["reviewed"])})
-    replaced = [row for row in rows if row["replace_source"]]
+    replaced = [row for row in rows if row["replace_source"] and not is_repair(db, row["job_id"])]  # a fix isn't made to save space
     return {"items": [row for row in rows if not row["reviewed"]],
             "library_saved": sum(row["source_bytes"] - row["output_bytes"] for row in replaced),
             "retained": retained, "retained_partial": unknown,
@@ -422,7 +492,7 @@ def stop(child):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("estimate", "enqueue"):
+    for command in ("estimate", "enqueue", "repair"):
         action = sub.add_parser(command)
         action.add_argument("path")
         action.add_argument("fingerprint")
@@ -455,10 +525,12 @@ def main():
             if not 250 <= args.bitrate <= 60000:
                 raise ValueError("Enter a video bitrate from 250 to 60,000 kb/s.")
             return enqueue(db, args)
+        if args.command == "repair":
+            return enqueue_repair(db, args)
         if args.command == "list":
             current = db.execute("SELECT * FROM jobs WHERE status IN (?, ?, ?) ORDER BY id", ACTIVE)
             history = db.execute("SELECT * FROM jobs WHERE status NOT IN (?, ?, ?) ORDER BY id DESC LIMIT 10", ACTIVE)
-            return [dict(row) for row in (*current, *history)]
+            return [{**dict(row), "repair": is_repair(db, row["id"])} for row in (*current, *history)]
         if args.command == "quiet-hours":
             settings = quiet_hours.save(args.settings) if isinstance(args.settings, dict) else quiet_hours.read()
             return {"settings": settings, "waiting": current_hold(db), "emby": quiet_hours.emby_connection() is not None,
@@ -491,6 +563,8 @@ def main():
                              (args.id,)).fetchone()
             if not job:
                 raise ValueError("Only failed or cancelled jobs can be retried.")
+            if is_repair(db, job["id"]):
+                return enqueue_repair(db, SimpleNamespace(path=job["path"], fingerprint=job["fingerprint"]))
             return enqueue(db, SimpleNamespace(path=job["path"], fingerprint=job["fingerprint"],
                                                bitrate=job["bitrate"], preset=job["preset"],
                                                replace=job["replace_source"]))
@@ -506,7 +580,7 @@ def main():
         if args.command == "job":
             job = db.execute("SELECT * FROM jobs WHERE id = ? AND status = 'running'", (args.id,)).fetchone()
             if job:
-                encode_job(db, job, args.staging)
+                (repair_job if is_repair(db, job["id"]) else encode_job)(db, job, args.staging)
             return None
         run_worker(db)
 

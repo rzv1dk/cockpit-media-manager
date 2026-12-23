@@ -100,6 +100,12 @@ table { border-collapse: collapse; min-width: 100%; text-align: left; }
 td, th { border-bottom: 1px solid var(--border); overflow-wrap: anywhere; padding: 8px; vertical-align: top; }
 thead, tbody tr:nth-child(even) { background: var(--surface); }
 tbody tr:last-child td { border-bottom: 0; }
+/* Headings and short values keep to one line, so a narrow column can't break a word in two; the long text column takes the rest. */
+th { overflow-wrap: normal; white-space: nowrap; }
+#activity table { min-width: max(100%, 720px); }
+#activity td:not(:nth-child(4)) { overflow-wrap: normal; white-space: nowrap; }
+#activity td:nth-child(4) { width: 100%; min-width: 16rem; }
+#indexers td:not(:last-child), #apps td { overflow-wrap: normal; white-space: nowrap; }
 tbody tr:hover { background: var(--surface); }
 #search-results table { min-width: max(100%, 670px); }
 #search-results td:first-child { width: 47%; }

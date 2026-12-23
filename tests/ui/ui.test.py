@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -405,8 +406,14 @@ with tempfile.TemporaryDirectory() as folder:
         empty = {"data": []}
         installed = {"version": "2.0.5.5160", "method": "self", "script": False, "container": False, "note": "", "available": "2.1.0.5200", "major": False}
         prowlarr.update({"settings": {"server": "https://prowlarr.example.test"}, "update-status": lambda: dict(installed),
-                         "overview": lambda: {"system": {"data": {"version": installed["version"]}}, "health": empty, "indexers": empty,
-                                              "indexerStatus": empty, "apps": empty, "activity": empty},
+                         "overview": lambda: {"system": {"data": {"version": installed["version"]}}, "health": empty,
+                                              "indexers": {"data": [{"id": 1, "name": "ExampleTorrents", "enable": True, "protocol": "torrent"}]},
+                                              "indexerStatus": empty,
+                                              "apps": {"data": [{"name": "Example TV shows", "implementationName": "Sonarr", "enable": True, "syncLevel": "fullSync"}]},
+                                              "activity": {"data": [
+                                                  {"date": "2026-12-22T10:25:33Z", "indexerId": 1, "eventType": "indexerQuery", "detail": "an example show S2", "successful": True},
+                                                  {"date": "2026-12-22T08:04:57Z", "indexerId": 1, "eventType": "releaseGrabbed", "successful": False,
+                                                   "detail": "An.Example.Show.S01.COMPLETE.720p.WEBRip.x264.With.A.Very.Long.Release.Name-GROUP"}]}},
                          "update": {"id": 77, "from": "2.0.5.5160", "to": "2.1.0.5200"}})
         steps = [{"version": "2.0.5.5160", "status": "started", "failed": ""}, {"version": None, "waiting": "refused"}]
 
@@ -417,6 +424,15 @@ with tempfile.TemporaryDirectory() as folder:
             return {"version": "2.1.0.5200", "status": "", "failed": ""}
         prowlarr["update-progress"] = progress
         page.goto(f"{url}/prowlarr.html")
+        # Recent activity: short columns keep to one line at any width, and the release name takes what is left.
+        page.wait_for_selector("#activity td:has-text('ExampleTorrents')", timeout=10000)
+        one_line = """() => [...document.querySelectorAll('#activity th, #activity td:not(:nth-child(4)), #indexers th, #apps td')].every(cell => {
+            const range = document.createRange(); range.selectNodeContents(cell);
+            return new Set([...range.getClientRects()].map(box => Math.round(box.top))).size <= 1; })"""
+        for width in (1700, 1280, 900, 600):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate(one_line), f"a short column wrapped at {width} pixels wide"
+        page.set_viewport_size({"width": 1280, "height": 900})
         page.wait_for_selector("#version-status:text-is('Update available: 2.1.0.5200')", timeout=10000)
         page.evaluate("window.prowlarrTestPoll = 50")
         assert page.is_visible("#update-shortcut:text-is('Update to 2.1.0.5200')")
@@ -454,17 +470,44 @@ with tempfile.TemporaryDirectory() as folder:
         emerald.parent.mkdir()
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=0x00FF00:size=160x90:rate=10", "-t", "6", "-c:v", "libx264",
                         "-pix_fmt", "yuv420p", "-preset", "ultrafast", str(emerald)], check=True)
+        # And one in a format many players show as green, which re-encoding can fix.
+        tenbit = media / "Movies/Tenbit (2018)/Tenbit (2018).mkv"
+        tenbit.parent.mkdir()
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-t", "6", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p10le", "-preset", "ultrafast", str(tenbit)], check=True)
         page.goto(f"{url}/health.html")
         page.wait_for_selector("#health-note:has-text('background check is off')", timeout=10000)
         assert not page.is_checked("#health-on") and page.input_value("#health-depth") == "quick"
         page.click("#health-now")
         page.wait_for_selector("#health-rows tr:has-text('Arrival (2016).mkv') .mm-badge.bad", timeout=60000)
         assert started and started[0].startswith("cockpit-media-health@") and started[0].endswith(".service"), started
-        assert page.locator("#health-rows tr").count() == 4, page.inner_text("#health-rows")
+        assert page.locator("#health-rows tr").count() == 5, page.inner_text("#health-rows")
         green = page.locator("#health-rows tr:has-text('Emerald (2019).mkv')")
         assert green.locator(".mm-badge.green").inner_text() == "Shows green" and "picture itself is green" in green.inner_text()
-        assert "1 will show green" in page.inner_text("#health-tiles") and page.is_checked("#health-green")
+        assert "2 will show green" in page.inner_text("#health-tiles") and page.is_checked("#health-green")
         shots(page, "health-problems")
+        # Fix is offered only where re-encoding can help, asks first, and puts the file on the Encode queue.
+        assert green.locator("button:text-is('Fix…')").count() == 0 and page.locator("#health-rows button:text-is('Fix…')").count() == 1
+        fixable = page.locator("#health-rows tr:has-text('Tenbit (2018).mkv')")
+        fixable.locator("button:text-is('Fix…')").click()
+        page.wait_for_selector("#health-confirm[open] >> text=Fix by re-encoding?", timeout=5000)
+        assert str(tenbit) in page.inner_text("#health-confirm-path") and "original is kept" in page.inner_text("#health-confirm-note")
+        page.click("#health-confirm-go")
+        page.wait_for_selector("#health-status.ok:has-text('Added to the Encode queue')", timeout=15000)
+        assert fixable.locator("button:text-is('Being fixed')").is_disabled() and fixable.locator("button:text-is('Fix…')").count() == 0
+        with sqlite3.connect(home / ".local/state/cockpit-disk-usage/queue.sqlite3") as jobs:
+            assert jobs.execute("SELECT path, replace_source FROM jobs JOIN repairs ON job_id = id").fetchall() == [(str(tenbit), 1)]
+            jobs.execute("UPDATE jobs SET status = 'cancelled'")  # no worker runs here, and the Encode page's tests want an empty queue
+        # Delete asks first; Cancel leaves the file, and Delete removes it and its row.
+        green.locator("button:text-is('Delete…')").click()
+        page.wait_for_selector("#health-confirm[open] >> text=Permanently delete file?", timeout=5000)
+        page.click("#health-confirm button[value='cancel']")
+        page.wait_for_timeout(300)
+        assert emerald.exists() and page.locator("#health-rows tr").count() == 5
+        green.locator("button:text-is('Delete…')").click()
+        page.click("#health-confirm-go")
+        page.wait_for_selector(f"#health-status.ok:has-text('Deleted {emerald}.')", timeout=15000)
+        assert not emerald.exists() and page.locator("#health-rows tr").count() == 4
         page.click("#health-rows tr:has-text('Severance') button:text-is('Ignore')")
         page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 3")
         page.click("#health-ignored")
@@ -493,8 +536,9 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.input_value("#health-minutes") == "30" and page.locator("#health-days input:checked").count() == 5
         assert not page.is_checked("#health-days input[value='5']") and page.is_enabled("#health-end")
         shots(page, "health-schedule", "#health-form")
-        emerald.unlink()
         emerald.parent.rmdir()
+        tenbit.unlink()
+        tenbit.parent.rmdir()
         # Quiet hours on Encode: saved, read back, and refused when the times make no sense.
         page.goto(f"{url}/encode.html")
         page.wait_for_function("document.querySelector('#quiet-start').value === '23:00'", timeout=10000)

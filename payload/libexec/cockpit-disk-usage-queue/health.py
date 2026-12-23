@@ -1,6 +1,7 @@
 """File Health for Media Manager: a slow background check for videos that are damaged, cut off or will show green.
 
-Files are only read, never changed. `health.py scheduled` is run hourly by cockpit-media-health@USER.timer: while the
+The check only reads files. A listed file changes only when asked from the page: deleted there, or sent to the Encode
+queue to be fixed by re-encoding (the `fix` request). `health.py scheduled` is run hourly by cockpit-media-health@USER.timer: while the
 check is on, and its own schedule (days, hours of the day, minutes of each hour) and Encode's quiet hours allow it,
 it works through the libraries for part of each hour, new and changed files first. A quick check reads each file's details, decodes its first half minute and looks for its end; a full check
 decodes all of it. Either also looks for videos that will show a green picture: ones whose picture is green, and ones
@@ -433,9 +434,61 @@ def bad():
     return "status != 'ok'" if settings()["green"] else "status NOT IN ('ok', 'green')"
 
 
+# What re-encoding can't put right: nothing can be read, there is no picture, the picture itself is wrong, or the
+# format would lose what makes it special. Everything else listed can be tried.
+NO_FIX = ("The file can't be opened", "The file is cut off or incomplete", "There is no video", "The video can't be decoded",
+          "The picture itself is green", "Dolby Vision", "It took too long to read")
+
+
+def fixable(status, detail):
+    return status != "ok" and not detail.startswith(NO_FIX)
+
+
+def identity(path):
+    """The file as the delete and encode helpers know it, or "" when it is gone."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return ""
+    return ":".join(str(value) for value in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+
+def being_fixed():
+    """Paths with a fix waiting or running on the Encode queue."""
+    queue = Path.home() / ".local/state/cockpit-disk-usage/queue.sqlite3"
+    if not queue.exists():
+        return set()
+    try:
+        with contextlib.closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+            return {path for (path,) in db.execute("SELECT path FROM jobs JOIN repairs ON repairs.job_id = jobs.id "
+                                                   "WHERE status IN ('queued', 'running', 'cancelling')")}
+    except sqlite3.Error:
+        return set()  # an older queue with no fixes in it
+
+
+def fix(path, row):
+    """Send a listed file to the Encode queue to be re-encoded past its faults. The original is kept beside it."""
+    if not fixable(row["status"], row["detail"]):
+        raise ValueError("Re-encoding can't fix this kind of problem. Get the file again, or delete it.")
+    mark = identity(path)
+    if not mark:
+        raise ValueError("That file is no longer there. Use Check again.")
+    send_to_queue(path, mark)
+
+
+def send_to_queue(path, mark):
+    done = subprocess.run([sys.executable, str(Path(__file__).with_name("queue.py")), "repair", path, mark],
+                          capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise ValueError(done.stderr.strip().removeprefix("Error: ")[-600:] or "The file could not be added to the Encode queue.")
+
+
 def problems(db):
-    return [dict(row) for row in db.execute(f"SELECT path, status, detail, checked, depth FROM files WHERE {bad()} AND ignored = 0 "
-                                            "ORDER BY status, path LIMIT ?", (LIST_LIMIT,))]
+    fixing = being_fixed()
+    return [{**dict(row), "fingerprint": identity(row["path"]), "fixable": fixable(row["status"], row["detail"]),
+             "fixing": row["path"] in fixing}
+            for row in db.execute(f"SELECT path, status, detail, checked, depth FROM files WHERE {bad()} AND ignored = 0 "
+                                  "ORDER BY status, path LIMIT ?", (LIST_LIMIT,))]
 
 
 def running():
@@ -467,13 +520,22 @@ def handle(request):
             os.replace(temporary, STATE / "settings.json")
         elif action == "check-now":
             (STATE / "check-now").touch()
-        elif action in ("ignore", "again"):
+        elif action in ("ignore", "again", "fix", "deleted"):
             path = request.get("path")
-            if not isinstance(path, str) or not db.execute("SELECT 1 FROM files WHERE path = ?", (path,)).fetchone():
+            row = db.execute("SELECT status, detail FROM files WHERE path = ?", (path,)).fetchone() if isinstance(path, str) else None
+            if not row:
                 raise ValueError("That file is no longer listed. Reload the page.")
+            if action == "fix":
+                fix(path, row)
             with db:
                 if action == "ignore":  # until the file changes
                     db.execute("UPDATE files SET ignored = 1 WHERE path = ?", (path,))
+                elif action == "deleted":  # the page deleted it: its record goes, once the file really is gone
+                    if not os.path.lexists(path):
+                        db.execute("DELETE FROM files WHERE path = ?", (path,))
+                        db.execute("DELETE FROM slow WHERE path = ?", (path,))
+                elif action == "fix":
+                    pass
                 else:
                     db.execute("UPDATE files SET fingerprint = '' WHERE path = ?", (path,))
                     (STATE / "check-now").touch()

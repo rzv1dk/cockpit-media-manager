@@ -787,7 +787,7 @@ async function refreshQueue() {
             title.textContent = job.path;
             const detail = document.createElement("p");
             const label = job.status === "done" ? "Complete" : job.status[0].toUpperCase() + job.status.slice(1);
-            detail.textContent = `${label} · ${job.bitrate} kb/s · ${job.preset}` +
+            detail.textContent = `${label} · ${job.repair ? "Fix for File Health" : `${job.bitrate} kb/s · ${job.preset}`}` +
                 (job.message ? ` · ${job.message}` : "");
             row.append(title, detail);
             if (["running", "cancelling"].includes(job.status)) {
