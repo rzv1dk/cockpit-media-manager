@@ -52,11 +52,31 @@
         const result = element("td");
         const [kind, label] = { damaged: ["bad", "Damaged"], green: ["green", "Shows green"] }[problem.status] ?? ["warn", "Has errors"];
         result.append(element("span", `mm-badge ${kind}`, label));
-        const actions = element("td", "act");
+        const cell = element("td", "act");
+        const actions = cell.appendChild(element("div", "health-acts"));
         const name = problem.path.slice(cut + 1);
         actions.append(button("Check again", () => void act({ action: "again", path: problem.path }, true), `Check ${name} again`),
             button("Ignore", () => void act({ action: "ignore", path: problem.path }), `Ignore ${name} until it changes`));
-        line.append(file, element("td", "", problem.detail), result, actions);
+        if (problem.fixing) {
+            const waiting = button("Being fixed", () => {}, `${name} is on the Encode queue`);
+            waiting.disabled = true;
+            actions.append(waiting);
+        } else if (problem.fixable) {
+            actions.append(button("Fix…", () => confirmFirst({
+                title: "Fix by re-encoding?", go: "Fix", path: problem.path,
+                text: "The video is re-encoded to HEVC, skipping over what can't be read, and the new copy takes this file's place as an MKV once it decodes without errors.",
+                note: "It joins the Encode queue and can take hours. Whatever was missing or unreadable stays missing. The original is kept in a rollback folder beside it until you delete it on the Encode page.",
+            }, () => act({ action: "fix", path: problem.path }, false, "Added to the Encode queue. Follow it on the Encode page.")), `Fix ${name} by re-encoding`));
+        }
+        if (problem.fingerprint) {
+            const remove = button("Delete…", () => confirmFirst({
+                title: "Permanently delete file?", go: "Delete", danger: true, path: problem.path,
+                text: "The file is deleted from the library.", note: "It cannot be recovered from here.",
+            }, () => deleteFile(problem)), `Delete ${name}`);
+            remove.className = "danger";
+            actions.append(remove);
+        }
+        line.append(file, element("td", "", problem.detail), result, cell);
         return line;
     }
 
@@ -115,12 +135,46 @@
         await cockpit.spawn(["systemctl", "start", "--no-block", `cockpit-media-health@${user}.service`], { superuser: "require", err: "message" });
     }
 
-    async function act(payload, run = false) {
+    /* Asks before a file is changed. Escape or Cancel leaves it alone. */
+    let confirmed = null;
+    function confirmFirst(words, action) {
+        const dialog = byId("health-confirm");
+        byId("health-confirm-title").textContent = words.title;
+        byId("health-confirm-text").textContent = words.text;
+        byId("health-confirm-path").textContent = words.path;
+        byId("health-confirm-note").textContent = words.note;
+        byId("health-confirm-go").textContent = words.go;
+        byId("health-confirm-go").className = words.danger ? "danger" : "primary";
+        confirmed = action;
+        dialog.returnValue = "";  // Escape keeps the previous value, which must never be "go"
+        dialog.showModal();
+    }
+    byId("health-confirm").addEventListener("close", () => {
+        const action = confirmed;
+        confirmed = null;
+        if (action && byId("health-confirm").returnValue === "go") void action();
+    });
+
+    /* Deletes through the same checked helper as Encode and Deduplication, then drops the file's record. */
+    async function deleteFile(problem) {
+        const status = byId("health-status");
+        try {
+            const said = await cockpit.spawn(["/usr/bin/python3", "-I", "/usr/local/libexec/cockpit-media-manager", "actions",
+                "delete", problem.path, problem.fingerprint], { err: "message" });
+            show(await ask({ action: "deleted", path: problem.path }));
+            setStatus(status, said.trim(), "ok");
+        } catch (error) {
+            setStatus(status, `Not deleted: ${String(error.message || error).replace(/^Error: /, "")}`, "error");
+            void refresh();
+        }
+    }
+
+    async function act(payload, run = false, done = "") {
         const status = byId("health-status");
         try {
             show(await ask(payload));
             if (run) await start();
-            setStatus(status, run ? "The check has started. It waits for Encode's quiet hours if they apply." : "", "ok");
+            setStatus(status, run ? "The check has started. It waits for Encode's quiet hours if they apply." : done, done || run ? "ok" : "");
             if (run) window.setTimeout(() => void refresh(), 1500);
         } catch (error) {
             setStatus(status, error.message, "error");

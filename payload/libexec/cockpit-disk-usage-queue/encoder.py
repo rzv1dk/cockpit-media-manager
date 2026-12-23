@@ -267,6 +267,92 @@ def encode(source, target, args, ffmpeg, ffprobe, cwd, progress=None):
         os.link(candidate, target)
 
 
+def repair(source, target, ffmpeg, ffprobe, cwd, progress):
+    """Re-encode a video that has faults into a clean HEVC MKV at `target`, keeping its sound, subtitles, chapters
+    and attachments. Unlike encode(), faults in the source are skipped over, not refused, so what can't be read is
+    left out; the result must then decode without a single error. Returns (seconds kept, seconds the source claims)."""
+    before = fingerprint(source)
+    # FFprobe's complaints about the faults are expected here, so only its answer counts.
+    asked = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json", source],
+                           cwd=cwd, capture_output=True, text=True)
+    try:
+        original = json.loads(asked.stdout)
+        streams = original["streams"]
+        original["format"]
+    except (ValueError, KeyError):
+        raise ValueError("The file can't be opened, so it can't be re-encoded.") from None
+    video = next((s for s in streams if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+    if video is None:
+        raise ValueError("There is no video in the file to re-encode.")
+    if any("dovi" in str(item.get("side_data_type", "")).casefold() or "dolby" in str(item.get("side_data_type", "")).casefold()
+           for item in video.get("side_data_list", [])):
+        raise ValueError("Dolby Vision video can't be re-encoded here without losing its Dolby Vision picture.")
+    deep = bool(re.search(r"p1[0246](le|be)?$", str(video.get("pix_fmt") or "")))
+    pixel = "yuv420p10le" if deep else "yuv420p"
+    settings = "log-level=error:pools=4:frame-threads=2"
+    options = ["-c:v:0", "libx265", "-preset", "medium", "-crf", "20", "-pix_fmt", pixel]
+    if video.get("color_transfer") == "smpte2084":
+        try:
+            settings += ":" + hdr_params(hdr_metadata(ffprobe, cwd, source, full=False))
+        except ValueError as error:
+            raise ValueError(f"Its HDR details can't be read, so it isn't re-encoded: {str(error)[:300]}") from None
+        options += ["-profile:v:0", "main10"]
+    for key, flag in COLOR.items():
+        if video.get(key) not in KNOWN:
+            options += [flag, video[key]]
+    kept = [s for s in streams if s["codec_type"] in ("audio", "subtitle", "attachment")]
+    for number, stream in enumerate(s for s in kept if s["codec_type"] == "subtitle"):
+        if stream.get("codec_name") == "mov_text":  # MP4's own subtitles, which an MKV can't hold as they are
+            options += [f"-c:s:{number}", "srt"]
+    try:
+        claimed = float(original["format"]["duration"])
+    except (KeyError, TypeError, ValueError):
+        claimed = 0.0
+    start = float(original["format"].get("start_time") or 0)
+    with tempfile.TemporaryDirectory(prefix=".encoding-", dir=target.parent) as staging:
+        candidate = Path(staging) / target.name
+        command = [ffmpeg, "-progress", "pipe:1", "-nostats", "-nostdin", "-v", "error", "-n", "-err_detect", "ignore_err",
+                   "-fflags", "+genpts+discardcorrupt", "-i", source, "-map", "0:V:0", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?",
+                   "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *options, "-x265-params", settings,
+                   "-max_muxing_queue_size", "9999", candidate]
+        progress("Re-encoding", 0)
+        with tempfile.TemporaryFile(mode="w+t") as errors:
+            with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+                for line in process.stdout:
+                    key, _, value = line.strip().partition("=")
+                    if key == "out_time_us" and value not in {"N/A", ""} and claimed > 0:
+                        progress("Re-encoding", max(0, min(94, int((int(value) / 1e6 - start) * 94 / claimed))))
+                code = process.wait()
+            errors.seek(0)
+            said = errors.read().strip()  # the source's faults are reported here too, so only the exit status decides
+        if code or not candidate.exists():
+            raise RuntimeError(f"The file could not be re-encoded: {said[-1500:] or f'FFmpeg exited with status {code}'}")
+        progress("Checking the new copy", 95)
+        output = probe(ffprobe, cwd, candidate)
+        converted = next((s for s in output["streams"] if s["codec_type"] == "video"), {})
+        if (converted.get("codec_name"), converted.get("pix_fmt")) != ("hevc", pixel):
+            raise ValueError("The new copy is not HEVC video as expected; the original was kept.")
+        for key in ("width", "height"):
+            if video.get(key) != converted.get(key):
+                raise ValueError("The new copy's picture size changed; the original was kept.")
+        count = lambda info, kind: sum(1 for s in info["streams"] if s["codec_type"] == kind)  # noqa: E731
+        if any(count(original, kind) != count(output, kind) for kind in ("audio", "subtitle")):
+            raise ValueError("The new copy lost a sound or subtitle track; the original was kept.")
+        length = float(output["format"].get("duration") or 0)
+        if length <= 0:
+            raise ValueError("The new copy has no length; the original was kept.")
+        try:
+            run(ffmpeg, cwd, "-nostdin", "-v", "error", "-xerror", "-i", candidate, "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-")
+        except (RuntimeError, ValueError, subprocess.CalledProcessError):
+            raise ValueError("The new copy still has errors, so the fault can't be fixed by re-encoding; the original was kept.") from None
+        if fingerprint(source) != before:
+            raise ValueError("source changed during processing")
+        if os.path.realpath(target.parent) != str(target.parent) or Path(target.parent).is_symlink():
+            raise ValueError(f"output folder changed during processing: {target.parent}")
+        os.link(candidate, target)
+    return length, claimed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="+", type=Path, help="video files to encode or re-encode")

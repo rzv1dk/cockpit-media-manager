@@ -581,7 +581,6 @@
 #quiet-form #quiet-no-emby { margin: 0 0 0 24px; }
 #health-form select { max-width: 100%; }
 #health-rows .mm-badge { white-space: nowrap; }
-#health-rows .act button + button { margin-left: 6px; }
 .mm-badge.green { background: #dcf5e4; color: #14713a; }
 .media-dark .mm-badge.green { background: #143a25; color: #7fd8a2; }
 .mm-days { border: 0; background: none; padding: 0; margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 4px 16px; min-width: 0; }
@@ -590,3 +589,7 @@
 #health-times label { display: flex; align-items: center; gap: 8px; color: inherit; font-weight: 400; margin: 0; }
 #health-form input[type=time] { flex: none; width: 9.5rem; }
 #health-times.mm-off { opacity: .55; }
+.health-acts { display: grid; grid-template-columns: repeat(2, max-content); justify-content: end; gap: 6px; }
+.health-acts button { white-space: nowrap; }
+#health-rows .health-acts button { margin: 0; }
+#health-confirm-path { overflow-wrap: anywhere; font-size: 12px; }
