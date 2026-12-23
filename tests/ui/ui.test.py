@@ -449,24 +449,34 @@ with tempfile.TemporaryDirectory() as folder:
         shots(page, "prowlarr-docker")
         prowlarr.clear()
         # File Health: check now, the problems found (the sample library's files aren't real videos), ignore, and saving.
+        # A real video whose picture is green all through, here only while File Health is looked at.
+        emerald = media / "Movies/Emerald (2019)/Emerald (2019).mkv"
+        emerald.parent.mkdir()
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=0x00FF00:size=160x90:rate=10", "-t", "6", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", "-preset", "ultrafast", str(emerald)], check=True)
         page.goto(f"{url}/health.html")
         page.wait_for_selector("#health-note:has-text('background check is off')", timeout=10000)
         assert not page.is_checked("#health-on") and page.input_value("#health-depth") == "quick"
         page.click("#health-now")
         page.wait_for_selector("#health-rows tr:has-text('Arrival (2016).mkv') .mm-badge.bad", timeout=60000)
         assert started and started[0].startswith("cockpit-media-health@") and started[0].endswith(".service"), started
-        assert page.locator("#health-rows tr").count() == 3, page.inner_text("#health-rows")
+        assert page.locator("#health-rows tr").count() == 4, page.inner_text("#health-rows")
+        green = page.locator("#health-rows tr:has-text('Emerald (2019).mkv')")
+        assert green.locator(".mm-badge.green").inner_text() == "Shows green" and "picture itself is green" in green.inner_text()
+        assert "1 will show green" in page.inner_text("#health-tiles") and page.is_checked("#health-green")
         shots(page, "health-problems")
         page.click("#health-rows tr:has-text('Severance') button:text-is('Ignore')")
-        page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 2")
-        page.click("#health-ignored")
         page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 3")
+        page.click("#health-ignored")
+        page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 4")
         page.check("#health-on")
         page.select_option("#health-depth", "full")
         page.click("#health-save")
         page.wait_for_selector("#health-saved.ok", timeout=5000)
         page.reload()
         page.wait_for_function("document.querySelector('#health-on').checked && document.querySelector('#health-depth').value === 'full'", timeout=5000)
+        emerald.unlink()
+        emerald.parent.rmdir()
         # Quiet hours on Encode: saved, read back, and refused when the times make no sense.
         page.goto(f"{url}/encode.html")
         page.wait_for_function("document.querySelector('#quiet-start').value === '23:00'", timeout=10000)

@@ -582,3 +582,5 @@
 #health-form select { max-width: 100%; }
 #health-rows .mm-badge { white-space: nowrap; }
 #health-rows .act button + button { margin-left: 6px; }
+.mm-badge.green { background: #dcf5e4; color: #14713a; }
+.media-dark .mm-badge.green { background: #143a25; color: #7fd8a2; }
