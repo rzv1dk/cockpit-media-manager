@@ -91,6 +91,14 @@ with tempfile.TemporaryDirectory() as folder:
             assert "no longer listed" in str(error)
     state = call({"action": "fix", "path": str(glitchy)})
     assert {Path(r["path"]).name: r["fixing"] for r in state["problems"]}[glitchy.name] is True
+    progress = {Path(r["path"]).name: r["fix"] for r in state["problems"]}
+    assert progress[glitchy.name] == {"status": "queued", "percent": 0, "message": "Waiting to be re-encoded to fix it."} and progress[deep.name] is None
+    with db:
+        db.execute("UPDATE jobs SET status = 'running', percent = 37, message = 'Re-encoding'")
+    assert {Path(r["path"]).name: r["fix"] for r in call({"action": "status"})["problems"]}[glitchy.name] == {
+        "status": "running", "percent": 37, "message": "Re-encoding"}, "the page shows how far the fix is"
+    with db:
+        db.execute("UPDATE jobs SET status = 'queued', percent = 0")
     try:
         call({"action": "fix", "path": str(glitchy)})
         raise AssertionError("queued the same fix twice")
@@ -171,6 +179,9 @@ with tempfile.TemporaryDirectory() as folder:
     state = call({"action": "status"})
     assert {Path(row["path"]).name for row in state["problems"]} == {blank.name, again.name}, [row["path"] for row in state["problems"]]
     assert len(call({"action": "deleted", "path": str(blank)})["problems"]) == 2, "still there, so still listed"
+    assert len(call({"action": "deleted", "paths": [str(blank), str(again)]})["problems"]) == 2, "the same for several at once"
+    failed = {Path(r["path"]).name: r for r in call({"action": "status"})["problems"]}
+    assert failed[blank.name]["fix"]["status"] == "failed" and "can't be opened" in failed[blank.name]["fix"]["message"] and not failed[blank.name]["fixing"]
     blank.unlink()
     state = call({"action": "deleted", "path": str(blank)})
     assert [Path(row["path"]).name for row in state["problems"]] == [again.name] and state["counts"]["checked"] == 5, state["counts"]

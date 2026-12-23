@@ -475,13 +475,22 @@ with tempfile.TemporaryDirectory() as folder:
         tenbit.parent.mkdir()
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-t", "6", "-c:v", "libx264",
                         "-pix_fmt", "yuv420p10le", "-preset", "ultrafast", str(tenbit)], check=True)
+        # Two more damaged files in a folder of their own, to delete together, and a film folder with only artwork left.
+        broken = media / "Movies/Broken (2010)"
+        broken.mkdir()
+        for name in ("Broken (2010) part 1.mkv", "Broken (2010) part 2.mkv"):
+            (broken / name).write_bytes(b"not a video " * 400)
+        (broken / "poster.jpg").write_bytes(b"p" * 2048)
+        leftover = media / "Movies/Leftover (2001)"
+        leftover.mkdir()
+        (leftover / "poster.jpg").write_bytes(b"p" * 2048)
         page.goto(f"{url}/health.html")
         page.wait_for_selector("#health-note:has-text('background check is off')", timeout=10000)
         assert not page.is_checked("#health-on") and page.input_value("#health-depth") == "quick"
         page.click("#health-now")
         page.wait_for_selector("#health-rows tr:has-text('Arrival (2016).mkv') .mm-badge.bad", timeout=60000)
         assert started and started[0].startswith("cockpit-media-health@") and started[0].endswith(".service"), started
-        assert page.locator("#health-rows tr").count() == 5, page.inner_text("#health-rows")
+        assert page.locator("#health-rows tr").count() == 7, page.inner_text("#health-rows")
         green = page.locator("#health-rows tr:has-text('Emerald (2019).mkv')")
         assert green.locator(".mm-badge.green").inner_text() == "Shows green" and "picture itself is green" in green.inner_text()
         assert "2 will show green" in page.inner_text("#health-tiles") and page.is_checked("#health-green")
@@ -494,22 +503,57 @@ with tempfile.TemporaryDirectory() as folder:
         assert str(tenbit) in page.inner_text("#health-confirm-path") and "original is kept" in page.inner_text("#health-confirm-note")
         page.click("#health-confirm-go")
         page.wait_for_selector("#health-status.ok:has-text('Added to the Encode queue')", timeout=15000)
-        assert fixable.locator("button:text-is('Being fixed')").is_disabled() and fixable.locator("button:text-is('Fix…')").count() == 0
-        with sqlite3.connect(home / ".local/state/cockpit-disk-usage/queue.sqlite3") as jobs:
+        # The fix's progress shows on its row: waiting, then how far the re-encode is, then how it ended.
+        assert fixable.locator("progress").count() == 1 and fixable.locator("button:text-is('Fix…')").count() == 0
+        assert "Waiting on the Encode queue to be fixed" in fixable.inner_text() and fixable.locator("progress").get_attribute("value") is None
+        queue_db = home / ".local/state/cockpit-disk-usage/queue.sqlite3"
+        with sqlite3.connect(queue_db) as jobs:
             assert jobs.execute("SELECT path, replace_source FROM jobs JOIN repairs ON job_id = id").fetchall() == [(str(tenbit), 1)]
+            jobs.execute("UPDATE jobs SET status = 'running', percent = 40, message = 'Re-encoding'")
+        page.reload()
+        page.wait_for_selector("#health-rows tr:has-text('Tenbit (2018).mkv') >> text=Being fixed: Re-encoding, 40%", timeout=10000)
+        assert fixable.locator("progress").get_attribute("value") == "40"
+        shots(page, "health-fixing")
+        with sqlite3.connect(queue_db) as jobs:
+            jobs.execute("UPDATE jobs SET status = 'failed', message = 'The new copy still has errors; the original was kept.'")
+        page.reload()
+        page.wait_for_selector("#health-rows tr:has-text('Tenbit (2018).mkv') >> text=The fix did not work: The new copy still has errors", timeout=10000)
+        assert fixable.locator("progress").count() == 0 and fixable.locator("button:text-is('Fix…')").count() == 1, "it can be tried again"
+        with sqlite3.connect(queue_db) as jobs:
             jobs.execute("UPDATE jobs SET status = 'cancelled'")  # no worker runs here, and the Encode page's tests want an empty queue
         # Delete asks first; Cancel leaves the file, and Delete removes it and its row.
         green.locator("button:text-is('Delete…')").click()
         page.wait_for_selector("#health-confirm[open] >> text=Permanently delete file?", timeout=5000)
         page.click("#health-confirm button[value='cancel']")
         page.wait_for_timeout(300)
-        assert emerald.exists() and page.locator("#health-rows tr").count() == 5
+        assert emerald.exists() and page.locator("#health-rows tr").count() == 7
         green.locator("button:text-is('Delete…')").click()
+        assert page.is_checked("#health-confirm-tidy") and page.is_visible("#health-confirm-tidy")
         page.click("#health-confirm-go")
-        page.wait_for_selector(f"#health-status.ok:has-text('Deleted {emerald}.')", timeout=15000)
-        assert not emerald.exists() and page.locator("#health-rows tr").count() == 4
-        page.click("#health-rows tr:has-text('Severance') button:text-is('Ignore')")
-        page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 3")
+        page.wait_for_selector(f"#health-status.ok:has-text('Deleted {emerald}. Removed 1 folder.')", timeout=15000)
+        assert not emerald.parent.exists() and page.locator("#health-rows tr").count() == 6, "its folder had nothing else to play, so it went too"
+        # Delete damaged files: every file listed as Damaged, and only those. Ignored ones are left out.
+        for name in ("Arrival (2016) copy.mkv", "Arrival (2016).mkv", "Severance"):
+            before = page.locator("#health-rows tr").count()
+            page.locator(f"#health-rows tr:has-text('{name}') button:text-is('Ignore')").first.click()
+            page.wait_for_function(f"document.querySelectorAll('#health-rows tr').length === {before - 1}")
+        page.click("#health-delete-damaged")
+        page.wait_for_selector("#health-confirm[open] >> text=Permanently delete 2 damaged files?", timeout=5000)
+        listed = page.locator("#health-confirm-list li").all_inner_texts()
+        assert listed == [str(broken / "Broken (2010) part 1.mkv"), str(broken / "Broken (2010) part 2.mkv")], listed
+        page.click("#health-confirm-go")
+        page.wait_for_selector("#health-status.ok:has-text('Deleted 2 files. Removed 1 folder.')", timeout=20000)
+        assert not broken.exists() and tenbit.exists() and page.locator("#health-rows tr").count() == 1 and page.is_hidden("#health-delete-damaged")
+        assert (media / "Movies/Arrival (2016)/Arrival (2016).mkv").exists(), "ignored files are not deleted"
+        # Clean up empty folders: the film folder with only artwork left is found, shown and removed.
+        page.click("#health-tidy")
+        page.wait_for_selector("#health-confirm[open] >> text=Remove 1 folder?", timeout=10000)
+        assert page.locator("#health-confirm-list li").all_inner_texts() == [f"{leftover} (1 file)"] and page.is_hidden("#health-confirm-tidy")
+        page.click("#health-confirm-go")
+        page.wait_for_selector("#health-status.ok:has-text('Removed 1 folder.')", timeout=15000)
+        assert not leftover.exists() and tenbit.parent.exists()
+        page.click("#health-tidy")
+        page.wait_for_selector("#health-status.ok:has-text('No folders to clean up')", timeout=10000)
         page.click("#health-ignored")
         page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 4")
         page.check("#health-on")
@@ -536,7 +580,6 @@ with tempfile.TemporaryDirectory() as folder:
         assert page.input_value("#health-minutes") == "30" and page.locator("#health-days input:checked").count() == 5
         assert not page.is_checked("#health-days input[value='5']") and page.is_enabled("#health-end")
         shots(page, "health-schedule", "#health-form")
-        emerald.parent.rmdir()
         tenbit.unlink()
         tenbit.parent.rmdir()
         # Quiet hours on Encode: saved, read back, and refused when the times make no sense.

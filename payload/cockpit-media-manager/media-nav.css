@@ -593,3 +593,10 @@
 .health-acts button { white-space: nowrap; }
 #health-rows .health-acts button { margin: 0; }
 #health-confirm-path { overflow-wrap: anywhere; font-size: 12px; }
+.health-fix { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.health-fix progress { width: 12rem; max-width: 45%; height: 8px; flex: none; }
+.health-fix.error { color: var(--storage-danger); }
+#health-confirm-list { margin: 0; padding-left: 18px; max-height: 14rem; overflow: auto; font-size: 12px; overflow-wrap: anywhere; }
+#health-confirm .checkbox { display: flex; align-items: center; gap: 8px; }
+#health-confirm .checkbox input { width: auto; flex: none; margin: 0; }
+#health-confirm [hidden] { display: none; }
