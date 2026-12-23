@@ -57,7 +57,34 @@
           <option value="365">After a year</option>
         </select>
         <label class="checkbox"><input id="health-green" type="checkbox"> Also find videos that will show green</label>
-        <span class="help">It works for up to 45 minutes of each hour at the lowest priority, new and changed files first, and follows Encode's quiet hours.</span>
+        <label for="health-when">When it may run</label>
+        <select id="health-when">
+          <option value="always">At any time of day</option>
+          <option value="hours">Only between these times</option>
+        </select>
+        <div class="mm-inline" id="health-times">
+          <label>From <input id="health-start" type="time" required></label>
+          <label>to <input id="health-end" type="time" required></label>
+          <span id="health-clock" class="note"></span>
+        </div>
+        <fieldset id="health-days" class="mm-days">
+          <legend>On these days</legend>
+          <label class="checkbox"><input type="checkbox" value="0"> Mon</label>
+          <label class="checkbox"><input type="checkbox" value="1"> Tue</label>
+          <label class="checkbox"><input type="checkbox" value="2"> Wed</label>
+          <label class="checkbox"><input type="checkbox" value="3"> Thu</label>
+          <label class="checkbox"><input type="checkbox" value="4"> Fri</label>
+          <label class="checkbox"><input type="checkbox" value="5"> Sat</label>
+          <label class="checkbox"><input type="checkbox" value="6"> Sun</label>
+        </fieldset>
+        <label for="health-minutes">For how long each hour</label>
+        <select id="health-minutes">
+          <option value="15">Up to 15 minutes</option>
+          <option value="30">Up to 30 minutes</option>
+          <option value="45">Up to 45 minutes</option>
+          <option value="55">Up to 55 minutes</option>
+        </select>
+        <span class="help">It starts once an hour and works at the lowest priority, new and changed files first. Times are the server's, and hours that run past midnight belong to the day they start on. It also follows Encode's quiet hours. Check now runs it once whatever the days and hours here say.</span>
         <div class="actions">
           <button type="submit" class="primary" id="health-save">Save</button>
           <span id="health-saved" class="mm-status" role="status"></span>
