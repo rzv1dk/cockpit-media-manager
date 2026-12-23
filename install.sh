@@ -208,8 +208,13 @@ if [ -n "$from" ]; then
 else
     [ -z "$ROOT" ] || die "tests must use --from"
     if [ -z "$version" ]; then
-        version=$(curl -fsSL --proto '=https' --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" |
-            python3 -I -c 'import json,re,sys; t=json.load(sys.stdin)["tag_name"]; sys.exit("unexpected release tag") if not re.fullmatch(r"v\d+\.\d+\.\d+", t) else print(t[1:])')
+        # The newest release, from where GitHub's /releases/latest page leads. Its API is not asked: without a
+        # sign-in it answers only 60 times an hour for a whole network, and then refuses (403).
+        latest=$(curl -fsSL --proto '=https' --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
+            die "could not reach GitHub to find the newest Media Manager release"
+        version=${latest##*/tag/v}
+        printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' ||
+            die "could not tell the newest Media Manager release from GitHub's answer; try again, or give one with --version"
     fi
     say "Downloading Media Manager $version…"
     for name in "$ARCHIVE" SHA256SUMS "$UPDATER" "$UPDATER.sha256"; do
