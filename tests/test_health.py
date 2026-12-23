@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as folder:
         path = movies / name
         path.parent.mkdir(exist_ok=True)
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"testsrc=size=160x90:rate=10:duration={seconds}",
-                        "-f", "lavfi", "-i", f"sine=duration={seconds}", "-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-c:a", "aac",
+                        "-f", "lavfi", "-i", f"sine=duration={seconds}", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-g", "20", "-c:a", "aac",
                         "-shortest", *extra, str(path)], check=True)
         return path
 
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as folder:
     longer = movies / "Longer (2017)/Longer (2017).mkv"
     longer.parent.mkdir()
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=90", "-f", "lavfi",
-                    "-i", "sine=duration=130", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(longer)], check=True)
+                    "-i", "sine=duration=130", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac", str(longer)], check=True)
     cut_mkv = cut(good, "Cut (2020)/Cut (2020).mkv", 0.6)
     cut_mp4 = cut(good_mp4, "CutB (2021)/CutB (2021).mp4", 0.6)
     # An MP4 whose index comes last and never arrived, as in an unfinished copy.
@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory() as folder:
     quiet_hours.Watch.hold = hold
     health.scheduled()
     state = call({"action": "status"})
-    assert state["counts"] == {"checked": 12, "ok": 7, "ignored": 0, "problems": 5}, state["counts"]
+    assert state["counts"] == {"checked": 12, "ok": 7, "ignored": 0, "problems": 5, "green": 0}, state["counts"]
     assert state["progress"]["total"] == 12 and state["progress"]["left"] == 0 and state["progress"]["note"] == "Up to date."
     assert {Path(row["path"]).name for row in state["problems"]} == {p.name for p in (cut_mkv, cut_mp4, no_moov, text, sound)}
     assert {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in movies.rglob("*") if p.is_file()} == before, "files are only read"
@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as folder:
     health.examine = lambda path, *rest: looked.append(path.name) or examine(path, *rest)
     health.scheduled()
     assert looked == []
-    assert call({"action": "ignore", "path": str(text)})["counts"] == {"checked": 12, "ok": 7, "ignored": 1, "problems": 4}
+    assert call({"action": "ignore", "path": str(text)})["counts"] == {"checked": 12, "ok": 7, "ignored": 1, "problems": 4, "green": 0}
     text.write_text("still not a video, but another one")
     health.scheduled()
     assert looked == [text.name] and call({"action": "status"})["counts"]["ignored"] == 0
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory() as folder:
     looked.clear()
     health.scheduled()
     state = call({"action": "status"})
-    assert looked == [cut_mkv.name] and state["counts"] == {"checked": 11, "ok": 8, "ignored": 0, "problems": 3}, (looked, state["counts"])
+    assert looked == [cut_mkv.name] and state["counts"] == {"checked": 11, "ok": 8, "ignored": 0, "problems": 3, "green": 0}, (looked, state["counts"])
     # Check again asks for one file, even with the check turned off.
     call({"action": "save", "on": False, "depth": "quick", "again": 180})
     looked.clear()

@@ -18,7 +18,7 @@
     <header>
       <div>
         <h1>File Health</h1>
-        <p>Finds videos in your libraries that are damaged or cut off, before you sit down to watch them. Files are only read, never changed.</p>
+        <p>Finds videos in your libraries that are damaged, cut off or will show a green picture, before you sit down to watch them. Files are only read, never changed.</p>
       </div>
     </header>
 
@@ -33,7 +33,7 @@
     <section aria-labelledby="problems-heading">
       <header class="mm-panel-head"><h2 id="problems-heading">Problems found</h2><span class="mm-spacer"></span>
         <button type="button" id="health-ignored" hidden>Show ignored files</button></header>
-      <p class="note">Damaged files can't be opened, or part of them is missing. Files with errors usually play, perhaps with a glitch. To fix one, get it again or restore it from a backup; it is checked again once it changes.</p>
+      <p class="note">Damaged files can't be opened, or part of them is missing. Files with errors usually play, perhaps with a glitch. Files that show green either have a green picture in them, or are in a format many TVs and players show as green (it says which); the second kind plays properly on a player that supports the format, so Ignore those if yours does. To fix one, get it again or restore it from a backup; it is checked again once it changes.</p>
       <table class="mm-grid">
         <thead><tr><th>File</th><th>Problem</th><th class="col-status">Result</th><th class="col-act"></th></tr></thead>
         <tbody id="health-rows"></tbody>
@@ -56,6 +56,7 @@
           <option value="180">After 6 months</option>
           <option value="365">After a year</option>
         </select>
+        <label class="checkbox"><input id="health-green" type="checkbox"> Also find videos that will show green</label>
         <span class="help">It works for up to 45 minutes of each hour at the lowest priority, new and changed files first, and follows Encode's quiet hours.</span>
         <div class="actions">
           <button type="submit" class="primary" id="health-save">Save</button>

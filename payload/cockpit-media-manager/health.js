@@ -50,8 +50,8 @@
         const cut = problem.path.lastIndexOf("/");
         file.append(element("div", "", problem.path.slice(cut + 1)), element("div", "sub mono", problem.path.slice(0, cut)));
         const result = element("td");
-        const damaged = problem.status === "damaged";
-        result.append(element("span", `mm-badge ${damaged ? "bad" : "warn"}`, damaged ? "Damaged" : "Has errors"));
+        const [kind, label] = { damaged: ["bad", "Damaged"], green: ["green", "Shows green"] }[problem.status] ?? ["warn", "Has errors"];
+        result.append(element("span", `mm-badge ${kind}`, label));
         const actions = element("td", "act");
         const name = problem.path.slice(cut + 1);
         actions.append(button("Check again", () => void act({ action: "again", path: problem.path }, true), `Check ${name} again`),
@@ -68,7 +68,7 @@
             { icon: mediaIcon("film"), color: "blue", label: "Checked", value: counts.checked.toLocaleString(), sub: total ? `of ${total.toLocaleString()} videos` : "" },
             { icon: mediaIcon("shield"), color: "green", label: "Healthy", value: counts.ok.toLocaleString(), sub: "no problems" },
             { icon: mediaIcon("pulse"), color: counts.problems ? "red" : "slate", label: "Problems", value: counts.problems.toLocaleString(),
-              sub: counts.ignored ? `${counts.ignored.toLocaleString()} more ignored` : "" },
+              sub: [counts.green ? `${counts.green.toLocaleString()} will show green` : "", counts.ignored ? `${counts.ignored.toLocaleString()} more ignored` : ""].filter(Boolean).join(", ") },
         ]));
         byId("health-note").textContent = note();
         byId("health-now").disabled = result.running || !result.libraries;
@@ -89,6 +89,7 @@
             byId("health-on").checked = settings.on;
             byId("health-depth").value = settings.depth;
             byId("health-again").value = String(settings.again);
+            byId("health-green").checked = settings.green;
         }
     }
 
@@ -122,7 +123,8 @@
         byId("health-save").disabled = true;
         try {
             const on = byId("health-on").checked;
-            show(await ask({ action: "save", on, depth: byId("health-depth").value, again: Number(byId("health-again").value) }));
+            show(await ask({ action: "save", on, depth: byId("health-depth").value, again: Number(byId("health-again").value),
+                green: byId("health-green").checked }));
             setStatus(byId("health-saved"), on ? "Saved. The check runs every hour." : "Saved.", "ok");
         } catch (error) {
             setStatus(byId("health-saved"), error.message, "error");

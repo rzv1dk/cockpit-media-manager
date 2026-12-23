@@ -1,9 +1,10 @@
-"""File Health for Media Manager: a slow background check for videos that are damaged or cut off.
+"""File Health for Media Manager: a slow background check for videos that are damaged, cut off or will show green.
 
 Files are only read, never changed. `health.py scheduled` is run hourly by cockpit-media-health@USER.timer: while the
 check is on, and quiet hours allow it, it works through the libraries for part of each hour, new and changed files
 first. A quick check reads each file's details, decodes its first half minute and looks for its end; a full check
-decodes all of it. Other requests are one JSON line on standard input, answered with {"result"} or {"error"}."""
+decodes all of it. Either also looks for videos that will show a green picture: ones whose picture is green, and ones
+in a format many players and TVs can't show. Other requests are one JSON line on standard input, answered with {"result"} or {"error"}."""
 
 import contextlib
 import fcntl
@@ -23,7 +24,7 @@ import quiet_hours
 import site_config
 
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "cockpit-media-health"
-DEFAULTS = {"on": False, "depth": "quick", "again": 180}
+DEFAULTS = {"on": False, "depth": "quick", "again": 180, "green": True}
 DEPTHS = ("quick", "full")
 AGAIN = (0, 90, 180, 365)  # days before a sound file is checked again; 0: only when it changes
 RUN_FOR = 45 * 60          # seconds of each hour's run
@@ -54,8 +55,9 @@ def settings():
 
 
 def check_settings(value):
+    value = {"green": DEFAULTS["green"], **value}  # pages from before the green check don't send it
     if type(value.get("on")) is not bool or value.get("depth") not in DEPTHS or type(value.get("again")) is not int \
-            or value["again"] not in AGAIN:
+            or value["again"] not in AGAIN or type(value["green"]) is not bool:
         raise ValueError("Choose whether to check files, how thoroughly and how often.")
     return {name: value[name] for name in DEFAULTS}
 
@@ -66,6 +68,9 @@ def connect():
     db.row_factory = sqlite3.Row
     db.execute("""CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, depth TEXT NOT NULL,
         status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', checked INTEGER NOT NULL, ignored INTEGER NOT NULL DEFAULT 0)""")
+    if "green" not in {row["name"] for row in db.execute("PRAGMA table_info(files)")}:
+        with contextlib.suppress(sqlite3.OperationalError):  # another run added it just now
+            db.execute("ALTER TABLE files ADD COLUMN green INTEGER NOT NULL DEFAULT 0")  # 1: looked at for a green picture
     db.execute("CREATE TABLE IF NOT EXISTS slow (path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, tries INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK (id = 1), total INTEGER, left INTEGER, "
                "at INTEGER, note TEXT)")
@@ -122,23 +127,94 @@ def clock(seconds):
     return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
-def examine(path, depth, tools, may_go_on=lambda: True):
-    """("ok" | "damaged" | "errors", a plain reason). Damaged: unreadable or cut off. Errors: it plays, with faults."""
+# ---------- videos that will show green ----------
+
+DETAILS = ("format=duration:stream=codec_type,codec_name,profile,pix_fmt:stream_disposition=attached_pic:"
+           "stream_side_data=side_data_type,dv_profile,dv_bl_signal_compatibility_id")
+GREEN_BELOW = 70  # both colour channels under this (of 255) is a green no camera or film produces: grass is near 100
+SAMPLES = (0.1, 0.5, 0.9)
+
+
+def details(path, tools, may_go_on):
+    ffprobe, cwd = tools[1], tools[2]
+    return run([ffprobe, "-v", "error", "-show_entries", DETAILS, "-of", "json", str(path)], cwd, 120, may_go_on)
+
+
+def picture(data):
+    """The video track among FFprobe's streams, or None."""
+    return next((s for s in data.get("streams", []) if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+
+
+def length_of(data):
+    try:
+        return float(data["format"]["duration"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0  # some transport streams don't record one
+
+
+def green_format(video):
+    """Why this video's format shows green on players that can't handle it, or ""."""
+    codec, pixels = str(video.get("codec_name") or ""), str(video.get("pix_fmt") or "")
+    for side in video.get("side_data_list") or []:
+        profile, fallback = side.get("dv_profile"), side.get("dv_bl_signal_compatibility_id")
+        if profile == 5 or (profile is not None and fallback == 0):
+            return (f"Dolby Vision profile {profile}, which has no HDR10 or SDR picture to fall back on: it shows green and purple "
+                    "on any TV or player without Dolby Vision.")
+    if codec == "h264" and re.search(r"p1[0246](le|be)$", pixels):
+        return ("10-bit H.264 (High 10): most TVs, phones and hardware decoders can't decode it, and show a green or scrambled "
+                "picture. It plays in software players.")
+    if codec in ("h264", "hevc", "vp9", "av1") and re.match(r"yuvj?4(22|44)p", pixels):
+        kind = "4:4:4" if "444" in pixels else "4:2:2"
+        return (f"{kind} colour: most TVs and hardware decoders only handle 4:2:0, and can show a green or pink picture, or none. "
+                "It plays in software players.")
+    return ""
+
+
+def green_frame(path, at, tools, may_go_on):
+    """True or False for whether the frame at that second is green all over; None when there is no frame there."""
+    code, out, err = run([tools[0], "-nostdin", "-v", "error", "-ss", f"{at:.2f}", "-i", str(path), "-map", "0:V:0", "-frames:v", "1",
+                          "-vf", "scale=64:64,format=yuv444p,signalstats,metadata=mode=print:file=-", "-f", "null", "-"],
+                         tools[2], 300, may_go_on)
+    found = {name: float(value) for name, value in re.findall(r"lavfi\.signalstats\.([UV]HIGH)=(\d+(?:\.\d+)?)", out)}
+    if code or len(found) != 2:
+        return None
+    return found["UHIGH"] < GREEN_BELOW and found["VHIGH"] < GREEN_BELOW  # nine tenths of the frame or more
+
+
+def shows_green(path, data, tools, may_go_on=lambda: True):
+    """Why a video that opens will show green, or "". Its own picture is looked at first, then its format."""
+    video = picture(data)
+    if video is None:
+        return ""
+    length = length_of(data)
+    seen = [green_frame(path, at, tools, may_go_on) for at in ([length * share for share in SAMPLES] if length > 0 else (0, 30, 120))]
+    seen = [frame for frame in seen if frame is not None]
+    if len(seen) >= 2 and all(seen):  # one green frame can be a title card; every sample across the video can't
+        return (f"The picture itself is green: all {len(seen)} frames looked at, from start to end, are solid green. "
+                "It was probably encoded wrongly.")
+    return green_format(video)
+
+
+def green_only(path, tools, may_go_on=lambda: True):
+    """shows_green for a file already checked, without decoding it again. None when it can't be opened now."""
+    code, out, _ = details(path, tools, may_go_on)
+    return None if code else shows_green(path, json.loads(out or "{}"), tools, may_go_on)
+
+
+def examine(path, depth, tools, may_go_on=lambda: True, green=True):
+    """("ok" | "damaged" | "green" | "errors", a plain reason). Damaged: unreadable or cut off. Green: it will show a
+    green picture, everywhere or on many players. Errors: it plays, with faults."""
     ffmpeg, ffprobe, cwd = tools
-    code, out, err = run([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type:stream_disposition=attached_pic",
-                          "-of", "json", str(path)], cwd, 120, may_go_on)
+    code, out, err = details(path, tools, may_go_on)
     said = messages(err, path)
     if code:
         cut = any(ENDS.search(line) for line in said)
         return "damaged", "The file is cut off or incomplete, so it can't be opened." if cut else \
             f"The file can't be opened: {said[0][:200] if said else 'FFprobe failed'}"
     data = json.loads(out or "{}")
-    if not any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic") for s in data.get("streams", [])):
+    if picture(data) is None:
         return "damaged", "There is no video in the file."
-    try:
-        length = float(data["format"]["duration"])
-    except (KeyError, TypeError, ValueError):
-        length = 0.0  # some transport streams don't record one, so a missing end can't be told
+    length = length_of(data)  # 0 when none is recorded, so a missing end can't be told
     if length > 60:
         # The last packets there are, whichever track they belong to, against the length the file claims.
         slack = max(15.0, length * 0.02)
@@ -155,6 +231,8 @@ def examine(path, depth, tools, may_go_on=lambda: True):
     frames = [int(value) for value in re.findall(r"^frame=\s*(\d+)", out, re.M)]
     if code or not frames or not frames[-1]:
         return "damaged", f"The video can't be decoded{f': {said[0][:200]}' if said else '.'}"
+    if green and (reason := shows_green(path, data, tools, may_go_on)):
+        return "green", reason + (" It also has decoding errors." if said else "")
     if said:
         where = "in its first half minute" if depth == "quick" else "while decoding it"
         return "errors", f"{len(said)} {'kind' if len(said) == 1 else 'kinds'} of error {where}: {said[0][:200]}"
@@ -164,9 +242,10 @@ def examine(path, depth, tools, may_go_on=lambda: True):
 # ---------- the hourly run ----------
 
 def wanted(db, current, now):
-    """Every library video that needs a check, never checked or changed files first, and how many videos there are."""
+    """Every library video that needs a check, never checked or changed files first; how many videos there are; and
+    those in the list that only need looking at for green, having been checked before that was looked for."""
     known = {row["path"]: row for row in db.execute("SELECT * FROM files")}
-    first, later, seen, read = [], [], set(), []
+    first, later, seen, read, light = [], [], set(), [], []
     for folder, _, _ in site_config.LIBRARIES:
         if not site_config.available(folder):
             continue
@@ -190,6 +269,8 @@ def wanted(db, current, now):
                 later.append((row["checked"], video))
             elif current["again"] and row["status"] == "ok" and now - row["checked"] > current["again"] * 86400:
                 later.append((row["checked"], video))
+            elif current["green"] and not row["green"] and row["status"] in ("ok", "errors"):
+                light.append(video)
     # Files gone from a library that could be read are forgotten; one that isn't mounted keeps its records.
     gone = [(path,) for path in known if path not in seen and (any(Path(path).is_relative_to(folder) for folder in read)
                                                                or site_config.library_of(path) is None)]
@@ -199,7 +280,7 @@ def wanted(db, current, now):
         db.executemany("DELETE FROM slow WHERE path = ?", [(path,) for (path,) in db.execute("SELECT path FROM slow") if path not in seen])
     slow = {path for (path,) in db.execute("SELECT path FROM slow")}  # these wait until the others are done
     first.sort(key=lambda video: str(video) in slow)
-    return first + [video for _, video in sorted(later, key=lambda item: item[0])], len(seen)
+    return first + light + [video for _, video in sorted(later, key=lambda item: item[0])], len(seen), set(light)
 
 
 def scan(db, current, seconds=RUN_FOR):
@@ -213,7 +294,7 @@ def scan(db, current, seconds=RUN_FOR):
         note(db, reason)
         return 0
     note(db, "Listing the libraries…")
-    todo, total = wanted(db, current, time.time())
+    todo, total, light = wanted(db, current, time.time())
     until, done = time.monotonic() + seconds, 0
     for number, video in enumerate(todo):
         if reason := watch.hold():
@@ -223,9 +304,24 @@ def scan(db, current, seconds=RUN_FOR):
             break
         note(db, f"Checking {video.name}", total, len(todo) - number)
         library = site_config.library_of(video)
+        if video in light:  # checked before green was looked for: only that is added, without decoding it again
+            try:
+                mark = print_of(video)
+                reason = green_only(video, tools, lambda: not watch.hold(running=False))
+                if reason is None or print_of(video) != mark or not (library and site_config.available(library[0])):
+                    continue
+            except (Held, Slow, OSError, ValueError):
+                continue
+            with db:
+                if reason:
+                    db.execute("UPDATE files SET status = 'green', detail = ?, ignored = 0 WHERE path = ? AND fingerprint = ? "
+                               "AND status IN ('ok', 'errors')", (reason, str(video), mark))
+                db.execute("UPDATE files SET green = 1 WHERE path = ? AND fingerprint = ?", (str(video), mark))
+            done += 1
+            continue
         try:
             mark = print_of(video)
-            status, detail = examine(video, current["depth"], tools, lambda: not watch.hold(running=False))
+            status, detail = examine(video, current["depth"], tools, lambda: not watch.hold(running=False), current["green"])
             if print_of(video) != mark:
                 continue  # changed meanwhile, so it's checked next time
         except Slow:
@@ -244,10 +340,11 @@ def scan(db, current, seconds=RUN_FOR):
         if status != "ok" and not (library and site_config.available(library[0])):
             continue  # the disk went away: that says nothing about the file
         with db:
-            db.execute("INSERT INTO files (path, fingerprint, depth, status, detail, checked) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (path) "
+            db.execute("INSERT INTO files (path, fingerprint, depth, status, detail, checked, green) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) "
                        "DO UPDATE SET ignored = CASE WHEN fingerprint = excluded.fingerprint THEN ignored ELSE 0 END, "
                        "fingerprint = excluded.fingerprint, depth = excluded.depth, status = excluded.status, detail = excluded.detail, "
-                       "checked = excluded.checked", (str(video), mark, current["depth"], status, detail, int(time.time())))
+                       "checked = excluded.checked, green = excluded.green",
+                       (str(video), mark, current["depth"], status, detail, int(time.time()), int(current["green"])))
             db.execute("DELETE FROM slow WHERE path = ?", (str(video),))
         done += 1
     left = len(todo) - done
@@ -276,8 +373,13 @@ def scheduled():
 
 # ---------- requests from the page ----------
 
+def bad():
+    """The SQL for a file with a problem to list. With the green check turned off, what it found is left out."""
+    return "status != 'ok'" if settings()["green"] else "status NOT IN ('ok', 'green')"
+
+
 def problems(db):
-    return [dict(row) for row in db.execute("SELECT path, status, detail, checked, depth FROM files WHERE status != 'ok' AND ignored = 0 "
+    return [dict(row) for row in db.execute(f"SELECT path, status, detail, checked, depth FROM files WHERE {bad()} AND ignored = 0 "
                                             "ORDER BY status, path LIMIT ?", (LIST_LIMIT,))]
 
 
@@ -295,8 +397,8 @@ def overview(db):
     count = lambda where: db.execute(f"SELECT count(*) FROM files WHERE {where}").fetchone()[0]  # noqa: E731
     return {"settings": settings(), "running": running(), "libraries": len(site_config.LIBRARIES),
             "progress": dict(row) if row else None, "problems": problems(db),
-            "counts": {"checked": count("1"), "ok": count("status = 'ok'"), "ignored": count("ignored = 1 AND status != 'ok'"),
-                       "problems": count("status != 'ok' AND ignored = 0")}}
+            "counts": {"checked": count("1"), "ok": count(f"NOT ({bad()})"), "ignored": count(f"ignored = 1 AND {bad()}"),
+                       "problems": count(f"{bad()} AND ignored = 0"), "green": count("status = 'green' AND ignored = 0") if settings()["green"] else 0}}
 
 
 def handle(request):

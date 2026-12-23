@@ -105,7 +105,7 @@ assert alerts.arrived(more, False) == ([], sorted(more)), "a torrent removed lat
 assert alerts.damaged([]) == ([], [])
 with health.connect() as db:
     for name, status, ignored in (("A", "damaged", 0), ("B", "errors", 0), ("C", "damaged", 1), ("D", "ok", 0)):
-        db.execute("INSERT INTO files VALUES (?, '1:1', 'quick', ?, 'The end of the file is missing.', 1, ?)", (f"/m/{name}.mkv", status, ignored))
+        db.execute("INSERT INTO files (path, fingerprint, depth, status, detail, checked, ignored) VALUES (?, '1:1', 'quick', ?, 'The end of the file is missing.', 1, ?)", (f"/m/{name}.mkv", status, ignored))
 found, told = alerts.damaged([])
 assert found[0]["title"] == "1 damaged file found" and "A.mkv: The end" in found[0]["message"] and alerts.damaged(told) == ([], told)
 
