@@ -90,7 +90,23 @@
             byId("health-depth").value = settings.depth;
             byId("health-again").value = String(settings.again);
             byId("health-green").checked = settings.green;
+            byId("health-when").value = settings.when;
+            byId("health-start").value = settings.start;
+            byId("health-end").value = settings.end;
+            byId("health-minutes").value = String(settings.minutes);
+            for (const box of dayBoxes()) box.checked = settings.days.includes(Number(box.value));
+            times();
         }
+        byId("health-clock").textContent = `The server's time is ${state.clock}.`;
+    }
+
+    const dayBoxes = () => [...document.querySelectorAll("#health-days input")];
+
+    /* The two times only count when the check is kept to them. */
+    function times() {
+        const kept = byId("health-when").value === "hours";
+        byId("health-start").disabled = byId("health-end").disabled = !kept;
+        byId("health-times").classList.toggle("mm-off", !kept);
     }
 
     /* Starts this account's background check. It is a system service, so it needs administrative access. */
@@ -104,7 +120,7 @@
         try {
             show(await ask(payload));
             if (run) await start();
-            setStatus(status, run ? "The check has started. It waits for quiet hours if they apply." : "", "ok");
+            setStatus(status, run ? "The check has started. It waits for Encode's quiet hours if they apply." : "", "ok");
             if (run) window.setTimeout(() => void refresh(), 1500);
         } catch (error) {
             setStatus(status, error.message, "error");
@@ -117,15 +133,17 @@
 
     byId("health-now").addEventListener("click", () => void act({ action: "check-now" }, true));
     byId("health-ignored").addEventListener("click", () => void act({ action: "show-ignored" }));
-    byId("health-form").addEventListener("change", () => setStatus(byId("health-saved"), "Unsaved changes."));
+    byId("health-form").addEventListener("change", () => { times(); setStatus(byId("health-saved"), "Unsaved changes.") });
     byId("health-form").addEventListener("submit", async event => {
         event.preventDefault();
         byId("health-save").disabled = true;
         try {
             const on = byId("health-on").checked;
             show(await ask({ action: "save", on, depth: byId("health-depth").value, again: Number(byId("health-again").value),
-                green: byId("health-green").checked }));
-            setStatus(byId("health-saved"), on ? "Saved. The check runs every hour." : "Saved.", "ok");
+                green: byId("health-green").checked, when: byId("health-when").value, start: byId("health-start").value,
+                end: byId("health-end").value, days: dayBoxes().filter(box => box.checked).map(box => Number(box.value)),
+                minutes: Number(byId("health-minutes").value) }));
+            setStatus(byId("health-saved"), !on ? "Saved." : state.schedule ? `Saved. The check runs ${state.schedule}.` : "Saved. The check runs every hour.", "ok");
         } catch (error) {
             setStatus(byId("health-saved"), error.message, "error");
         } finally {

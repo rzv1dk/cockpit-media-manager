@@ -471,10 +471,28 @@ with tempfile.TemporaryDirectory() as folder:
         page.wait_for_function("document.querySelectorAll('#health-rows tr').length === 4")
         page.check("#health-on")
         page.select_option("#health-depth", "full")
+        # Its schedule: the times only count once chosen, too short a time is refused, and what is saved comes back.
+        assert page.is_disabled("#health-start") and page.locator("#health-days input:checked").count() == 7
+        assert "server's time is" in page.inner_text("#health-clock")
+        page.select_option("#health-when", "hours")
+        assert page.is_enabled("#health-start")
+        page.fill("#health-start", "02:00")
+        page.fill("#health-end", "02:30")
         page.click("#health-save")
-        page.wait_for_selector("#health-saved.ok", timeout=5000)
+        page.wait_for_selector("#health-saved.error:has-text('at least an hour')", timeout=5000)
+        page.fill("#health-start", "23:30")
+        page.fill("#health-end", "05:00")
+        for day in ("5", "6"):
+            page.uncheck(f"#health-days input[value='{day}']")
+        page.select_option("#health-minutes", "30")
+        page.click("#health-save")
+        page.wait_for_selector("#health-saved.ok:has-text('from 23:30 to 05:00, starting on Monday to Friday')", timeout=5000)
         page.reload()
         page.wait_for_function("document.querySelector('#health-on').checked && document.querySelector('#health-depth').value === 'full'", timeout=5000)
+        assert page.input_value("#health-when") == "hours" and page.input_value("#health-start") == "23:30" and page.input_value("#health-end") == "05:00"
+        assert page.input_value("#health-minutes") == "30" and page.locator("#health-days input:checked").count() == 5
+        assert not page.is_checked("#health-days input[value='5']") and page.is_enabled("#health-end")
+        shots(page, "health-schedule", "#health-form")
         emerald.unlink()
         emerald.parent.rmdir()
         # Quiet hours on Encode: saved, read back, and refused when the times make no sense.

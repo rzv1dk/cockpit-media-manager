@@ -1,12 +1,13 @@
 """File Health for Media Manager: a slow background check for videos that are damaged, cut off or will show green.
 
 Files are only read, never changed. `health.py scheduled` is run hourly by cockpit-media-health@USER.timer: while the
-check is on, and quiet hours allow it, it works through the libraries for part of each hour, new and changed files
-first. A quick check reads each file's details, decodes its first half minute and looks for its end; a full check
+check is on, and its own schedule (days, hours of the day, minutes of each hour) and Encode's quiet hours allow it,
+it works through the libraries for part of each hour, new and changed files first. A quick check reads each file's details, decodes its first half minute and looks for its end; a full check
 decodes all of it. Either also looks for videos that will show a green picture: ones whose picture is green, and ones
 in a format many players and TVs can't show. Other requests are one JSON line on standard input, answered with {"result"} or {"error"}."""
 
 import contextlib
+import datetime
 import fcntl
 import io
 import json
@@ -24,10 +25,14 @@ import quiet_hours
 import site_config
 
 STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "cockpit-media-health"
-DEFAULTS = {"on": False, "depth": "quick", "again": 180, "green": True}
+DEFAULTS = {"on": False, "depth": "quick", "again": 180, "green": True,
+            "when": "always", "start": "01:00", "end": "06:00", "days": [0, 1, 2, 3, 4, 5, 6], "minutes": 45}
+LATER = ("green", "when", "start", "end", "days", "minutes")  # settings added since the first version: older pages don't send them
+MINUTES = (15, 30, 45, 55)  # of each hour's run; under the hour, so one run ends before the next starts
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 DEPTHS = ("quick", "full")
 AGAIN = (0, 90, 180, 365)  # days before a sound file is checked again; 0: only when it changes
-RUN_FOR = 45 * 60          # seconds of each hour's run
 START = 30                 # seconds decoded at the start by a quick check
 LIST_LIMIT = 500
 ENDS = re.compile(r"partial file|ended prematurely|truncated|end of file|moov atom not found", re.I)
@@ -55,11 +60,56 @@ def settings():
 
 
 def check_settings(value):
-    value = {"green": DEFAULTS["green"], **value}  # pages from before the green check don't send it
+    value = {**{name: DEFAULTS[name] for name in LATER}, **value}
     if type(value.get("on")) is not bool or value.get("depth") not in DEPTHS or type(value.get("again")) is not int \
             or value["again"] not in AGAIN or type(value["green"]) is not bool:
         raise ValueError("Choose whether to check files, how thoroughly and how often.")
-    return {name: value[name] for name in DEFAULTS}
+    days, start, end = value["days"], value["start"], value["end"]
+    if value["when"] not in ("always", "hours") or type(value["minutes"]) is not int or value["minutes"] not in MINUTES:
+        raise ValueError("Choose when the check may run and for how long each hour.")
+    if not isinstance(days, list) or not days or any(type(day) is not int or not 0 <= day <= 6 for day in days) or len(set(days)) != len(days):
+        raise ValueError("Choose at least one day for the check to run on.")
+    if not all(isinstance(time_, str) and TIME.fullmatch(time_) for time_ in (start, end)):
+        raise ValueError("Give the start and end times as hours and minutes, such as 01:00.")
+    if value["when"] == "hours":
+        minutes = lambda text: int(text[:2]) * 60 + int(text[3:])  # noqa: E731
+        if (minutes(end) - minutes(start)) % 1440 < 60:  # the run starts once an hour, so a shorter time could be missed
+            raise ValueError("The check needs at least an hour: choose start and end times an hour or more apart.")
+    return {**{name: value[name] for name in DEFAULTS}, "days": sorted(days)}
+
+
+def now():
+    return datetime.datetime.now()  # the server's own time
+
+
+def schedule(current):
+    """The days and hours the check keeps to, in words. "" when it may run at any time."""
+    days = current["days"]
+    if len(days) == 7:
+        which = ""
+    elif days == list(range(days[0], days[-1] + 1)) and len(days) > 2:
+        which = f"{DAYS[days[0]]} to {DAYS[days[-1]]}"
+    else:
+        which = ", ".join(DAYS[day] for day in days)
+    hours = f"from {current['start']} to {current['end']}" if current["when"] == "hours" else ""
+    if not hours:
+        return which and f"on {which}"
+    if which and current["start"] > current["end"]:
+        return f"{hours}, starting on {which}"  # the hours run past midnight into the next morning
+    return f"{hours} on {which}" if which else hours
+
+
+def off_schedule(current):
+    """Why the check must wait for its own days and hours, or "" when they allow it now."""
+    moment = now()
+    day, clock = moment.weekday(), moment.strftime("%H:%M")
+    if current["when"] == "hours":
+        start, end = current["start"], current["end"]
+        if not (start <= clock < end if start < end else clock >= start or clock < end):
+            return f"Waiting for its hours, {schedule(current)}."
+        if start > end and clock < end:
+            day = (day - 1) % 7  # after midnight still belongs to the evening it started on
+    return "" if day in current["days"] else f"Waiting for its days: it runs {schedule(current)}."
 
 
 def connect():
@@ -283,8 +333,12 @@ def wanted(db, current, now):
     return first + light + [video for _, video in sorted(later, key=lambda item: item[0])], len(seen), set(light)
 
 
-def scan(db, current, seconds=RUN_FOR):
+def scan(db, current, seconds=None, asked=False):
+    """One run. `asked`: someone pressed Check now, so the check's own days and hours don't hold it; quiet hours still do."""
+    seconds = current["minutes"] * 60 if seconds is None else seconds
     watch = quiet_hours.Watch()
+    hold = watch.hold
+    watch.hold = lambda running=False: hold(running) or ("" if asked else off_schedule(current))
     try:
         tools = encoder.ffmpeg_tools()
     except ValueError:
@@ -366,9 +420,10 @@ def scheduled():
                 time.sleep(0.3)  # the page looks at this lock for an instant; a run holds it for minutes
         else:
             return  # the last run is still going
+        now_asked = asked.exists()
         asked.unlink(missing_ok=True)
         with contextlib.closing(connect()) as db:
-            scan(db, current)
+            scan(db, current, asked=now_asked)
 
 
 # ---------- requests from the page ----------
@@ -395,7 +450,7 @@ def running():
 def overview(db):
     row = db.execute("SELECT * FROM progress").fetchone()
     count = lambda where: db.execute(f"SELECT count(*) FROM files WHERE {where}").fetchone()[0]  # noqa: E731
-    return {"settings": settings(), "running": running(), "libraries": len(site_config.LIBRARIES),
+    return {"settings": settings(), "schedule": schedule(settings()), "clock": now().strftime("%H:%M"), "running": running(), "libraries": len(site_config.LIBRARIES),
             "progress": dict(row) if row else None, "problems": problems(db),
             "counts": {"checked": count("1"), "ok": count(f"NOT ({bad()})"), "ignored": count(f"ignored = 1 AND {bad()}"),
                        "problems": count(f"{bad()} AND ignored = 0"), "green": count("status = 'green' AND ignored = 0") if settings()["green"] else 0}}
